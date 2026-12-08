@@ -1281,7 +1281,7 @@ fn decode_bounded_image(
 
 fn decode_tile_gray256(raw: &[u8]) -> Option<FrameBuf> {
     let img = decode_bounded_image(raw, MAX_TILE_IMAGE_DIM, MAX_TILE_IMAGE_ALLOC_BYTES)?;
-    let gray = img.to_luma8();
+    let gray = crate::dynamic_image_to_gray_bt601(img);
     let final_img = if gray.width() != 256 || gray.height() != 256 {
         image::imageops::resize(&gray, 256, 256, FilterType::Triangle)
     } else {
@@ -1399,6 +1399,7 @@ mod tests {
                     floors: vec![FloorEntry {
                         id: 501,
                         floor_name: "Upper".to_owned(),
+                        floor_name_en: None,
                         floor_name_short: "B1".to_owned(),
                         overlay: Some(FloorOverlayMeta {
                             url: overlay_url.to_owned(),
@@ -1705,6 +1706,7 @@ mod tests {
             .map(|fid| FloorEntry {
                 id: fid,
                 floor_name: format!("F{fid}"),
+                floor_name_en: None,
                 floor_name_short: format!("B{fid}"),
                 overlay: Some(FloorOverlayMeta {
                     url: format!("https://example.invalid/{fid}.png"),
@@ -1885,5 +1887,30 @@ mod tests {
         st.insert_mem_cache((2, 1, 1), oversized);
         assert!(st.get_cached(&(2, 1, 1)).is_none());
         assert_eq!(st.mem_cache_bytes, 0);
+    }
+
+    #[test]
+    fn decode_tile_gray256_uses_bt601_not_bt709() {
+        let mut img = RgbaImage::new(256, 256);
+        for y in 0..256 {
+            for x in 0..256 {
+                let px = if x < 128 {
+                    Rgba([220, 60, 30, 255])
+                } else {
+                    Rgba([97, 145, 165, 255])
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        let mut raw = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut raw, ImageFormat::WebP)
+            .expect("encode rgba webp");
+        let fb = decode_tile_gray256(&raw.into_inner()).expect("decode_tile_gray256");
+        assert_eq!(fb.width, 256);
+        assert_eq!(fb.height, 256);
+        assert_eq!(fb.format, PixelFormat::Gray8);
+        assert_eq!(fb.data[0], 104);
+        assert_eq!(fb.data[200], 133);
     }
 }

@@ -20,6 +20,19 @@ impl PixelFormat {
     }
 }
 
+/// Exact OpenCV 15-bit BT.601 fixed-point `BGR -> Gray` conversion (`0.299R + 0.587G + 0.114B`).
+#[inline]
+pub const fn bgr_px_to_gray(b: u8, g: u8, r: u8) -> u8 {
+    let y = ((3735u32 * b as u32) + (19235u32 * g as u32) + (9798u32 * r as u32) + 16_384) >> 15;
+    if y > 255 { 255 } else { y as u8 }
+}
+
+/// Exact OpenCV 15-bit BT.601 fixed-point `RGB -> Gray` conversion (`0.299R + 0.587G + 0.114B`).
+#[inline]
+pub const fn rgb_px_to_gray(r: u8, g: u8, b: u8) -> u8 {
+    bgr_px_to_gray(b, g, r)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RectI32 {
     pub x: i32,
@@ -82,5 +95,18 @@ mod tests {
         let view = frame.as_view();
         assert_eq!(view.width, 16);
         assert_eq!(view.height, 8);
+    }
+
+    #[test]
+    fn bt601_px_to_gray_matches_opencv_values() {
+        assert_eq!(rgb_px_to_gray(0, 0, 0), 0);
+        assert_eq!(rgb_px_to_gray(255, 255, 255), 255);
+        assert_eq!(rgb_px_to_gray(255, 0, 0), 76);
+        assert_eq!(rgb_px_to_gray(0, 255, 0), 150);
+        assert_eq!(rgb_px_to_gray(0, 0, 255), 29);
+        assert_eq!(rgb_px_to_gray(200, 100, 50), 124);
+        assert_eq!(rgb_px_to_gray(220, 60, 30), 104);
+        assert_eq!(rgb_px_to_gray(97, 145, 165), 133);
+        assert_eq!(rgb_px_to_gray(30, 20, 10), bgr_px_to_gray(10, 20, 30));
     }
 }

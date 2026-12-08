@@ -2,7 +2,9 @@
 
 use crate::mmap_view::ViewFrame;
 use crate::session_recorder::SessionFrameMeta;
-use crate::state::{AppState, WINDOW_TITLES, json_f64, json_i64, json_truthy};
+use crate::state::{
+    AppState, WINDOW_TITLES, json_f64, json_i64, json_truthy, localize_locate_payload,
+};
 use gh_core::config::AppConfig;
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
 use gh_core::i18n::{get_language, t};
@@ -353,6 +355,26 @@ pub fn build_sync_position_only_payload(res: &LocateResult, lang: &str) -> Value
         Value::String("SYNC_POSITION_ONLY".to_owned()),
     );
     bcast.insert("map_name".to_owned(), Value::String(loc_map));
+    Value::Object(bcast)
+}
+
+/// Builds `SYNC_POSITION_ONLY` with full localization of `map_name`, `area_name`, and
+/// `hoyolab_floor_name`/`floor_short`/`floor_name` via `maps_db` and `catalog`.
+pub fn build_sync_position_only_payload_with_catalog(
+    res: &LocateResult,
+    lang: &str,
+    maps_db: &MultimapDb,
+    catalog: &HoYoLABLabelCatalog,
+) -> Value {
+    let mut bcast = match res.to_json_value() {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    bcast.insert(
+        "type".to_owned(),
+        Value::String("SYNC_POSITION_ONLY".to_owned()),
+    );
+    localize_locate_payload(&mut bcast, res, maps_db, catalog, lang);
     Value::Object(bcast)
 }
 
@@ -1005,7 +1027,12 @@ pub fn apply_tick_output(
                                     );
                                 }
                                 let lang = get_language();
-                                let payload = build_sync_position_only_payload(&res, &lang);
+                                let payload = build_sync_position_only_payload_with_catalog(
+                                    &res,
+                                    &lang,
+                                    &state.maps_db,
+                                    &state.label_catalog,
+                                );
                                 if emit_ui {
                                     let seq = state.server.broadcast(payload.clone(), false, false);
                                     if state.audio.play("info", false) {
@@ -1072,7 +1099,12 @@ pub fn apply_tick_output(
                                 {
                                     let mid = v_res.map_id.unwrap_or(2);
                                     let lang = get_language();
-                                    let payload = build_sync_position_only_payload(&v_res, &lang);
+                                    let payload = build_sync_position_only_payload_with_catalog(
+                                        &v_res,
+                                        &lang,
+                                        &state.maps_db,
+                                        &state.label_catalog,
+                                    );
                                     if emit_ui {
                                         let seq = state.server.broadcast(
                                             payload.clone(),
@@ -1276,7 +1308,8 @@ pub fn apply_tick_output(
                             )
                         };
 
-                    let (eff_area_id, eff_area_name) = if !should_bc_pos
+                    let lang = get_language();
+                    let (eff_area_id, raw_area_name) = if !should_bc_pos
                         && allow_heading_only
                         && let Some(ref pl) = prev_last
                         && let Some(aid) = json_i64(pl.get("area_id")).map(|i| i as i32)
@@ -1302,6 +1335,19 @@ pub fn apply_tick_output(
                             eff_wx,
                             eff_wy,
                         )
+                    };
+                    let eff_area_name = state.localize_area(
+                        eff_mid,
+                        eff_area_id,
+                        raw_area_name.as_deref(),
+                        &lang,
+                    );
+                    let eff_fname = if eff_ug && eff_fid.is_some_and(|f| f > 0) {
+                        state
+                            .localize_floor(eff_mid, eff_fid, &eff_fname, None, true, &lang)
+                            .short
+                    } else {
+                        eff_fname
                     };
                     let eff_group_id = if eff_ug {
                         eff_fid
@@ -1411,7 +1457,6 @@ pub fn apply_tick_output(
                             summary.broadcast_minimap_pos = true;
                             if emit_ui {
                                 let conf_r = (pose.confidence * 1000.0).round() / 1000.0;
-                                let lang = get_language();
                                 let eff_map_name = HoYoLABLabelCatalog::get_map_name(
                                     eff_mid,
                                     Some(&lang),
@@ -1540,6 +1585,20 @@ pub fn apply_tick_output(
                         }
                     }
 
+                    let cur_lang = get_language();
+                    if eff_is_ug && eff_floor_id.is_some_and(|f| f > 0) {
+                        eff_floor_name = state
+                            .localize_floor(
+                                eff_map_id,
+                                eff_floor_id,
+                                &eff_floor_name,
+                                None,
+                                true,
+                                &cur_lang,
+                            )
+                            .short;
+                    }
+
                     if cfg_snap.nav_hud_enabled {
                         let fid_str = eff_floor_id.map(|f| f.to_string());
                         let (mut guidance, nearby_snap) = {
@@ -1560,6 +1619,29 @@ pub fn apply_tick_output(
                             let nb = nav.nearby_snapshot(eff_lat, eff_lng, eff_map_id, 6);
                             (g, nb)
                         };
+                        if guidance.target_is_underground
+                            && let Some(fid) = guidance
+                                .target_floor_id
+                                .as_deref()
+                                .and_then(|s| s.trim().parse::<i32>().ok())
+                                .filter(|&f| f > 0)
+                        {
+                            let tmap_id = guidance
+                                .target
+                                .as_ref()
+                                .map(|t| t.map_id)
+                                .unwrap_or(eff_map_id);
+                            guidance.target_floor_name = state
+                                .localize_floor(
+                                    tmap_id,
+                                    Some(fid),
+                                    &guidance.target_floor_name,
+                                    None,
+                                    true,
+                                    &cur_lang,
+                                )
+                                .short;
+                        }
                         summary.nav_state = Some(guidance.state.as_str().to_owned());
 
                         {
@@ -1610,7 +1692,6 @@ pub fn apply_tick_output(
                         }
 
                         if emit_ui {
-                            let cur_lang = get_language();
                             if guidance.state == NavState::Idle
                                 && guidance.target.is_none()
                                 && !guidance.is_route_mode
@@ -4050,5 +4131,226 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&tmp);
         }
+    }
+
+    #[test]
+    fn sync_payload_localizes_floor_and_area_for_discord_1579772014506410045() {
+        use gh_core::multimap::{AreaEntry, FloorEntry, MapMeta, PointGroupEntry};
+        use std::collections::BTreeMap;
+
+        let mk_db = |floor_name_en: Option<&str>| {
+            let mut maps = BTreeMap::new();
+            maps.insert(
+                2,
+                MapMeta {
+                    id: 2,
+                    name: "Bản Đồ Tương Tác Teyvat".to_owned(),
+                    areas: vec![
+                        AreaEntry {
+                            id: 16,
+                            name: "Snezhnaya".to_owned(),
+                            name_en: None,
+                        },
+                        AreaEntry {
+                            id: 6,
+                            name: "Vực Đá Sâu - Khu Mỏ Ngầm".to_owned(),
+                            name_en: None,
+                        },
+                    ],
+                    point_groups: vec![
+                        PointGroupEntry {
+                            id: 242,
+                            map_id: 2,
+                            name: String::new(),
+                            floors: vec![FloorEntry {
+                                id: 362,
+                                floor_name: "Cung Điện Băng Phản Chiếu".to_owned(),
+                                floor_name_en: floor_name_en.map(str::to_owned),
+                                floor_name_short: String::new(),
+                                overlay: None,
+                                index: 0,
+                            }],
+                            ..Default::default()
+                        },
+                        PointGroupEntry {
+                            id: 200,
+                            map_id: 2,
+                            name: "Ruins Group".to_owned(),
+                            floors: vec![
+                                FloorEntry {
+                                    id: 301,
+                                    floor_name: "Phế Tích Tầng 1".to_owned(),
+                                    floor_name_en: floor_name_en.map(|_| "Ruins Upper".to_owned()),
+                                    floor_name_short: "B1".to_owned(),
+                                    overlay: None,
+                                    index: 0,
+                                },
+                                FloorEntry {
+                                    id: 302,
+                                    floor_name: "Phế Tích Tầng 2".to_owned(),
+                                    floor_name_en: floor_name_en.map(|_| "Ruins Lower".to_owned()),
+                                    floor_name_short: "B2".to_owned(),
+                                    overlay: None,
+                                    index: 1,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+            MultimapDb {
+                maps,
+                ..Default::default()
+            }
+        };
+
+        let mk_res = |floor_id: i32,
+                      floor_short: &str,
+                      hoyolab_floor_name: &str,
+                      group_id: i32,
+                      group_name: &str,
+                      area_id: i32,
+                      area_name: &str| LocateResult {
+            detected: true,
+            has_world_coords: true,
+            map_id: Some(2),
+            map_name: Some("Bản Đồ Tương Tác Teyvat".to_owned()),
+            area_id: Some(area_id),
+            area_name: Some(area_name.to_owned()),
+            world_x: Some(-3618.0),
+            world_y: Some(-6949.0),
+            lat: Some(-6949.0),
+            lng: Some(-3618.0),
+            pixel_x: 1280.0,
+            pixel_y: 720.0,
+            heading: 0.0,
+            scale: Some(1.0),
+            inliers_count: Some(5),
+            rmse: Some(1.0),
+            is_underground: true,
+            in_game_is_underground: Some(true),
+            floor_idx: 1,
+            total_floors: 2,
+            active_floor_idx: 1,
+            surface_idx: 0,
+            floor_name: floor_short.to_owned(),
+            floor_short: floor_short.to_owned(),
+            hoyolab_floor_name: Some(hoyolab_floor_name.to_owned()),
+            group_id: Some(group_id),
+            group_name: Some(group_name.to_owned()),
+            floor_id: Some(floor_id),
+            has_layers: true,
+            zoom_ratio_t: Some(0.5),
+            candidates: None,
+            inliers: None,
+            slider_res: None,
+            region_text: None,
+            target_map_id: None,
+            target_area_id: None,
+            slot_types: None,
+            reason: None,
+            debug_included: false,
+        };
+
+        let db_legacy = mk_db(None);
+        let res_362 = mk_res(
+            362,
+            "Cung Điện Băng Phản Chiếu",
+            "Cung Điện Băng Phản Chiếu",
+            242,
+            "Cung Điện Băng Phản Chiếu",
+            16,
+            "Snezhnaya",
+        );
+
+        // 1. Seeded EN catalog -> full official English floor name, group_name & area_name.
+        let cat_seeded = HoYoLABLabelCatalog::new_offline();
+        cat_seeded.seed_floor_names(
+            2,
+            "en",
+            BTreeMap::from([(362, "Palace of Glacial Reflections".to_owned())]),
+        );
+        let p_en_seeded =
+            build_sync_position_only_payload_with_catalog(&res_362, "en", &db_legacy, &cat_seeded);
+        assert_eq!(p_en_seeded["hoyolab_floor_name"], "Palace of Glacial Reflections");
+        assert_eq!(p_en_seeded["floor_short"], "Palace of Glacial Reflections");
+        assert_eq!(p_en_seeded["floor_name"], "Palace of Glacial Reflections");
+        assert_eq!(p_en_seeded["group_name"], "Palace of Glacial Reflections");
+        assert_eq!(p_en_seeded["area_name"], "Snezhnaya");
+
+        // 2. Legacy vi-vn-only DB + offline EN catalog -> never leaks Vietnamese!
+        let cat_offline = HoYoLABLabelCatalog::new_offline();
+        let p_en_miss =
+            build_sync_position_only_payload_with_catalog(&res_362, "en", &db_legacy, &cat_offline);
+        assert_eq!(p_en_miss["hoyolab_floor_name"], "Underground");
+        assert_eq!(p_en_miss["floor_short"], "B1");
+        assert_eq!(p_en_miss["floor_name"], "B1");
+        assert_eq!(p_en_miss["group_name"], "Underground");
+
+        // 3. DB with floor_name_en populated + offline EN catalog -> returns English without network.
+        let db_bilingual = mk_db(Some("Palace of Glacial Reflections"));
+        let p_en_db = build_sync_position_only_payload_with_catalog(
+            &res_362,
+            "en",
+            &db_bilingual,
+            &cat_offline,
+        );
+        assert_eq!(p_en_db["hoyolab_floor_name"], "Palace of Glacial Reflections");
+
+        // 4. VI mode preserves Vietnamese floor name.
+        let p_vi =
+            build_sync_position_only_payload_with_catalog(&res_362, "vi", &db_legacy, &cat_offline);
+        assert_eq!(p_vi["hoyolab_floor_name"], "Cung Điện Băng Phản Chiếu");
+
+        // 5. Multi-floor cave with explicit floor_name_short="B2".
+        let res_302 = mk_res(
+            302,
+            "B2",
+            "Phế Tích Tầng 2",
+            200,
+            "Ruins Group",
+            16,
+            "Snezhnaya",
+        );
+        let p_multi_en_db = build_sync_position_only_payload_with_catalog(
+            &res_302,
+            "en",
+            &db_bilingual,
+            &cat_offline,
+        );
+        assert_eq!(p_multi_en_db["hoyolab_floor_name"], "Ruins Lower");
+        assert_eq!(p_multi_en_db["floor_short"], "B2");
+
+        let p_multi_en_legacy =
+            build_sync_position_only_payload_with_catalog(&res_302, "en", &db_legacy, &cat_offline);
+        assert_eq!(p_multi_en_legacy["hoyolab_floor_name"], "B2");
+        assert_eq!(p_multi_en_legacy["floor_short"], "B2");
+
+        // 6. Sub-map area_id=6 ("Vực Đá Sâu - Khu Mỏ Ngầm") localizes to EN/VI.
+        let res_area6 = mk_res(
+            362,
+            "Cung Điện Băng Phản Chiếu",
+            "Cung Điện Băng Phản Chiếu",
+            242,
+            "Cung Điện Băng Phản Chiếu",
+            6,
+            "Vực Đá Sâu - Khu Mỏ Ngầm",
+        );
+        let p_area6_en = build_sync_position_only_payload_with_catalog(
+            &res_area6,
+            "en",
+            &db_legacy,
+            &cat_seeded,
+        );
+        assert_eq!(p_area6_en["area_name"], "The Chasm: Underground Mines");
+        let p_area6_vi = build_sync_position_only_payload_with_catalog(
+            &res_area6,
+            "vi",
+            &db_legacy,
+            &cat_seeded,
+        );
+        assert_eq!(p_area6_vi["area_name"], "Vực Đá Sâu - Khu Mỏ Ngầm");
     }
 }

@@ -187,11 +187,24 @@ fn hash_qa_sources(manifest_dir: &Path) -> String {
         collect_dir_files(&kdir.join("src"), repo_root, &mut files, &mut dirs_seen);
     }
 
+    // Exclude assets and modules provably unreachable or non-functional in offline `gh-sim qa`
+    // (mirrors `scripts/check.ps1`'s `$qaExcludedPaths` plus offline-disabled sync/update/locale files;
+    // dataset changes produced by `hoyolab_sync` are tracked by `DatasetCacheFingerprint` SHA-256).
     files.retain(|(rel, _)| {
         !rel.starts_with("assets/icons/")
+            && !rel.starts_with("assets/locales/")
+            && rel.as_str() != "assets/data/category_aliases.json"
             && !matches!(
                 rel.as_str(),
-                "rust/crates/gh-sim/src/frames.rs" | "rust/crates/gh-sim/src/web_bench.rs"
+                "rust/crates/gh-sim/src/frames.rs"
+                    | "rust/crates/gh-sim/src/web_bench.rs"
+                    | "rust/crates/gh-app/src/config_watcher.rs"
+                    | "rust/crates/gh-app/src/main.rs"
+                    | "rust/crates/gh-app/src/minimap_recorder.rs"
+                    | "rust/crates/gh-core/src/cross_map_import.rs"
+                    | "rust/crates/gh-core/src/i18n.rs"
+                    | "rust/crates/gh-net/src/hoyolab_sync.rs"
+                    | "rust/crates/gh-net/src/update_check.rs"
             )
     });
     files.sort_by(|a, b| a.0.cmp(&b.0));

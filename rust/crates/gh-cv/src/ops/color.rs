@@ -215,8 +215,7 @@ pub fn rgba_image_to_bgra_array3(img: &RgbaImage) -> Array3<u8> {
 /// Exact OpenCV 15-bit BT.601 fixed-point `BGR -> Gray` conversion.
 #[inline]
 pub fn bgr_px_to_gray(b: u8, g: u8, r: u8) -> u8 {
-    (((3735u32 * b as u32) + (19235u32 * g as u32) + (9798u32 * r as u32) + 16_384) >> 15)
-        .min(255) as u8
+    gh_core::frame::bgr_px_to_gray(b, g, r)
 }
 
 /// Converts BGR or BGRA `(H, W, 3|4)` array to `(H, W)` grayscale matching `cv2.cvtColor(COLOR_BGR2GRAY)`.

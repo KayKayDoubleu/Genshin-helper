@@ -3248,6 +3248,7 @@ mod tests {
                         floors: vec![FloorEntry {
                             id: 501,
                             floor_name: "B1".to_owned(),
+                            floor_name_en: None,
                             floor_name_short: "B1".to_owned(),
                             overlay: Some(FloorOverlayMeta {
                                 url: "https://act-webstatic.hoyoverse.com/ug.png".to_owned(),

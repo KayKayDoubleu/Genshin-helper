@@ -119,11 +119,33 @@ impl DetailV2Meta {
     }
 }
 
+fn is_vi_lang(lang: &str) -> bool {
+    lang.trim().to_ascii_lowercase().starts_with("vi")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AreaEntry {
     pub id: i32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_en: Option<String>,
+}
+
+impl AreaEntry {
+    pub fn localized_name(&self, lang: &str) -> Option<&str> {
+        let vi = self.name.trim();
+        let en = self
+            .name_en
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if is_vi_lang(lang) {
+            if !vi.is_empty() { Some(vi) } else { en }
+        } else {
+            en
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -193,6 +215,8 @@ fn default_ground_floor_name() -> String {
 pub struct FloorEntry {
     pub id: i32,
     pub floor_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_name_en: Option<String>,
     #[serde(alias = "floor_short")]
     pub floor_name_short: String,
     pub overlay: Option<FloorOverlayMeta>,
@@ -200,6 +224,30 @@ pub struct FloorEntry {
 }
 
 impl FloorEntry {
+    /// Non-empty trimmed uppercase `floor_name_short` if present.
+    pub fn explicit_short(&self) -> Option<String> {
+        let short = self.floor_name_short.trim();
+        if short.is_empty() {
+            None
+        } else {
+            Some(short.to_ascii_uppercase())
+        }
+    }
+
+    /// Localized floor display name (`vi` prefers `floor_name`, `en` requires `floor_name_en`).
+    pub fn localized_floor_name(&self, lang: &str) -> Option<&str> {
+        let vi = self.floor_name.trim();
+        let en = self
+            .floor_name_en
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if is_vi_lang(lang) {
+            if !vi.is_empty() { Some(vi) } else { en }
+        } else {
+            en
+        }
+    }
     /// Short uppercase label used by `locator` / HUD (`B1`, `F2`, ...).
     pub fn short_label(&self) -> String {
         self.short_label_at(self.index.max(0) as usize)
@@ -517,6 +565,35 @@ impl MultimapDb {
     pub fn get_floor_overlay_str(&self, map_id: i32, floor_id: &str) -> Option<FloorOverlayRecord> {
         let fid = floor_id.trim().parse::<i32>().ok()?;
         self.get_floor_overlay(map_id, fid, None)
+    }
+
+    pub fn find_floor(&self, map_id: i32, floor_id: i32) -> Option<(usize, &FloorEntry)> {
+        if floor_id <= 0 {
+            return None;
+        }
+        let meta = self.maps.get(&map_id)?;
+        for grp in &meta.point_groups {
+            for (f_idx, fl) in grp.floors.iter().enumerate() {
+                if fl.id == floor_id {
+                    return Some((f_idx, fl));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn area_entry(&self, map_id: i32, area_id: i32) -> Option<&AreaEntry> {
+        if area_id <= 0 {
+            return None;
+        }
+        if let Some(meta) = self.maps.get(&map_id)
+            && let Some(found) = meta.areas.iter().find(|a| a.id == area_id)
+        {
+            return Some(found);
+        }
+        self.maps
+            .get(&2)
+            .and_then(|teyvat| teyvat.areas.iter().find(|a| a.id == area_id))
     }
 
     pub fn resolve_floor_label(&self, map_id: i32, floor_id: i32) -> Option<String> {
@@ -855,5 +932,99 @@ mod tests {
         assert!(db.map(2).unwrap().point_groups.len() >= 200);
         assert_eq!(db.resolve_floor_label(2, 0), None);
         assert_eq!(db.resolve_floor_label(2, -1), None);
+    }
+
+    #[test]
+    fn bilingual_area_and_floor_helpers_handle_legacy_and_en_fields() {
+        let legacy_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "2": {
+                    "id": 2,
+                    "name": "Bản Đồ Tương Tác Teyvat",
+                    "areas": [
+                        {"id": 6, "name": "Vực Đá Sâu - Khu Mỏ Ngầm"}
+                    ],
+                    "point_groups": [
+                        {
+                            "id": 242,
+                            "map_id": 2,
+                            "floors": [
+                                {"id": 362, "floor_name": "Cung Điện Băng Phản Chiếu", "floor_name_short": ""},
+                                {"id": 363, "floor_name": "Tầng Hai", "floor_name_short": " b2 "}
+                            ]
+                        }
+                    ]
+                },
+                "9": {
+                    "id": 9,
+                    "name": "Vực Đá Sâu",
+                    "areas": []
+                }
+            }
+        }"#;
+        let db_legacy = MultimapDb::from_json_str(legacy_json).expect("legacy parse");
+        let area6 = db_legacy.area_entry(9, 6).expect("fallback to map 2 area");
+        assert_eq!(area6.localized_name("vi"), Some("Vực Đá Sâu - Khu Mỏ Ngầm"));
+        assert_eq!(area6.localized_name("en"), None);
+        assert_eq!(db_legacy.area_entry(2, 0), None);
+
+        let (idx0, fl362) = db_legacy.find_floor(2, 362).expect("floor 362");
+        assert_eq!(idx0, 0);
+        assert_eq!(fl362.explicit_short(), None);
+        assert_eq!(fl362.localized_floor_name("vi"), Some("Cung Điện Băng Phản Chiếu"));
+        assert_eq!(fl362.localized_floor_name("en"), None);
+
+        let (idx1, fl363) = db_legacy.find_floor(2, 363).expect("floor 363");
+        assert_eq!(idx1, 1);
+        assert_eq!(fl363.explicit_short().as_deref(), Some("B2"));
+        assert!(db_legacy.find_floor(2, 0).is_none());
+
+        let bilingual_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "2": {
+                    "id": 2,
+                    "areas": [
+                        {"id": 6, "name": "Vực Đá Sâu - Khu Mỏ Ngầm", "name_en": "The Chasm: Underground Mines"}
+                    ],
+                    "point_groups": [
+                        {
+                            "id": 242,
+                            "map_id": 2,
+                            "floors": [
+                                {
+                                    "id": 362,
+                                    "floor_name": "Cung Điện Băng Phản Chiếu",
+                                    "floor_name_en": "Palace of Glacial Reflections",
+                                    "floor_name_short": ""
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let db_bi = MultimapDb::from_json_str(bilingual_json).expect("bilingual parse");
+        let pretty = db_bi.to_json_string_pretty().expect("serialize");
+        let db_rt = MultimapDb::from_json_str(&pretty).expect("roundtrip");
+        assert_eq!(db_bi, db_rt);
+        assert_eq!(
+            db_rt.area_entry(2, 6).unwrap().localized_name("en"),
+            Some("The Chasm: Underground Mines")
+        );
+        assert_eq!(
+            db_rt.area_entry(2, 6).unwrap().localized_name("vi"),
+            Some("Vực Đá Sâu - Khu Mỏ Ngầm")
+        );
+        let (_, fl_bi) = db_rt.find_floor(2, 362).unwrap();
+        assert_eq!(
+            fl_bi.localized_floor_name("en"),
+            Some("Palace of Glacial Reflections")
+        );
+        assert_eq!(
+            fl_bi.localized_floor_name("vi"),
+            Some("Cung Điện Băng Phản Chiếu")
+        );
     }
 }

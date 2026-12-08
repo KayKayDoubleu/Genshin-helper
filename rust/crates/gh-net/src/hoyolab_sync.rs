@@ -22,7 +22,7 @@ use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::redirect;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -374,14 +374,25 @@ impl HoyolabSyncClient {
 
         let areas_url =
             format!("{base_api}/v1/map/get_area_pageLabel?map_id={mid}&app_sn=ys_obc&lang=vi-vn");
+        let areas_en_url =
+            format!("{base_api}/v1/map/get_area_pageLabel?map_id={mid}&app_sn=ys_obc&lang=en-us");
         let tree_url = format!("{base_api}/v1/map/label/tree?map_id={mid}&app_sn=ys_obc&lang=vi-vn");
         let pts_url = format!("{base_api}/v2/map/point/list?map_id={mid}&app_sn=ys_obc&lang=vi-vn");
         let pg_url = format!("{base_api}/v2/map/point_group?map_id={mid}&app_sn=ys_obc&lang=vi-vn");
+        let pg_en_url =
+            format!("{base_api}/v2/map/point_group?map_id={mid}&app_sn=ys_obc&lang=en-us");
 
-        let (areas_resp, tree_resp, pts_resp, pg_resp) = tokio::join!(
+        let (areas_resp, areas_en_resp, tree_resp, pts_resp, pg_resp, pg_en_resp) = tokio::join!(
             fetch_json_opt(
                 http,
                 &areas_url,
+                &headers,
+                self.api_timeout,
+                MAX_HOYOLAB_JSON_BYTES
+            ),
+            fetch_json_opt(
+                http,
+                &areas_en_url,
                 &headers,
                 self.api_timeout,
                 MAX_HOYOLAB_JSON_BYTES
@@ -407,7 +418,37 @@ impl HoyolabSyncClient {
                 self.api_timeout,
                 MAX_HOYOLAB_JSON_BYTES
             ),
+            fetch_json_opt(
+                http,
+                &pg_en_url,
+                &headers,
+                self.api_timeout,
+                MAX_HOYOLAB_JSON_BYTES
+            ),
         );
+
+        let mut areas_en_by_id: HashMap<i32, String> = HashMap::new();
+        if let Some(arr) = areas_en_resp
+            .as_ref()
+            .filter(|v| is_retcode_ok(v))
+            .and_then(|v| v.get("data"))
+            .and_then(|v| v.get("list"))
+            .and_then(Value::as_array)
+        {
+            for item in arr {
+                let Some(id) = parse_i32_tolerant(item.get("id")) else {
+                    continue;
+                };
+                if let Some(name) = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    areas_en_by_id.insert(id, name.to_owned());
+                }
+            }
+        }
 
         let mut areas = Vec::new();
         if let Some(arr) = areas_resp
@@ -425,7 +466,11 @@ impl HoyolabSyncClient {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                areas.push(AreaEntry { id, name });
+                areas.push(AreaEntry {
+                    id,
+                    name,
+                    name_en: areas_en_by_id.get(&id).cloned(),
+                });
             }
         }
 
@@ -511,6 +556,33 @@ impl HoyolabSyncClient {
             }
         }
 
+        let mut floors_en_by_id: HashMap<i32, String> = HashMap::new();
+        if let Some(raw_pgs_en) = pg_en_resp
+            .as_ref()
+            .filter(|v| is_retcode_ok(v))
+            .and_then(|v| v.get("data"))
+            .and_then(|v| v.get("list"))
+            .and_then(Value::as_array)
+        {
+            for g in raw_pgs_en {
+                if let Some(floors) = g.get("floors").and_then(Value::as_array) {
+                    for fl in floors {
+                        let Some(fid) = parse_i32_tolerant(fl.get("id")) else {
+                            continue;
+                        };
+                        if let Some(fname) = fl
+                            .get("floor_name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            floors_en_by_id.insert(fid, fname.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+
         let mut point_groups = Vec::new();
         if let Some(raw_pgs) = pg_resp
             .as_ref()
@@ -577,6 +649,7 @@ impl HoyolabSyncClient {
                                 .and_then(Value::as_str)
                                 .unwrap_or_default()
                                 .to_owned(),
+                            floor_name_en: floors_en_by_id.get(&fid).cloned(),
                             floor_name_short: fs,
                             overlay: ov_clean,
                             index: f_idx as i32,
@@ -1257,7 +1330,7 @@ fn decode_terrain_tile(mid: i32, tx: i32, ty: i32, raw: &[u8]) -> Option<(i32, i
             return None;
         }
     };
-    let gray = img.to_luma8();
+    let gray = crate::dynamic_image_to_gray_bt601(img);
     let resized = if gray.width() != 256 || gray.height() != 256 {
         image::imageops::resize(&gray, 256, 256, FilterType::Triangle)
     } else {
@@ -1998,5 +2071,155 @@ mod tests {
         assert!(shapes.is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_populates_bilingual_en_area_and_floor_names() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let app = Router::new()
+            .route(
+                "/api/v1/map/info",
+                get(|| async {
+                    axum::Json(json!({
+                        "retcode": 0,
+                        "data": {
+                            "info": {
+                                "id": 2,
+                                "name": "Bản Đồ Tương Tác Teyvat",
+                                "detail_v2": {
+                                    "map_version": "v_bi",
+                                    "total_size": [512, 512],
+                                    "padding": [0, 0],
+                                    "origin": [256, 256],
+                                    "min_zoom": -2,
+                                    "max_zoom": 0
+                                }
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/map/get_area_pageLabel",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let is_en = q.get("lang").is_some_and(|l| l == "en-us");
+                    axum::Json(json!({
+                        "retcode": 0,
+                        "data": {
+                            "list": [{
+                                "id": 6,
+                                "name": if is_en { "The Chasm: Underground Mines" } else { "Vực Đá Sâu - Khu Mỏ Ngầm" }
+                            }]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/map/label/tree",
+                get(|| async {
+                    axum::Json(json!({
+                        "retcode": 0,
+                        "data": { "tree": [{ "id": 1, "name": "Landmarks", "children": [{ "id": 3, "name": "Teleport" }] }] }
+                    }))
+                }),
+            )
+            .route(
+                "/api/v2/map/point/list",
+                get(|| async {
+                    axum::Json(json!({
+                        "retcode": 0,
+                        "data": { "point_list": [] }
+                    }))
+                }),
+            )
+            .route(
+                "/api/v2/map/point_group",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let is_en = q.get("lang").is_some_and(|l| l == "en-us");
+                    axum::Json(json!({
+                        "retcode": 0,
+                        "data": {
+                            "list": [{
+                                "id": 242,
+                                "name": "",
+                                "g_floor_name": "Teyvat",
+                                "default_floor_index": 0,
+                                "floors": [{
+                                    "id": 362,
+                                    "floor_name": if is_en { "Palace of Glacial Reflections" } else { "Cung Điện Băng Phản Chiếu" },
+                                    "floor_name_short": ""
+                                }]
+                            }]
+                        }
+                    }))
+                }),
+            );
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        let base = make_temp_dir("bilingual_sync");
+        let cfg = HoyolabSyncConfig {
+            base_api: format!("http://{addr}/api"),
+            tile_base: format!("http://{addr}/tiles"),
+            default_map_ids: vec![2],
+            probe_id_range: [2, 2],
+            ..HoyolabSyncConfig::default()
+        };
+        let runner = HoyolabSyncClient::with_timeouts(
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+        );
+        runner
+            .sync_to_directory_with_cfg(&base, &cfg, None, None)
+            .expect("bilingual sync");
+
+        let db = MultimapDb::from_json_str(
+            &std::fs::read_to_string(base.join("multimap_v4.json")).unwrap(),
+        )
+        .unwrap();
+        let area6 = db.area_entry(2, 6).expect("area 6");
+        assert_eq!(area6.localized_name("vi"), Some("Vực Đá Sâu - Khu Mỏ Ngầm"));
+        assert_eq!(area6.localized_name("en"), Some("The Chasm: Underground Mines"));
+
+        let (_, fl362) = db.find_floor(2, 362).expect("floor 362");
+        assert_eq!(fl362.localized_floor_name("vi"), Some("Cung Điện Băng Phản Chiếu"));
+        assert_eq!(fl362.localized_floor_name("en"), Some("Palace of Glacial Reflections"));
+
+        let _ = tx.send(());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn decode_terrain_tile_uses_bt601_not_bt709() {
+        let mut img = image::RgbImage::new(256, 256);
+        for y in 0..256 {
+            for x in 0..256 {
+                let px = if x < 128 {
+                    image::Rgb([220, 60, 30])
+                } else {
+                    image::Rgb([97, 145, 165])
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        let mut raw = Cursor::new(Vec::new());
+        img.write_to(&mut raw, ImageFormat::WebP).expect("encode rgb webp");
+        let (_, _, gray) = decode_terrain_tile(2, 0, 0, &raw.into_inner()).expect("decode tile");
+        assert_eq!(gray.len(), 256 * 256);
+        // BT.601: (220, 60, 30) -> 104 (vs BT.709 -> 92); (97, 145, 165) -> 133 (vs BT.709 -> 136).
+        assert_eq!(gray[0], gh_core::frame::rgb_px_to_gray(220, 60, 30));
+        assert_eq!(gray[0], 104);
+        assert_eq!(gray[200], gh_core::frame::rgb_px_to_gray(97, 145, 165));
+        assert_eq!(gray[200], 133);
     }
 }

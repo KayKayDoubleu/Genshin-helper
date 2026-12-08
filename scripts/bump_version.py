@@ -216,6 +216,18 @@ def _build_targets() -> tuple[TargetRule, ...]:
             9,
             label="README.vi.md release references",
         ),
+        TargetRule(
+            ".github/ISSUE_TEMPLATE/01_bug_report_en.yml",
+            re.compile(r'(placeholder:\s*"e\.g\.\s*v)(?P<ver>\d+\.\d+\.\d+)(\s*\(Setup EXE\)")'),
+            1,
+            label="EN bug report version placeholder",
+        ),
+        TargetRule(
+            ".github/ISSUE_TEMPLATE/02_bug_report_vi.yml",
+            re.compile(r'(placeholder:\s*"VD:\s*v)(?P<ver>\d+\.\d+\.\d+)(\s*\(Setup EXE\)")'),
+            1,
+            label="VI bug report version placeholder",
+        ),
     )
 
 

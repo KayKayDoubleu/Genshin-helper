@@ -22,13 +22,13 @@ use gh_core::route_doc::{
     ROUTE_FORMAT, ROUTE_SCHEMA_VERSION, RouteAnchor, RouteDocument, RouteSection, RouteSource,
     RouteStop, RouteStopKind, TELEPORT_LABEL_IDS,
 };
-use gh_cv::locator::DEFAULT_AREA_NAMES;
 use gh_cv::view_tracker::ViewTransform;
 use gh_cv::zoom_slider::map_scale_multiplier;
 use gh_hud::mmap_overlay::{
     MMapEdgeArrow, MMapGuideScene, MMapGuideStage, MMapOverlayMode, MMapPath, MMapTeleportMarker,
     parse_hex_rgba,
 };
+use gh_net::pin_guide::HoYoLABLabelCatalog;
 
 /// Distance threshold (in world units / meters) above which a same-map single-pin lock also
 /// activates M-Map teleport guidance.
@@ -357,20 +357,18 @@ pub fn section_area_name(db: &MultimapDb, doc: &RouteDocument, active: usize, la
     if dist(wp.x_pos, wp.y_pos) > AREA_MAX_DIST {
         return None;
     }
-    let from_db = meta
-        .areas
-        .iter()
-        .find(|a| a.id == wp.area_id)
+    let area_entry = meta.areas.iter().find(|a| a.id == wp.area_id);
+    let from_db_loc = area_entry
+        .and_then(|a| a.localized_name(lang))
+        .map(str::to_owned);
+    let from_db_raw = area_entry
         .map(|a| a.name.trim().to_owned())
         .filter(|n| !n.is_empty());
-    let builtin = (doc.map_id == 2)
-        .then(|| DEFAULT_AREA_NAMES.iter().find(|(id, _)| *id == wp.area_id))
-        .flatten()
-        .map(|(_, n)| (*n).to_owned());
+    let builtin = HoYoLABLabelCatalog::known_area_name(wp.area_id, Some(lang)).map(str::to_owned);
     if lang.trim().to_ascii_lowercase().starts_with("en") {
-        builtin.or(from_db)
+        from_db_loc.or(builtin).or(from_db_raw)
     } else {
-        from_db.or(builtin)
+        from_db_raw.or(from_db_loc).or(builtin)
     }
 }
 
@@ -713,8 +711,8 @@ mod tests {
             MapMeta {
                 id: 2,
                 areas: vec![
-                    AreaEntry { id: 11, name: "Natlan (vi)".into() },
-                    AreaEntry { id: 77, name: "Vùng Mới".into() },
+                    AreaEntry { id: 11, name: "Natlan (vi)".into(), name_en: None },
+                    AreaEntry { id: 77, name: "Vùng Mới".into(), name_en: None },
                 ],
                 // S2's teleport is at world (9100, 950); S1's at (980, 520).
                 waypoints: vec![wp(9000.0, 1000.0, 11), wp(1000.0, 500.0, 77)],
@@ -799,6 +797,7 @@ mod tests {
                     floors: vec![FloorEntry {
                         id: 372,
                         floor_name: "Sublevel 1".into(),
+                        floor_name_en: None,
                         floor_name_short: "B1".into(),
                         index: 0,
                         overlay: None,

@@ -1375,6 +1375,7 @@ mod tests {
                     floors: vec![FloorEntry {
                         id: 372,
                         floor_name: "Underground B1".to_owned(),
+                        floor_name_en: None,
                         floor_name_short: "B1".to_owned(),
                         index: 0,
                         overlay: Some(FloorOverlayMeta {

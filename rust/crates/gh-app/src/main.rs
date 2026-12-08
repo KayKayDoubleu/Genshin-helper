@@ -332,17 +332,27 @@ async fn main() {
 
     let label_hud_holder: Arc<Mutex<Option<Arc<NavMiniHud>>>> = Arc::new(Mutex::new(None));
     let label_hud_ref = Arc::clone(&label_hud_holder);
+    let state_slot: Arc<Mutex<Option<Arc<AppState>>>> = Arc::new(Mutex::new(None));
+    let state_slot_lbl = Arc::clone(&state_slot);
     let label_catalog = HoYoLABLabelCatalog::with_config(LabelCatalogConfig {
-        on_loaded: Some(Arc::new(move |_, _| {
+        cache_dir: Some(paths.cache_dir.clone()),
+        on_loaded: Some(Arc::new(move |_, loaded_lang| {
             if let Some(ref hud) = *label_hud_ref.lock().unwrap_or_else(|e| e.into_inner()) {
                 hud.invalidate_render();
+            }
+            if get_language().eq_ignore_ascii_case(loaded_lang)
+                && let Some(st) = state_slot_lbl
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            {
+                st.refresh_last_sync_localization(loaded_lang);
             }
         })),
         ..Default::default()
     });
 
     // Create NavMiniHud and UnifiedHotkeyManager before wrapping in AppState
-    let state_slot: Arc<Mutex<Option<Arc<AppState>>>> = Arc::new(Mutex::new(None));
 
     let suppress_ctx = Arc::new(HotkeySuppressContext::new(cfg.hotkey_suppress_conflicts));
     let suppress_ctx_hook = Arc::clone(&suppress_ctx);

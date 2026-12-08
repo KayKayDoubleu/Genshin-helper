@@ -1382,6 +1382,8 @@ pub struct LabelCatalogConfig {
     pub timeout: Duration,
     /// When `true` (used by offline replay), disables all network fetches and background threads.
     pub offline: bool,
+    /// Optional cache directory where localized floor/area names are persisted (`map_locale_{lang}.json`).
+    pub cache_dir: Option<PathBuf>,
 }
 
 impl Default for LabelCatalogConfig {
@@ -1392,6 +1394,7 @@ impl Default for LabelCatalogConfig {
             on_loaded: None,
             timeout: Duration::from_secs(8),
             offline: false,
+            cache_dir: None,
         }
     }
 }
@@ -1405,12 +1408,26 @@ fn allowlisted_icon_url(raw: &str) -> Option<String> {
     }
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct DiskMapLocaleCache {
+    version: u32,
+    floors: BTreeMap<i32, BTreeMap<i32, String>>,
+    areas: BTreeMap<i32, BTreeMap<i32, String>>,
+}
+
 #[derive(Default)]
 struct LabelCatalogState {
     labels: HashMap<(i32, String), BTreeMap<i32, String>>,
     icons: HashMap<i32, BTreeMap<i32, String>>,
     inflight: HashSet<(i32, String)>,
     retry_after: HashMap<(i32, String), Instant>,
+    floor_names: HashMap<(i32, String), BTreeMap<i32, String>>,
+    area_names: HashMap<(i32, String), BTreeMap<i32, String>>,
+    map_locale_network_fetched: HashSet<(i32, String)>,
+    map_locale_inflight: HashSet<(i32, String)>,
+    map_locale_retry_after: HashMap<(i32, String), Instant>,
+    disk_loaded_langs: HashSet<String>,
 }
 
 struct LabelCatalogInner {
@@ -1419,7 +1436,78 @@ struct LabelCatalogInner {
     on_loaded: Option<OnLabelsLoadedHook>,
     timeout: Duration,
     offline: bool,
+    cache_dir: Option<PathBuf>,
     state: Mutex<LabelCatalogState>,
+}
+
+impl LabelCatalogInner {
+    fn disk_cache_path(&self, short: &str) -> Option<PathBuf> {
+        let dir = self.cache_dir.as_ref()?;
+        let safe = if short == "vi" { "vi" } else { "en" };
+        Some(dir.join(format!("map_locale_{safe}.json")))
+    }
+
+    fn ensure_disk_loaded_locked(&self, st: &mut LabelCatalogState, short: &str) {
+        if !st.disk_loaded_langs.insert(short.to_owned()) {
+            return;
+        }
+        let Some(path) = self.disk_cache_path(short) else {
+            return;
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<DiskMapLocaleCache>(&raw) else {
+            return;
+        };
+        for (mid, floors) in parsed.floors {
+            let entry = st.floor_names.entry((mid, short.to_owned())).or_default();
+            for (fid, name) in floors {
+                let trimmed = name.trim();
+                if fid > 0 && !trimmed.is_empty() {
+                    entry.entry(fid).or_insert_with(|| trimmed.to_owned());
+                }
+            }
+        }
+        for (mid, areas) in parsed.areas {
+            let entry = st.area_names.entry((mid, short.to_owned())).or_default();
+            for (aid, name) in areas {
+                let trimmed = name.trim();
+                if aid > 0 && !trimmed.is_empty() {
+                    entry.entry(aid).or_insert_with(|| trimmed.to_owned());
+                }
+            }
+        }
+    }
+
+    fn persist_disk_cache(&self, short: &str) {
+        let Some(path) = self.disk_cache_path(short) else {
+            return;
+        };
+        let snapshot = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut floors = BTreeMap::new();
+            for ((mid, lang_key), map) in &st.floor_names {
+                if lang_key == short && !map.is_empty() {
+                    floors.insert(*mid, map.clone());
+                }
+            }
+            let mut areas = BTreeMap::new();
+            for ((mid, lang_key), map) in &st.area_names {
+                if lang_key == short && !map.is_empty() {
+                    areas.insert(*mid, map.clone());
+                }
+            }
+            DiskMapLocaleCache {
+                version: 1,
+                floors,
+                areas,
+            }
+        };
+        if let Ok(json_str) = serde_json::to_string(&snapshot) {
+            let _ = atomic_io::write_str_atomic(&path, &json_str);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1466,8 +1554,43 @@ impl HoYoLABLabelCatalog {
                 on_loaded: cfg.on_loaded,
                 timeout: cfg.timeout.max(Duration::from_millis(50)),
                 offline: cfg.offline,
+                cache_dir: cfg.cache_dir,
                 state: Mutex::new(LabelCatalogState::default()),
             }),
+        }
+    }
+
+    pub fn known_area_name(area_id: i32, lang: Option<&str>) -> Option<&'static str> {
+        let short = short_lang(lang);
+        let (en, vi) = match area_id {
+            1 => ("Mondstadt", "Mondstadt"),
+            2 => ("Liyue", "Liyue"),
+            3 => ("Inazuma", "Inazuma"),
+            4 => ("Sumeru", "Sumeru"),
+            5 => ("Enkanomiya", "Enkanomiya"),
+            6 => ("The Chasm: Underground Mines", "Vực Đá Sâu - Khu Mỏ Ngầm"),
+            8 => ("Fontaine", "Fontaine"),
+            9 => ("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ"),
+            11 => ("Natlan", "Natlan"),
+            12 => ("Ancient Sacred Mountain", "Núi Thánh Viễn Cổ"),
+            13 => ("Nod-Krai", "Nod-Krai"),
+            14 => ("Temple of Space", "Thần Điện Không Gian"),
+            15 => ("Frost Moon", "Sương Nguyệt"),
+            16 => ("Snezhnaya", "Snezhnaya"),
+            _ => return None,
+        };
+        Some(if short == "vi" { vi } else { en })
+    }
+
+    pub fn get_area_name(area_id: i32, lang: Option<&str>, fallback: &str) -> String {
+        if let Some(known) = Self::known_area_name(area_id, lang) {
+            return known.to_owned();
+        }
+        let fb = fallback.trim();
+        if !fb.is_empty() {
+            fb.to_owned()
+        } else {
+            format!("Area {area_id}")
         }
     }
 
@@ -1620,6 +1743,223 @@ impl HoYoLABLabelCatalog {
         None
     }
 
+    pub fn fetch_map_locale_sync(
+        &self,
+        map_id: i32,
+        lang: Option<&str>,
+    ) -> CoreResult<BTreeMap<i32, String>> {
+        if self.inner.offline {
+            return Err(CoreError::Sync("label catalog is offline".to_owned()));
+        }
+        let short = short_lang(lang).to_owned();
+        let lang_tag = hoyolab_lang_tag(Some(&short));
+        let pg_url = format!(
+            "{}/v2/map/point_group?map_id={map_id}&app_sn=ys_obc&lang={lang_tag}",
+            self.inner.api_base
+        );
+        let areas_url = format!(
+            "{}/v1/map/get_area_pageLabel?map_id={map_id}&app_sn=ys_obc&lang={lang_tag}",
+            self.inner.api_base
+        );
+
+        let pg_env = match &self.inner.fetch_json {
+            Some(hook) => hook(&pg_url).map_err(CoreError::Sync)?,
+            None => http_get_json(&pg_url, self.inner.timeout, MAX_LABEL_TREE_JSON_BYTES)
+                .map_err(CoreError::Sync)?,
+        };
+        if !is_retcode_ok(&pg_env) {
+            return Err(CoreError::Sync(format!(
+                "HoYoLAB point_group error retcode={:?}",
+                pg_env.get("retcode")
+            )));
+        }
+
+        let mut parsed_floors = BTreeMap::new();
+        if let Some(groups) = pg_env
+            .get("data")
+            .and_then(|d| d.get("list"))
+            .and_then(Value::as_array)
+        {
+            for g in groups {
+                if let Some(floors) = g.get("floors").and_then(Value::as_array) {
+                    for fl in floors {
+                        let Some(fid) = parse_json_i32(fl.get("id")).filter(|&id| id > 0) else {
+                            continue;
+                        };
+                        if let Some(name) = fl
+                            .get("floor_name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            parsed_floors.insert(fid, name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+
+        let areas_env_opt = match &self.inner.fetch_json {
+            Some(hook) => hook(&areas_url).ok(),
+            None => http_get_json(&areas_url, self.inner.timeout, MAX_LABEL_TREE_JSON_BYTES).ok(),
+        };
+        let mut parsed_areas = BTreeMap::new();
+        if let Some(areas_env) = areas_env_opt.as_ref().filter(|v| is_retcode_ok(v))
+            && let Some(arr) = areas_env
+                .get("data")
+                .and_then(|d| d.get("list"))
+                .and_then(Value::as_array)
+        {
+            for item in arr {
+                let Some(aid) = parse_json_i32(item.get("id")).filter(|&id| id > 0) else {
+                    continue;
+                };
+                if let Some(name) = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parsed_areas.insert(aid, name.to_owned());
+                }
+            }
+        }
+
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.ensure_disk_loaded_locked(&mut st, &short);
+            let key = (map_id, short.clone());
+            st.floor_names.insert(key.clone(), parsed_floors.clone());
+            if !parsed_areas.is_empty() {
+                st.area_names.insert(key.clone(), parsed_areas);
+            }
+            st.map_locale_network_fetched.insert(key.clone());
+            st.map_locale_retry_after.remove(&key);
+        }
+        self.inner.persist_disk_cache(&short);
+        Ok(parsed_floors)
+    }
+
+    pub fn prefetch_map_locale(&self, map_id: i32, lang: Option<&str>) {
+        if self.inner.offline {
+            return;
+        }
+        let short = short_lang(lang).to_owned();
+        let key = (map_id, short.clone());
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.ensure_disk_loaded_locked(&mut st, &short);
+            if st.map_locale_network_fetched.contains(&key)
+                || st.map_locale_inflight.contains(&key)
+            {
+                return;
+            }
+            if let Some(until) = st.map_locale_retry_after.get(&key)
+                && Instant::now() < *until
+            {
+                return;
+            }
+            st.map_locale_inflight.insert(key.clone());
+        }
+
+        let catalog = self.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("GH_MapLocale_{map_id}_{short}"))
+            .spawn(move || {
+                let ok = match catalog.fetch_map_locale_sync(map_id, Some(&short)) {
+                    Ok(_) => true,
+                    Err(_) => {
+                        let mut st = catalog.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.map_locale_retry_after.insert(
+                            key.clone(),
+                            Instant::now() + Duration::from_secs_f64(LABEL_RETRY_BACKOFF_SECS),
+                        );
+                        false
+                    }
+                };
+                {
+                    let mut st = catalog.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.map_locale_inflight.remove(&key);
+                }
+                if ok && let Some(cb) = &catalog.inner.on_loaded {
+                    cb(map_id, &short);
+                }
+            });
+    }
+
+    pub fn get_floor_name(&self, map_id: i32, floor_id: i32, lang: Option<&str>) -> Option<String> {
+        if floor_id <= 0 {
+            return None;
+        }
+        let short = short_lang(lang);
+        let key = (map_id, short.to_owned());
+        let (cached, should_prefetch) = {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.ensure_disk_loaded_locked(&mut st, short);
+            let found = st
+                .floor_names
+                .get(&key)
+                .and_then(|m| m.get(&floor_id).cloned());
+            let want = !self.inner.offline && !st.map_locale_network_fetched.contains(&key);
+            (found, want)
+        };
+        if cached.is_some() {
+            return cached;
+        }
+        if should_prefetch {
+            self.prefetch_map_locale(map_id, Some(short));
+        }
+        None
+    }
+
+    pub fn get_cached_area_name(
+        &self,
+        map_id: i32,
+        area_id: i32,
+        lang: Option<&str>,
+    ) -> Option<String> {
+        if area_id <= 0 {
+            return None;
+        }
+        let short = short_lang(lang);
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.ensure_disk_loaded_locked(&mut st, short);
+        st.area_names
+            .get(&(map_id, short.to_owned()))
+            .and_then(|m| m.get(&area_id).cloned())
+            .or_else(|| {
+                st.area_names
+                    .get(&(2, short.to_owned()))
+                    .and_then(|m| m.get(&area_id).cloned())
+            })
+    }
+
+    pub fn seed_floor_names(&self, map_id: i32, lang: &str, floors: BTreeMap<i32, String>) {
+        let short = short_lang(Some(lang)).to_owned();
+        let key = (map_id, short);
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.map_locale_network_fetched.insert(key.clone());
+        let entry = st.floor_names.entry(key).or_default();
+        for (fid, name) in floors {
+            let trimmed = name.trim();
+            if fid > 0 && !trimmed.is_empty() {
+                entry.insert(fid, trimmed.to_owned());
+            }
+        }
+    }
+
+    pub fn seed_area_names(&self, map_id: i32, lang: &str, areas: BTreeMap<i32, String>) {
+        let short = short_lang(Some(lang)).to_owned();
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = st.area_names.entry((map_id, short)).or_default();
+        for (aid, name) in areas {
+            let trimmed = name.trim();
+            if aid > 0 && !trimmed.is_empty() {
+                entry.insert(aid, trimmed.to_owned());
+            }
+        }
+    }
+
     pub fn has_icons_for_map(&self, map_id: i32) -> bool {
         self.inner
             .state
@@ -1647,6 +1987,14 @@ impl HoYoLABLabelCatalog {
             self.prefetch(map_id, None);
         }
         None
+    }
+}
+
+fn parse_json_i32(val: Option<&Value>) -> Option<i32> {
+    match val? {
+        Value::Number(n) => n.as_i64().and_then(|i| i32::try_from(i).ok()),
+        Value::String(s) => s.trim().parse::<i32>().ok(),
+        _ => None,
     }
 }
 
@@ -1916,6 +2264,10 @@ impl PinIconCache {
 
     pub fn disk_dir(&self) -> &Path {
         &self.inner.disk_dir
+    }
+
+    pub fn label_catalog(&self) -> &Arc<HoYoLABLabelCatalog> {
+        &self.inner.catalog
     }
 
     pub fn icon_path(&self, map_id: i32, label_id: i32) -> PathBuf {
@@ -4065,6 +4417,127 @@ mod tests {
             addr
         });
         assert!(http_get_bytes(&format!("http://{redir_addr}/redir.png"), Duration::from_secs(2), 4096).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn known_area_name_and_map_locale_cache_roundtrip() {
+        assert_eq!(
+            HoYoLABLabelCatalog::known_area_name(6, Some("en")),
+            Some("The Chasm: Underground Mines")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::known_area_name(6, Some("vi")),
+            Some("Vực Đá Sâu - Khu Mỏ Ngầm")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::get_area_name(15, Some("en"), "Sương Nguyệt"),
+            "Frost Moon"
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::get_area_name(999, Some("en"), "Custom"),
+            "Custom"
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "gh_map_locale_cache_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let loaded_events = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+        let loaded_hook = Arc::clone(&loaded_events);
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_hook = Arc::clone(&calls);
+
+        let catalog = HoYoLABLabelCatalog::with_config(LabelCatalogConfig {
+            cache_dir: Some(tmp.clone()),
+            fetch_json: Some(Arc::new(move |url| {
+                calls_hook.fetch_add(1, AtomicOrdering::SeqCst);
+                let is_vi = url.contains("lang=vi-vn");
+                if url.contains("/v2/map/point_group") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": {
+                            "list": [{
+                                "id": 242,
+                                "floors": [{
+                                    "id": 362,
+                                    "floor_name": if is_vi { "Cung Điện Băng Phản Chiếu" } else { "Palace of Glacial Reflections" }
+                                }]
+                            }]
+                        }
+                    }))
+                } else if url.contains("/v1/map/get_area_pageLabel") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": {
+                            "list": [{
+                                "id": 6,
+                                "name": if is_vi { "Vực Đá Sâu - Khu Mỏ Ngầm" } else { "The Chasm: Underground Mines" }
+                            }]
+                        }
+                    }))
+                } else {
+                    Err("unexpected url".to_owned())
+                }
+            })),
+            on_loaded: Some(Arc::new(move |mid, short| {
+                loaded_hook.lock().unwrap().push((mid, short.to_owned()));
+            })),
+            ..Default::default()
+        });
+
+        catalog.fetch_map_locale_sync(2, Some("en")).unwrap();
+        catalog.fetch_map_locale_sync(2, Some("vi")).unwrap();
+        assert_eq!(
+            catalog.get_floor_name(2, 362, Some("en")).as_deref(),
+            Some("Palace of Glacial Reflections")
+        );
+        assert_eq!(
+            catalog.get_floor_name(2, 362, Some("vi")).as_deref(),
+            Some("Cung Điện Băng Phản Chiếu")
+        );
+        assert_eq!(
+            catalog.get_cached_area_name(2, 6, Some("en")).as_deref(),
+            Some("The Chasm: Underground Mines")
+        );
+        assert_eq!(
+            catalog.get_cached_area_name(9, 6, Some("en")).as_deref(),
+            Some("The Chasm: Underground Mines")
+        );
+
+        // Cold-start reload into a fresh offline catalog reads from disk without network requests.
+        let cold_offline = HoYoLABLabelCatalog::with_config(LabelCatalogConfig {
+            offline: true,
+            cache_dir: Some(tmp.clone()),
+            fetch_json: Some(Arc::new(|_| Err("offline must not fetch".to_owned()))),
+            ..Default::default()
+        });
+        assert_eq!(
+            cold_offline.get_floor_name(2, 362, Some("en")).as_deref(),
+            Some("Palace of Glacial Reflections")
+        );
+        assert_eq!(
+            cold_offline.get_cached_area_name(2, 6, Some("en")).as_deref(),
+            Some("The Chasm: Underground Mines")
+        );
+
+        // Async prefetch on map 34 triggers on_loaded callback.
+        catalog.prefetch_map_locale(34, Some("en"));
+        for _ in 0..250 {
+            if !loaded_events.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(loaded_events.lock().unwrap().contains(&(34, "en".to_owned())));
+        assert!(calls.load(AtomicOrdering::SeqCst) >= 6);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -16,7 +16,7 @@ use gh_core::gamepad::{
     GAMEPAD_ACTION_NAMES, GamepadGlyphStyle, format_gamepad_combo_display,
     safe_default_gamepad_bindings,
 };
-use gh_core::i18n::{get_language, set_language, t};
+use gh_core::i18n::{get_language, set_language, t, t_lang};
 use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::{
@@ -188,9 +188,162 @@ pub struct UiFrameSnapshot {
     pub radar_edit_mode: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalizedFloor {
+    pub short: String,
+    pub full: Option<String>,
+}
+
+/// Resolves display-safe floor labels (`short` for badges/HUDs, `full` for toasts/B-map headers)
+/// in `lang`. When `multimap_v4.json` was hydrated in `vi-vn` only and `lang` is English without
+/// an English catalog hit, this falls back to `B{n}` / `"Underground"` instead of leaking Vietnamese.
+#[allow(clippy::too_many_arguments)]
+pub fn localize_floor_names(
+    maps_db: &MultimapDb,
+    catalog: &HoYoLABLabelCatalog,
+    map_id: i32,
+    floor_id: Option<i32>,
+    raw_short: &str,
+    raw_full: Option<&str>,
+    is_underground: bool,
+    lang: &str,
+) -> LocalizedFloor {
+    let clean_raw_short = raw_short.trim();
+    let clean_raw_full = raw_full
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if !is_underground {
+        return LocalizedFloor {
+            short: if clean_raw_short.is_empty() {
+                "G".to_owned()
+            } else {
+                clean_raw_short.to_owned()
+            },
+            full: clean_raw_full,
+        };
+    }
+
+    if let Some(fid) = floor_id.filter(|&f| f > 0) {
+        let db_entry = maps_db.find_floor(map_id, fid);
+        let explicit_short = db_entry.and_then(|(_, fl)| fl.explicit_short());
+        let loc_full = catalog
+            .get_floor_name(map_id, fid, Some(lang))
+            .or_else(|| {
+                db_entry.and_then(|(_, fl)| fl.localized_floor_name(lang).map(str::to_owned))
+            });
+        if let Some(name) = loc_full {
+            let short = explicit_short.unwrap_or_else(|| name.clone());
+            return LocalizedFloor {
+                short,
+                full: Some(name),
+            };
+        }
+        if let Some((f_idx, _)) = db_entry {
+            let short = explicit_short
+                .clone()
+                .unwrap_or_else(|| format!("B{}", f_idx + 1));
+            let full = explicit_short
+                .or_else(|| Some(t_lang("hud.floor.underground_generic", Some(lang), &[])));
+            return LocalizedFloor { short, full };
+        }
+    }
+
+    LocalizedFloor {
+        short: if clean_raw_short.is_empty() {
+            "B1".to_owned()
+        } else {
+            clean_raw_short.to_owned()
+        },
+        full: clean_raw_full,
+    }
+}
+
+pub fn localize_area_name(
+    maps_db: &MultimapDb,
+    catalog: &HoYoLABLabelCatalog,
+    map_id: i32,
+    area_id: Option<i32>,
+    raw_area_name: Option<&str>,
+    lang: &str,
+) -> Option<String> {
+    let raw_trimmed = raw_area_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(aid) = area_id.filter(|&a| a > 0) {
+        return catalog
+            .get_cached_area_name(map_id, aid, Some(lang))
+            .or_else(|| {
+                maps_db
+                    .area_entry(map_id, aid)
+                    .and_then(|a| a.localized_name(lang).map(str::to_owned))
+            })
+            .or_else(|| HoYoLABLabelCatalog::known_area_name(aid, Some(lang)).map(str::to_owned))
+            .or(raw_trimmed);
+    }
+    raw_trimmed
+}
+
+pub fn localize_locate_payload(
+    payload: &mut Map<String, Value>,
+    res: &LocateResult,
+    maps_db: &MultimapDb,
+    catalog: &HoYoLABLabelCatalog,
+    lang: &str,
+) {
+    let mid = res.map_id.unwrap_or(2);
+    let loc_map =
+        HoYoLABLabelCatalog::get_map_name(mid, Some(lang), res.map_name.as_deref().unwrap_or(""));
+    payload.insert("map_name".to_owned(), Value::String(loc_map));
+
+    if let Some(area) = localize_area_name(
+        maps_db,
+        catalog,
+        mid,
+        res.area_id,
+        res.area_name.as_deref(),
+        lang,
+    ) {
+        payload.insert("area_name".to_owned(), Value::String(area));
+    }
+
+    if res.is_underground {
+        let loc = localize_floor_names(
+            maps_db,
+            catalog,
+            mid,
+            res.floor_id,
+            &res.floor_short,
+            res.hoyolab_floor_name.as_deref(),
+            true,
+            lang,
+        );
+        payload.insert("floor_short".to_owned(), Value::String(loc.short.clone()));
+        payload.insert("floor_name".to_owned(), Value::String(loc.short));
+        if let Some(ref hf_loc) = loc.full {
+            payload.insert(
+                "hoyolab_floor_name".to_owned(),
+                Value::String(hf_loc.clone()),
+            );
+            if let (Some(orig_hf), Some(orig_grp)) = (
+                res.hoyolab_floor_name.as_deref(),
+                res.group_name.as_deref(),
+            ) && !orig_hf.is_empty()
+                && orig_grp == orig_hf
+            {
+                payload.insert("group_name".to_owned(), Value::String(hf_loc.clone()));
+            }
+        } else {
+            payload.insert("hoyolab_floor_name".to_owned(), Value::Null);
+        }
+    }
+}
+
 pub struct AppFloorResolver {
     pub locator: Option<Arc<MapLocator>>,
     pub maps_db: Arc<MultimapDb>,
+    pub label_catalog: HoYoLABLabelCatalog,
 }
 
 impl FloorResolver for AppFloorResolver {
@@ -200,23 +353,68 @@ impl FloorResolver for AppFloorResolver {
         lat: f64,
         lng: f64,
     ) -> Option<(String, String)> {
-        if let Some(loc) = &self.locator {
-            loc.infer_unique_underground_floor(map_id, lat, lng, 15.0)
+        let (fid_str, raw_lbl) = if let Some(loc) = &self.locator {
+            loc.infer_unique_underground_floor(map_id, lat, lng, 15.0)?
         } else {
-            self.maps_db
-                .infer_unique_underground_floor(map_id, lat, lng, 15.0)
-                .map(|(fid, lbl)| (fid.to_string(), lbl))
+            let (fid, lbl) = self
+                .maps_db
+                .infer_unique_underground_floor(map_id, lat, lng, 15.0)?;
+            (fid.to_string(), lbl)
+        };
+        if let Ok(fid) = fid_str.trim().parse::<i32>()
+            && fid > 0
+        {
+            let lang = get_language();
+            let loc = localize_floor_names(
+                &self.maps_db,
+                &self.label_catalog,
+                map_id,
+                Some(fid),
+                &raw_lbl,
+                None,
+                true,
+                &lang,
+            );
+            return Some((fid_str, loc.short));
         }
+        Some((fid_str, raw_lbl))
     }
 
     fn resolve_floor_label(&self, map_id: i32, floor_id: &str) -> Option<String> {
-        let lbl = if let Some(loc) = &self.locator {
+        let raw_lbl = if let Some(loc) = &self.locator {
             loc.resolve_floor_label_str(map_id, floor_id)
         } else {
             let fid: i32 = floor_id.trim().parse().ok()?;
             self.maps_db.resolve_floor_label(map_id, fid)?
         };
-        if lbl.is_empty() { None } else { Some(lbl) }
+        if let Ok(fid) = floor_id.trim().parse::<i32>()
+            && fid > 0
+            && (self.maps_db.find_floor(map_id, fid).is_some()
+                || self
+                    .label_catalog
+                    .get_floor_name(map_id, fid, Some(&get_language()))
+                    .is_some())
+        {
+            let lang = get_language();
+            let loc = localize_floor_names(
+                &self.maps_db,
+                &self.label_catalog,
+                map_id,
+                Some(fid),
+                &raw_lbl,
+                None,
+                true,
+                &lang,
+            );
+            if !loc.short.is_empty() {
+                return Some(loc.short);
+            }
+        }
+        if raw_lbl.is_empty() {
+            None
+        } else {
+            Some(raw_lbl)
+        }
     }
 }
 
@@ -693,6 +891,7 @@ impl AppState {
         AppFloorResolver {
             locator: self.locator.clone(),
             maps_db: Arc::clone(&self.maps_db),
+            label_catalog: self.label_catalog.clone(),
         }
     }
 
@@ -828,19 +1027,32 @@ impl AppState {
             }
             let is_ug = json_truthy(pos_obj.get("is_underground"), false);
             payload.insert("is_underground".to_owned(), Value::Bool(is_ug));
+            let pos_mid = json_i64(pos_obj.get("map_id")).map(|m| m as i32).unwrap_or(2);
+            let pos_fid = json_i64(pos_obj.get("floor_id")).map(|f| f as i32);
             if let Some(fid) = pos_obj.get("floor_id")
                 && !fid.is_null()
             {
                 payload.insert("floor_id".to_owned(), fid.clone());
             }
-            let fname = pos_obj
+            let raw_fname = pos_obj
                 .get("floor_name")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(if is_ug { "B1" } else { "G" });
-            payload.insert("floor_name".to_owned(), Value::String(fname.to_owned()));
+                .unwrap_or("");
+            let lang = get_language();
+            let fname = if is_ug && pos_fid.is_some_and(|f| f > 0) {
+                self.localize_floor(pos_mid, pos_fid, raw_fname, None, true, &lang)
+                    .short
+            } else if !raw_fname.trim().is_empty() {
+                raw_fname.trim().to_owned()
+            } else if is_ug {
+                "B1".to_owned()
+            } else {
+                "G".to_owned()
+            };
+            payload.insert("floor_name".to_owned(), Value::String(fname));
         }
 
+        let lang = get_language();
         {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
             let cur_target = nav
@@ -857,6 +1069,25 @@ impl AppState {
                 .filter(|p| !excluded.contains(&p.id))
                 .take(25)
                 .map(|p| {
+                    let pin_fname = if p.is_underground
+                        && let Some(fid) = p
+                            .floor_id
+                            .as_deref()
+                            .and_then(|s| s.trim().parse::<i32>().ok())
+                            .filter(|&f| f > 0)
+                    {
+                        self.localize_floor(
+                            p.map_id,
+                            Some(fid),
+                            p.floor_name_str(),
+                            None,
+                            true,
+                            &lang,
+                        )
+                        .short
+                    } else {
+                        p.floor_name_str().to_owned()
+                    };
                     json!({
                         "id": p.id,
                         "name": p.name,
@@ -866,7 +1097,7 @@ impl AppState {
                         "map_id": p.map_id,
                         "label_id": p.label_id,
                         "floor_id": p.floor_id,
-                        "floor_name": p.floor_name_str(),
+                        "floor_name": pin_fname,
                         "is_underground": p.is_underground,
                     })
                 })
@@ -1624,6 +1855,144 @@ impl AppState {
         HoYoLABLabelCatalog::get_map_name(map_id, Some(lang), raw)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn localize_floor(
+        &self,
+        map_id: i32,
+        floor_id: Option<i32>,
+        raw_short: &str,
+        raw_full: Option<&str>,
+        is_underground: bool,
+        lang: &str,
+    ) -> LocalizedFloor {
+        localize_floor_names(
+            &self.maps_db,
+            &self.label_catalog,
+            map_id,
+            floor_id,
+            raw_short,
+            raw_full,
+            is_underground,
+            lang,
+        )
+    }
+
+    pub fn localize_area(
+        &self,
+        map_id: i32,
+        area_id: Option<i32>,
+        raw_area_name: Option<&str>,
+        lang: &str,
+    ) -> Option<String> {
+        localize_area_name(
+            &self.maps_db,
+            &self.label_catalog,
+            map_id,
+            area_id,
+            raw_area_name,
+            lang,
+        )
+    }
+
+    pub fn prefetch_map_locales_for_lang(&self, lang: &str) {
+        if lang.trim().to_ascii_lowercase().starts_with("vi") {
+            return;
+        }
+        let mut map_ids: Vec<i32> = self
+            .maps_db
+            .maps
+            .iter()
+            .filter(|&(&mid, meta)| mid == 2 || !meta.point_groups.is_empty())
+            .map(|(&mid, _)| mid)
+            .collect();
+        if map_ids.is_empty() {
+            map_ids.push(2);
+        }
+        for mid in map_ids {
+            self.label_catalog.prefetch_map_locale(mid, Some(lang));
+        }
+    }
+
+    pub fn refresh_last_sync_localization(&self, lang: &str) {
+        if let Some(last_sync) = self.server.last_sync_info()
+            && let Some(mid) = json_i64(last_sync.get("map_id")).map(|m| m as i32)
+        {
+            let loc_map = HoYoLABLabelCatalog::get_map_name(mid, Some(lang), "");
+            let area_id = json_i64(last_sync.get("area_id")).map(|a| a as i32);
+            let prev_area = last_sync.get("area_name").and_then(Value::as_str);
+            let loc_area = area_id
+                .filter(|&a| a > 0)
+                .and_then(|aid| self.localize_area(mid, Some(aid), prev_area, lang));
+            let is_ug = json_truthy(last_sync.get("is_underground"), false);
+            let floor_id = json_i64(last_sync.get("floor_id")).map(|f| f as i32);
+            let prev_floor = last_sync.get("floor").and_then(Value::as_str);
+            let loc_floor = if is_ug && floor_id.is_some_and(|f| f > 0) {
+                let lf = self.localize_floor(
+                    mid,
+                    floor_id,
+                    prev_floor.unwrap_or(""),
+                    prev_floor,
+                    true,
+                    lang,
+                );
+                lf.full.or(Some(lf.short))
+            } else {
+                None
+            };
+            self.server.update_last_sync_localized(
+                mid,
+                &loc_map,
+                loc_area.as_deref(),
+                loc_floor.as_deref(),
+            );
+        }
+
+        let pos_snap = {
+            self.game_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_pos
+                .clone()
+        };
+        if let Some(Value::Object(ref pos_obj)) = pos_snap {
+            let mid = json_i64(pos_obj.get("map_id")).map(|m| m as i32).unwrap_or(2);
+            let area_id = json_i64(pos_obj.get("area_id")).map(|a| a as i32);
+            let prev_area = pos_obj.get("area_name").and_then(Value::as_str);
+            let new_area = area_id
+                .filter(|&a| a > 0)
+                .and_then(|aid| self.localize_area(mid, Some(aid), prev_area, lang));
+            let is_ug = json_truthy(pos_obj.get("is_underground"), false);
+            let floor_id = json_i64(pos_obj.get("floor_id")).map(|f| f as i32);
+            let prev_floor = pos_obj.get("floor_name").and_then(Value::as_str);
+            let new_floor = if is_ug && floor_id.is_some_and(|f| f > 0) {
+                Some(
+                    self.localize_floor(
+                        mid,
+                        floor_id,
+                        prev_floor.unwrap_or(""),
+                        None,
+                        true,
+                        lang,
+                    )
+                    .short,
+                )
+            } else {
+                None
+            };
+            if new_area.is_some() || new_floor.is_some() {
+                let mut gs = self.game_state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(Value::Object(ref mut obj)) = gs.last_pos {
+                    if let Some(area) = new_area {
+                        obj.insert("area_name".to_owned(), Value::String(area));
+                    }
+                    if let Some(floor) = new_floor {
+                        obj.insert("floor_name".to_owned(), Value::String(floor));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn apply_map_m_anchor(&self, res: &LocateResult) {
         self.apply_map_m_anchor_at(res, self.start_instant.elapsed().as_secs_f64());
     }
@@ -1641,24 +2010,23 @@ impl AppState {
         let map_id = res.map_id.unwrap_or(2);
         let is_ug = res.is_underground;
         let floor_id = res.floor_id;
-        let floor_name = if !res.floor_short.is_empty() {
-            res.floor_short.clone()
-        } else if let Some(ref hf) = res.hoyolab_floor_name
-            && !hf.is_empty()
-        {
-            hf.clone()
-        } else if !res.floor_name.is_empty() {
-            res.floor_name.clone()
-        } else if is_ug {
-            "B1".to_owned()
-        } else {
-            "G".to_owned()
-        };
+        let lang = get_language();
+        let floor_name = self
+            .localize_floor(
+                map_id,
+                floor_id,
+                &res.floor_short,
+                res.hoyolab_floor_name.as_deref(),
+                is_ug,
+                &lang,
+            )
+            .short;
+        let area_name = self.localize_area(map_id, res.area_id, res.area_name.as_deref(), &lang);
 
         let pos_info = json!({
             "map_id": map_id,
             "area_id": res.area_id,
-            "area_name": res.area_name,
+            "area_name": area_name,
             "lat": world_y,
             "lng": world_x,
             "world_x": world_x,
@@ -1756,22 +2124,27 @@ impl AppState {
         } else {
             None
         };
+        let lang = get_language();
         let supplied_name = floor_name.map(str::trim).filter(|s| !s.is_empty());
-        let resolved_label = eff_fid.and_then(|f| self.maps_db.resolve_floor_label(eff_map_id, f));
         let eff_fname = if is_underground {
-            supplied_name
-                .map(str::to_owned)
-                .or(resolved_label)
-                .unwrap_or_else(|| "B1".to_owned())
+            if let Some(s) = supplied_name {
+                s.to_owned()
+            } else if eff_fid.is_some() {
+                self.localize_floor(eff_map_id, eff_fid, "", None, true, &lang)
+                    .short
+            } else {
+                "B1".to_owned()
+            }
         } else {
             "G".to_owned()
         };
-        let (eff_area_id, eff_area_name) = self
+        let (eff_area_id, raw_area_name) = self
             .maps_db
             .nearest_area_for_pos(eff_map_id, world_x, world_y)
             .map(|(aid, aname)| (Some(aid), aname))
             .unwrap_or((None, None));
-        let lang = get_language();
+        let eff_area_name =
+            self.localize_area(eff_map_id, eff_area_id, raw_area_name.as_deref(), &lang);
         let eff_map_name = HoYoLABLabelCatalog::get_map_name(
             eff_map_id,
             Some(&lang),
@@ -2511,10 +2884,9 @@ impl AppState {
 
         if !offline_gate {
             self.label_catalog.prefetch(cur_map_id, Some(&resolved));
+            self.prefetch_map_locales_for_lang(&resolved);
         }
-        let localized_map = HoYoLABLabelCatalog::get_map_name(cur_map_id, Some(&resolved), "");
-        self.server
-            .update_last_sync_map_name(cur_map_id, &localized_map);
+        self.refresh_last_sync_localization(&resolved);
         self.nav_hud.set_language(Some(&resolved));
 
         let cur_target = {
@@ -2828,16 +3200,19 @@ impl AppState {
             && res.detected
         {
             let lang = get_language();
-            let mid = res.map_id.unwrap_or(2);
-            let fallback = res.map_name.as_deref().unwrap_or("");
-            let loc_map_name = HoYoLABLabelCatalog::get_map_name(mid, Some(&lang), fallback);
             let mut payload = match res.to_json_value() {
                 Value::Object(m) => m,
                 _ => Map::new(),
             };
             payload.insert("type".to_owned(), Value::String("SYNC_AND_MARK".to_owned()));
-            payload.insert("map_name".to_owned(), Value::String(loc_map_name));
             payload.insert("native_feedback".to_owned(), Value::Bool(native_fb));
+            localize_locate_payload(
+                &mut payload,
+                &res,
+                &self.maps_db,
+                &self.label_catalog,
+                &lang,
+            );
             self.server
                 .broadcast(Value::Object(payload), false, false);
             if res.has_world_coords {
@@ -4181,6 +4556,8 @@ fn make_test_state_full(
     let test_icons_dir = paths.cache_dir.join("lan_icons");
     let (stop_tx, _stop_rx) = watch::channel(false);
 
+    let test_label_catalog = HoYoLABLabelCatalog::new_offline();
+
     Arc::new(AppState {
         paths,
         config_path,
@@ -4217,9 +4594,9 @@ fn make_test_state_full(
         radar_active: AtomicBool::new(false),
         radar_pins: Mutex::new(None),
         radar_screen_offset: gh_hud::layered::OFFSCREEN_TEST_OFFSET,
-        pin_icon_cache: PinIconCache::new(
+        pin_icon_cache: PinIconCache::new_offline(
             test_icons_dir,
-            Arc::new(HoYoLABLabelCatalog::new()),
+            Arc::new(test_label_catalog.clone()),
             std::time::Duration::from_secs(2),
         ),
         hud_toast: Arc::new(HudToastOverlay::with_screen_offset(
@@ -4236,7 +4613,7 @@ fn make_test_state_full(
         conflict_advisor: Arc::new(HotkeyConflictAdvisor::new()),
         guide_fetcher: custom_guide_fetcher
             .unwrap_or_else(|| PinGuideFetcher::new(Arc::new(get_language))),
-        label_catalog: HoYoLABLabelCatalog::new(),
+        label_catalog: test_label_catalog,
         maps_db,
         affine_registry: PerMapAffineRegistry::new(),
         hd_provider,
@@ -6338,6 +6715,136 @@ mod tests {
             assert!(!pins[0].marked);
         }
 
+        state.server.stop().await;
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn set_language_refreshes_last_sync_info_last_pos_and_floor_resolver() {
+        use gh_core::multimap::{AreaEntry, FloorEntry, MapMeta, PointGroupEntry};
+        use std::collections::BTreeMap;
+
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_state_lang_refresh_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            2,
+            MapMeta {
+                id: 2,
+                name: "Bản Đồ Tương Tác Teyvat".to_owned(),
+                areas: vec![AreaEntry {
+                    id: 6,
+                    name: "Vực Đá Sâu - Khu Mỏ Ngầm".to_owned(),
+                    name_en: None,
+                }],
+                point_groups: vec![PointGroupEntry {
+                    id: 242,
+                    map_id: 2,
+                    name: String::new(),
+                    floors: vec![FloorEntry {
+                        id: 362,
+                        floor_name: "Cung Điện Băng Phản Chiếu".to_owned(),
+                        floor_name_en: None,
+                        floor_name_short: String::new(),
+                        overlay: None,
+                        index: 0,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let db = Arc::new(MultimapDb {
+            maps,
+            ..Default::default()
+        });
+        let state = make_test_state_with_db(&root, None, None, Some(db));
+        state.server.start().await.expect("start test sync server");
+        let prev_lang = get_language();
+
+        // Start in Vietnamese with synced Discord #1579772014506410045 coordinates.
+        state.set_language("vi").unwrap();
+        state.server.broadcast(
+            json!({
+                "type": "SYNC_POSITION_ONLY",
+                "has_world_coords": true,
+                "map_id": 2,
+                "map_name": "Bản Đồ Tương Tác Teyvat",
+                "area_id": 6,
+                "area_name": "Vực Đá Sâu - Khu Mỏ Ngầm",
+                "lat": -6949.0,
+                "lng": -3618.0,
+                "is_underground": true,
+                "floor_id": 362,
+                "hoyolab_floor_name": "Cung Điện Băng Phản Chiếu"
+            }),
+            false,
+            false,
+        );
+        {
+            let mut gs = state.game_state.lock().unwrap();
+            gs.last_pos = Some(json!({
+                "map_id": 2,
+                "area_id": 6,
+                "area_name": "Vực Đá Sâu - Khu Mỏ Ngầm",
+                "lat": -6949.0,
+                "lng": -3618.0,
+                "is_underground": true,
+                "floor_id": 362,
+                "floor_name": "Cung Điện Băng Phản Chiếu"
+            }));
+        }
+
+        // Before EN catalog is seeded: switching to EN never leaves Vietnamese strings behind.
+        state.set_language("en").unwrap();
+        let sync_en_miss = state.server.last_sync_info().expect("last_sync_info");
+        assert_eq!(sync_en_miss["map_name"], "Teyvat Interactive Map");
+        assert_eq!(sync_en_miss["area_name"], "The Chasm: Underground Mines");
+        assert_eq!(sync_en_miss["floor"], "Underground");
+        assert_eq!(
+            state.floor_resolver().resolve_floor_label(2, "362").as_deref(),
+            Some("B1")
+        );
+
+        // Once EN catalog is seeded and language refreshes -> full official English name appears.
+        state.label_catalog.seed_floor_names(
+            2,
+            "en",
+            BTreeMap::from([(362, "Palace of Glacial Reflections".to_owned())]),
+        );
+        state.refresh_last_sync_localization("en");
+        let sync_en_hit = state.server.last_sync_info().expect("last_sync_info");
+        assert_eq!(sync_en_hit["floor"], "Palace of Glacial Reflections");
+        {
+            let gs = state.game_state.lock().unwrap();
+            let lp = gs.last_pos.as_ref().unwrap();
+            assert_eq!(lp["area_name"], "The Chasm: Underground Mines");
+            assert_eq!(lp["floor_name"], "Palace of Glacial Reflections");
+        }
+        assert_eq!(
+            state.floor_resolver().resolve_floor_label(2, "362").as_deref(),
+            Some("Palace of Glacial Reflections")
+        );
+
+        // Switching back to Vietnamese restores Vietnamese names.
+        state.set_language("vi").unwrap();
+        let sync_vi = state.server.last_sync_info().expect("last_sync_info");
+        assert_eq!(sync_vi["map_name"], "Bản Đồ Tương Tác Teyvat");
+        assert_eq!(sync_vi["area_name"], "Vực Đá Sâu - Khu Mỏ Ngầm");
+        assert_eq!(sync_vi["floor"], "Cung Điện Băng Phản Chiếu");
+
+        let _ = set_language(Some(&prev_lang), None);
         state.server.stop().await;
         state.nav_hud.close();
         state.hud_toast.close();

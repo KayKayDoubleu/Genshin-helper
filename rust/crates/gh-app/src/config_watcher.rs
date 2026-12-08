@@ -3,7 +3,6 @@
 use crate::state::{AppState, get_hotkey_field};
 use gh_core::config::AppConfig;
 use gh_core::i18n::set_language;
-use gh_net::pin_guide::HoYoLABLabelCatalog;
 use gh_net::sync_server::HOTKEY_ACTIONS;
 use gh_win32::locale::Win32LocaleProvider;
 use serde_json::{Value, json};
@@ -108,11 +107,9 @@ pub fn apply_reloaded_config(state: &Arc<AppState>, mut new_cfg: AppConfig) -> V
             .unwrap_or(2);
         if !offline {
             state.label_catalog.prefetch(cur_map_id, Some(&resolved));
+            state.prefetch_map_locales_for_lang(&resolved);
         }
-        let map_name = HoYoLABLabelCatalog::get_map_name(cur_map_id, Some(&resolved), "");
-        state
-            .server
-            .update_last_sync_map_name(cur_map_id, &map_name);
+        state.refresh_last_sync_localization(&resolved);
         state.nav_hud.set_language(Some(&resolved));
 
         let cur_target = {

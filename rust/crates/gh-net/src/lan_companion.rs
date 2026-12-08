@@ -2022,21 +2022,42 @@ async fn handle_api_map_meta(
         return text_response(StatusCode::NOT_FOUND, "Map not found");
     };
 
-    let lang = query.get("lang").map(String::as_str);
-    let loc_name = HoYoLABLabelCatalog::get_map_name(map_id, lang, &meta.name);
+    let fallback_lang = gh_core::i18n::get_language();
+    let lang_eff = query
+        .get("lang")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_lang.as_str());
+    let loc_name = HoYoLABLabelCatalog::get_map_name(map_id, Some(lang_eff), &meta.name);
+    let catalog = assets.icon_cache.label_catalog();
+    let is_vi = lang_eff.trim().to_ascii_lowercase().starts_with("vi");
     let mut floors = Vec::new();
     for g in &meta.point_groups {
-        for fl in &g.floors {
+        for (f_idx, fl) in g.floors.iter().enumerate() {
             let Some(ref ov) = fl.overlay else {
                 continue;
             };
             let b = ov.bounds();
+            let loc_floor_name = catalog
+                .get_floor_name(map_id, fl.id, Some(lang_eff))
+                .or_else(|| fl.localized_floor_name(lang_eff).map(str::to_owned))
+                .unwrap_or_else(|| {
+                    if is_vi && !fl.floor_name.trim().is_empty() {
+                        fl.floor_name.trim().to_owned()
+                    } else {
+                        fl.explicit_short()
+                            .unwrap_or_else(|| format!("B{}", f_idx + 1))
+                    }
+                });
+            let loc_short = fl
+                .explicit_short()
+                .unwrap_or_else(|| loc_floor_name.clone());
             floors.push(json!({
                 "group_id": g.id,
                 "group_name": g.name,
                 "floor_id": fl.id,
-                "floor_name": fl.floor_name,
-                "floor_short": fl.short_label(),
+                "floor_name": loc_floor_name,
+                "floor_short": loc_short,
                 "bounds": [b.0, b.1, b.2, b.3],
                 "reflect_y": ov.reflect_y,
             }));
@@ -3683,5 +3704,137 @@ mod tests {
         assert_eq!(r_ok.status(), 200);
 
         srv.stop().await;
+    }
+
+    #[tokio::test]
+    async fn api_map_meta_localizes_floors_for_en_and_vi() {
+        use gh_core::multimap::{FloorEntry, FloorOverlayMeta, MapMeta, PointGroupEntry};
+        use std::collections::BTreeMap;
+
+        let base_dir = std::env::temp_dir().join(format!(
+            "gh_lan_locale_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ug_dir = base_dir.join("ug");
+        let icons_dir = base_dir.join("icons");
+        std::fs::create_dir_all(&ug_dir).unwrap();
+        std::fs::create_dir_all(&icons_dir).unwrap();
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            2,
+            MapMeta {
+                id: 2,
+                name: "Bản Đồ Tương Tác Teyvat".to_owned(),
+                point_groups: vec![PointGroupEntry {
+                    id: 242,
+                    map_id: 2,
+                    name: String::new(),
+                    floors: vec![FloorEntry {
+                        id: 362,
+                        floor_name: "Cung Điện Băng Phản Chiếu".to_owned(),
+                        floor_name_en: None,
+                        floor_name_short: String::new(),
+                        overlay: Some(FloorOverlayMeta {
+                            url: "https://act-webstatic.hoyoverse.com/floor362.png".to_owned(),
+                            l_x: -4255.0,
+                            l_y: -7699.0,
+                            r_x: -2696.0,
+                            r_y: -6443.0,
+                            ..Default::default()
+                        }),
+                        index: 0,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let maps_db = Arc::new(MultimapDb {
+            maps,
+            ..Default::default()
+        });
+        let ug_provider = Arc::new(
+            UndergroundOverlayProvider::new(
+                Some(ug_dir),
+                Some(Arc::clone(&maps_db)),
+                Duration::from_secs(1),
+                true,
+                true,
+                1,
+            )
+            .unwrap(),
+        );
+        let catalog = Arc::new(HoYoLABLabelCatalog::new_offline());
+        let assets = LanMapAssets {
+            maps_db,
+            tile_cache_dir: base_dir.join("tiles"),
+            ug_provider,
+            guide_fetcher: PinGuideFetcher::new(Arc::new(|| "en".to_owned())),
+            icon_cache: PinIconCache::new_offline(
+                icons_dir,
+                Arc::clone(&catalog),
+                Duration::from_secs(2),
+            ),
+        };
+
+        let srv = LanCompanionServer::new(LanCompanionConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            max_clients: 2,
+            advertised_host: Some("127.0.0.1".to_owned()),
+            ..Default::default()
+        });
+        srv.set_map_assets(assets);
+        let info = srv.start().await.expect("start lan");
+        let base_url = format!("http://127.0.0.1:{}", info.port);
+        let cli = reqwest::Client::new();
+
+        // Without EN catalog -> never leaks Vietnamese floor name, falls back to "B1".
+        let res_en_miss: Value = cli
+            .get(format!("{base_url}/api/map_meta/2?token={}&lang=en", info.token))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res_en_miss["floors"][0]["floor_name"], "B1");
+        assert_eq!(res_en_miss["floors"][0]["floor_short"], "B1");
+
+        // With seeded EN catalog -> returns official English name.
+        catalog.seed_floor_names(
+            2,
+            "en",
+            BTreeMap::from([(362, "Palace of Glacial Reflections".to_owned())]),
+        );
+        let res_en_hit: Value = cli
+            .get(format!("{base_url}/api/map_meta/2?token={}&lang=en", info.token))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res_en_hit["floors"][0]["floor_name"], "Palace of Glacial Reflections");
+        assert_eq!(res_en_hit["floors"][0]["floor_short"], "Palace of Glacial Reflections");
+
+        // Vietnamese query keeps Vietnamese name.
+        let res_vi: Value = cli
+            .get(format!("{base_url}/api/map_meta/2?token={}&lang=vi", info.token))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res_vi["floors"][0]["floor_name"], "Cung Điện Băng Phản Chiếu");
+
+        srv.stop().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

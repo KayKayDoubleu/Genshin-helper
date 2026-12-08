@@ -648,6 +648,16 @@ impl SyncServer {
     }
 
     pub fn update_last_sync_map_name(&self, map_id: i32, map_name: &str) {
+        self.update_last_sync_localized(map_id, map_name, None, None);
+    }
+
+    pub fn update_last_sync_localized(
+        &self,
+        map_id: i32,
+        map_name: &str,
+        area_name: Option<&str>,
+        floor: Option<&str>,
+    ) {
         let mut st = self
             .inner
             .poll_state
@@ -657,6 +667,12 @@ impl SyncServer {
             && obj.get("map_id").and_then(Value::as_i64) == Some(map_id as i64)
         {
             obj.insert("map_name".to_owned(), Value::String(map_name.to_owned()));
+            if let Some(area) = area_name {
+                obj.insert("area_name".to_owned(), Value::String(area.to_owned()));
+            }
+            if let Some(fl) = floor {
+                obj.insert("floor".to_owned(), Value::String(fl.to_owned()));
+            }
         }
     }
 
@@ -1468,10 +1484,12 @@ fn broadcast_inner(
             st.last_sync_info = Some(json!({
                 "map_id": stamped_val.get("map_id").cloned().unwrap_or(Value::Null),
                 "map_name": stamped_val.get("map_name").and_then(Value::as_str).unwrap_or(""),
+                "area_id": stamped_val.get("area_id").cloned().unwrap_or(Value::Null),
                 "area_name": stamped_val.get("area_name").and_then(Value::as_str).unwrap_or(""),
                 "lat": stamped_val.get("lat").cloned().unwrap_or(Value::Null),
                 "lng": stamped_val.get("lng").cloned().unwrap_or(Value::Null),
                 "is_underground": stamped_val.get("is_underground").and_then(Value::as_bool).unwrap_or(false),
+                "floor_id": stamped_val.get("floor_id").cloned().unwrap_or(Value::Null),
                 "floor": floor_str,
                 "ts": ts,
             }));
@@ -8745,6 +8763,48 @@ mod tests {
             .await
             .unwrap();
 
+        srv.stop().await;
+    }
+
+    #[tokio::test]
+    async fn last_sync_info_captures_ids_and_updates_localized_fields() {
+        let srv = SyncServer::new(SyncServerConfig {
+            port: 0,
+            ..Default::default()
+        });
+        srv.start().await.expect("start sync server");
+        srv.broadcast(
+            json!({
+                "type": "SYNC_POSITION_ONLY",
+                "has_world_coords": true,
+                "map_id": 2,
+                "map_name": "Bản Đồ Tương Tác Teyvat",
+                "area_id": 6,
+                "area_name": "Vực Đá Sâu - Khu Mỏ Ngầm",
+                "lat": -6949.0,
+                "lng": -3618.0,
+                "is_underground": true,
+                "floor_id": 362,
+                "hoyolab_floor_name": "Cung Điện Băng Phản Chiếu"
+            }),
+            false,
+            false,
+        );
+        let initial = srv.last_sync_info().expect("last_sync_info");
+        assert_eq!(initial["area_id"], 6);
+        assert_eq!(initial["floor_id"], 362);
+        assert_eq!(initial["floor"], "Cung Điện Băng Phản Chiếu");
+
+        srv.update_last_sync_localized(
+            2,
+            "Teyvat Interactive Map",
+            Some("The Chasm: Underground Mines"),
+            Some("Palace of Glacial Reflections"),
+        );
+        let updated = srv.last_sync_info().expect("updated last_sync_info");
+        assert_eq!(updated["map_name"], "Teyvat Interactive Map");
+        assert_eq!(updated["area_name"], "The Chasm: Underground Mines");
+        assert_eq!(updated["floor"], "Palace of Glacial Reflections");
         srv.stop().await;
     }
 }

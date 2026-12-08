@@ -1350,6 +1350,7 @@ pub fn prefetch_startup_labels_if_online(state: &AppState) {
     {
         let lang = get_language();
         state.label_catalog.prefetch(2, Some(&lang));
+        state.prefetch_map_locales_for_lang(&lang);
     }
 }
 
