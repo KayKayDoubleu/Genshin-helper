@@ -733,6 +733,8 @@ impl SyncServer {
         }
 
         let target_port = self.port();
+        #[cfg(test)]
+        crate::assert_test_listener(&self.inner.host, target_port, DEFAULT_SYNC_PORT);
         let listener = bind_with_takeover(&self.inner.host, target_port).await?;
         let actual_port = listener.local_addr()?.port();
         self.inner.port.store(actual_port, Ordering::Release);
@@ -5653,6 +5655,26 @@ mod tests {
         );
     }
 
+    /// A server that listens on loopback only, on free ports, with a loopback LAN Companion
+    /// (see `crate::assert_test_listener`).
+    fn loopback_test_config() -> SyncServerConfig {
+        SyncServerConfig {
+            port: 0,
+            // `/lan_companion start` takes its port from the app config.
+            config: AppConfig {
+                lan_companion_port: 0,
+                ..Default::default()
+            },
+            lan_companion: Some(Arc::new(LanCompanionServer::new(LanCompanionConfig {
+                host: "127.0.0.1".to_owned(),
+                port: 0,
+                advertised_host: Some("127.0.0.1".to_owned()),
+                ..Default::default()
+            }))),
+            ..Default::default()
+        }
+    }
+
     #[tokio::test]
     async fn calibrate_provider_and_multi_provider_switch_clears_stale_lock() {
         let srv = SyncServer::new(SyncServerConfig {
@@ -7682,7 +7704,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_browser_different_providers_owner_routing_and_isolation() {
-        let srv = SyncServer::new(SyncServerConfig::default());
+        let srv = SyncServer::new(loopback_test_config());
         let port = srv.start().await.expect("start sync server");
         let base = format!("http://127.0.0.1:{port}");
         let cli = reqwest::Client::new();
@@ -7827,7 +7849,7 @@ mod tests {
 
     #[tokio::test]
     async fn standalone_nav_command_unlock_clears_cycle_lock() {
-        let srv = SyncServer::new(SyncServerConfig::default());
+        let srv = SyncServer::new(loopback_test_config());
         let port = srv.start().await.expect("start sync server");
         let base = format!("http://127.0.0.1:{port}");
         let cli = reqwest::Client::new();
@@ -7893,7 +7915,7 @@ mod tests {
 
     #[test]
     fn pin_owner_ttl_22s_boundary_closing_and_hidden_takeover() {
-        let srv = SyncServer::new(SyncServerConfig::default());
+        let srv = SyncServer::new(loopback_test_config());
         let inner = &srv.inner;
         let t0 = Instant::now();
 
@@ -8065,7 +8087,7 @@ mod tests {
 
     #[test]
     fn broadcast_inner_stamps_routed_events_respects_ttl_and_never_routes_non_routed_events() {
-        let srv = SyncServer::new(SyncServerConfig::default());
+        let srv = SyncServer::new(loopback_test_config());
         let inner = &srv.inner;
         inner.is_running.store(true, Ordering::Release);
 
@@ -8628,7 +8650,7 @@ mod tests {
 
     #[tokio::test]
     async fn wave2_sync_server_hardening_trigger_sync_route_owner_and_lan_event() {
-        let srv = SyncServer::new(SyncServerConfig::default());
+        let srv = SyncServer::new(loopback_test_config());
         let port = srv.start().await.expect("start");
         let base = format!("http://127.0.0.1:{port}");
         let cli = reqwest::Client::new();

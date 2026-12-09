@@ -1302,6 +1302,8 @@ impl LanCompanionServer {
         }
 
         let port = self.port();
+        #[cfg(test)]
+        crate::assert_test_listener(&self.inner.bind_host, port, DEFAULT_LAN_PORT);
         let listener = TcpListener::bind((self.inner.bind_host.as_str(), port)).await?;
         let actual_port = listener.local_addr()?.port();
         self.inner.port.store(actual_port, Ordering::Release);

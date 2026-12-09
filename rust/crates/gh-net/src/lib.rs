@@ -18,6 +18,27 @@ pub use gh_core::traits::{
     UndergroundOverlaySource,
 };
 
+/// gh-net unit tests must listen on loopback and never on the app's real ports. A wildcard bind
+/// makes Windows Firewall ask to allow every new test build, and taking over the real port shuts
+/// down a GenshinHelper the developer has open. Checked before binding, so nothing listens.
+#[cfg(test)]
+pub(crate) fn assert_test_listener(host: &str, port: u16, real_port: u16) {
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    assert!(
+        loopback,
+        "test server would listen on {host}:{port}: bind 127.0.0.1 so Windows Firewall does not ask \
+         to allow each new test build"
+    );
+    assert_ne!(
+        port, real_port,
+        "test server would take the app's real port {port} and shut down a running GenshinHelper: \
+         use port 0"
+    );
+}
+
 /// Converts any decoded image to `GrayImage` using OpenCV's exact 15-bit BT.601 fixed-point
 /// formula (`0.299R + 0.587G + 0.114B`), matching `gh_cv::image_io::ImageReadMode::Grayscale`.
 ///
@@ -68,5 +89,29 @@ pub(crate) fn dynamic_image_to_gray_bt601(img: image::DynamicImage) -> image::Gr
                 .collect();
             GrayImage::from_raw(w, h, gray).expect("converted Rgb8 -> GrayImage dimensions")
         }
+    }
+}
+
+#[cfg(test)]
+mod test_listener_guard_tests {
+    use super::assert_test_listener;
+
+    #[test]
+    fn loopback_on_a_free_port_is_allowed() {
+        assert_test_listener("127.0.0.1", 0, 8765);
+        assert_test_listener("::1", 40_000, 8765);
+        assert_test_listener("localhost", 0, 8766);
+    }
+
+    #[test]
+    #[should_panic(expected = "Windows Firewall")]
+    fn wildcard_bind_is_refused() {
+        assert_test_listener("0.0.0.0", 0, 8766);
+    }
+
+    #[test]
+    #[should_panic(expected = "real port")]
+    fn real_app_port_is_refused() {
+        assert_test_listener("127.0.0.1", 8765, 8765);
     }
 }
