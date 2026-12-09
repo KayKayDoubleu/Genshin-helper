@@ -74,6 +74,23 @@ enum Cmd {
         #[arg(long)]
         video_out: Option<PathBuf>,
 
+        /// Place the --video-out Mini-HUD and Radar as this GenshinHelper config.json does (read
+        /// only), e.g. %APPDATA%\GenshinHelper\config.json. Without it the HUD sits under the
+        /// minimap and no Radar is drawn.
+        #[arg(long, requires = "video_out")]
+        video_config: Option<PathBuf>,
+
+        /// Frame rate of the --video-out clip. Above the session's rate each recorded frame is
+        /// shown several times while the HUD and Radar keep moving smoothly, as in game.
+        #[arg(long, requires = "video_out", default_value_t = 60.0)]
+        video_fps: f64,
+
+        /// The app's pin icon cache, read only, for Radar pin icons in --video-out, e.g.
+        /// %LOCALAPPDATA%\GenshinHelper\cache\lan_icons. Default: the session's
+        /// assets_cache\lan_icons if it has one, else plain markers.
+        #[arg(long, requires = "video_out")]
+        video_icons: Option<PathBuf>,
+
         /// HUD language for --video-out (vi or en); default: the replay's language.
         #[arg(long, requires = "video_out", value_parser = ["vi", "en"])]
         video_lang: Option<String>,
@@ -377,14 +394,31 @@ fn main() {
             video_height,
             video_crf,
             video_pixelate,
+            video_config,
+            video_fps,
+            video_icons,
             out,
         } => {
+            let layout = match video_config
+                .as_deref()
+                .map(gh_sim::video::VideoLayout::load)
+                .transpose()
+            {
+                Ok(layout) => layout,
+                Err(err) => {
+                    eprintln!("[gh-sim replay] ERROR: {err}");
+                    std::process::exit(2);
+                }
+            };
             let video = video_out.map(|out| gh_sim::video::VideoRenderOptions {
                 out,
                 lang: video_lang,
                 height: video_height,
                 crf: video_crf,
                 pixelate: video_pixelate,
+                layout,
+                fps: Some(video_fps),
+                icons: video_icons,
             });
             let res = run_replay(&ReplayOptions {
                 source_dir: source,

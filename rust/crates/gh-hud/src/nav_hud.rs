@@ -4104,8 +4104,8 @@ fn hud_scale_and_guide_limits(win_rect: Option<RectI32>, screen: (i32, i32)) -> 
     (scale, max_guide_w, max_guide_h)
 }
 
-/// A Mini-HUD frame drawn without a window: premultiplied RGBA placed at `(x, y)` in the
-/// coordinates of the game window rectangle the HUD was given.
+/// An overlay frame (Mini-HUD or Radar) drawn without its window: premultiplied RGBA placed at
+/// `(x, y)` in the coordinates of the game window rectangle the overlay was given.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudOffscreenFrame {
     pub x: i32,
@@ -4157,6 +4157,8 @@ pub struct NavHudOffscreen {
     renderer: NavHudRenderer,
     smoother: SpringAngleSmoother,
     distance_smoother: ScalarSmoother,
+    /// Clock time the springs were last stepped to.
+    last_motion_s: Option<f64>,
     last_target_id: Option<String>,
     applied_resolver_version: u64,
     seen_flash_seq: u64,
@@ -4165,12 +4167,23 @@ pub struct NavHudOffscreen {
     frame_pm_rgba: Vec<u8>,
 }
 
+/// Longest spring step the off-screen HUD takes in one go.
+const OFFSCREEN_MOTION_STEP_S: f64 = 1.0 / 60.0;
+/// Most time the off-screen HUD steps through after a gap (the springs clamp longer steps).
+const OFFSCREEN_MOTION_CATCH_UP_S: f64 = 0.25;
+
 impl NavHudOffscreen {
+    /// The compass needle angle drawn last, in degrees; `None` when no needle showed.
+    pub fn needle_deg(&self) -> Option<f64> {
+        self.smoother.value()
+    }
+
     fn new(image_cache: Arc<Mutex<NavHudImageCache>>) -> Self {
         Self {
             renderer: NavHudRenderer::with_image_cache(image_cache),
             smoother: SpringAngleSmoother::default(),
             distance_smoother: ScalarSmoother::default(),
+            last_motion_s: None,
             last_target_id: None,
             applied_resolver_version: 0,
             seen_flash_seq: 0,
@@ -4224,12 +4237,24 @@ impl NavHudOffscreen {
             guide_zoomed = false;
         }
 
-        let (smoothed_dist, smoothed_delta) = smooth_hud_motion(
-            &mut self.smoother,
-            &mut self.distance_smoother,
-            &guidance,
-            now_s,
-        );
+        // The window steps its springs at least every RENDER_TICK_MS; one long step per slower
+        // caller frame makes the needle lurch in uneven jumps, so step in short pieces instead.
+        let mut t = self
+            .last_motion_s
+            .map_or(now_s, |prev| prev.max(now_s - OFFSCREEN_MOTION_CATCH_UP_S));
+        let (smoothed_dist, smoothed_delta) = loop {
+            t = (t + OFFSCREEN_MOTION_STEP_S).min(now_s);
+            let motion = smooth_hud_motion(
+                &mut self.smoother,
+                &mut self.distance_smoother,
+                &guidance,
+                t,
+            );
+            if t >= now_s {
+                break motion;
+            }
+        };
+        self.last_motion_s = Some(now_s);
         let (scale, max_guide_w, max_guide_h) = hud_scale_and_guide_limits(s.win_rect, screen);
         let edit_hint = if s.edit_mode {
             t_lang(
@@ -7794,6 +7819,52 @@ mod tests {
 
     fn new_offscreen() -> NavHudOffscreen {
         NavHudOffscreen::new(Arc::new(Mutex::new(NavHudImageCache::new())))
+    }
+
+    #[test]
+    fn offscreen_needle_glides_evenly_whatever_the_callers_frame_rate() {
+        // The needle turns 30° toward a far target (100 m, where its spring is stiffest). Drawn
+        // at 20 fps (one call per 50 ms), each frame's move must shrink steadily as it settles,
+        // as in the window: one 50 ms spring step per frame instead lurches (big, small, big).
+        let far = |delta_deg: f64| {
+            let mut g = tracking_to("101", delta_deg);
+            g.distance_m = 100.0;
+            g.target_distance_m = Some(100.0);
+            g
+        };
+        let needle_after = |frame_s: f64| {
+            let mut off = new_offscreen();
+            off.render(offscreen_inputs(Some(far(0.0))), 0.0, (2560, 1440))
+                .unwrap();
+            let mut angles = Vec::new();
+            let mut t = 0.0;
+            while t < 0.5 {
+                t += frame_s;
+                off.render(offscreen_inputs(Some(far(30.0))), t, (2560, 1440))
+                    .unwrap();
+                angles.push(off.needle_deg().unwrap());
+            }
+            angles
+        };
+        for frame_s in [0.05, 1.0 / 60.0] {
+            let angles = needle_after(frame_s);
+            let moves: Vec<f64> = angles.windows(2).map(|w| w[1] - w[0]).collect();
+            let peak = moves
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(i, _)| i)
+                .unwrap();
+            assert!(
+                moves[peak..].windows(2).all(|w| w[1] <= w[0] + 1e-9),
+                "uneven needle moves at {frame_s} s frames: {moves:?}"
+            );
+            assert!(
+                angles.iter().all(|a| *a <= 30.0 + 1e-6),
+                "overshoot at {frame_s} s frames: {angles:?}"
+            );
+            assert!((angles.last().unwrap() - 30.0).abs() < 1.5, "{angles:?}");
+        }
     }
 
     #[test]

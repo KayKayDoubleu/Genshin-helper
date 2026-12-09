@@ -1,17 +1,29 @@
-//! Burns the app's Mini-HUD into a replayed session and writes the result as a video (ffmpeg) or
-//! as one PNG per frame, so a clean recording can become a demo clip for guides and release posts.
+//! Burns the app's Mini-HUD and Radar into a replayed session and writes the result as a video
+//! (ffmpeg) or as one PNG per frame, so a clean recording can become a demo clip for guides and
+//! release posts.
 //!
-//! The HUD is the replay's own production `NavMiniHud`, drawn off-screen on the session clock: the
+//! Both overlays are the replay's own production ones, drawn off-screen on the session clock: the
 //! clip shows what the app showed during the recorded play, flashes included, in the language the
-//! replay runs in. The web map's Radar filter pins are not recorded, so no Radar is drawn.
+//! replay runs in, laid out as a user's `config.json` places them. The Radar's filter pins come
+//! from the web map and are not recorded, so the Radar shows the navigator's pins (the web map's
+//! nearby pins) instead.
 
-use crate::compositor::{blend_premul_rgba_onto_bgra, save_bgra_png};
+use crate::compositor::{OfflineRadarAssets, blend_premul_rgba_onto_bgra, save_bgra_png};
+use gh_app::state::AppState;
+use gh_core::config::AppConfig;
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
+use gh_core::multimap::MultimapDb;
+use gh_core::nav_controller::NavPin;
 use gh_hud::nav_hud::{HudOffscreenFrame, NavHudOffscreen, NavMiniHud};
+use gh_hud::radar_map::{RadarAssetSource, RadarMapController, RadarOffscreen, RadarPin};
+use gh_net::pin_guide::{HoYoLABLabelCatalog, MarkerUiAsset, PinIconCache};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// Pixelation block size, in source pixels: coarse enough to make overlay text unreadable.
 pub const PIXELATE_BLOCK_PX: u32 = 16;
@@ -33,6 +45,193 @@ pub struct VideoRenderOptions {
     /// Regions to pixelate in every frame before the HUD is drawn (for example an overlay that
     /// shows a name), in source pixels.
     pub pixelate: Vec<RectI32>,
+    /// Where the Mini-HUD and Radar go; `None` keeps the defaults (HUD under the minimap, no
+    /// Radar).
+    pub layout: Option<VideoLayout>,
+    /// Output frame rate; `None` keeps the session's. Above it, each recorded frame is shown
+    /// several times while the HUD and Radar move on between them, as the app draws them
+    /// between tracking ticks.
+    pub fps: Option<f64>,
+    /// The app's pin icon cache (`%LOCALAPPDATA%\GenshinHelper\cache\lan_icons`), read only,
+    /// for the Radar's pin icons and marker frames; `None` draws plain markers.
+    pub icons: Option<PathBuf>,
+}
+
+/// Where a user placed the Mini-HUD and the Radar, read from their `config.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoLayout {
+    pub nav_hud_position: String,
+    pub nav_hud_custom_pos: Option<[f64; 2]>,
+    /// `None` when the Radar is off.
+    pub radar: Option<RadarLayout>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadarLayout {
+    /// `[x, y, w, h]` as fractions of the game window; `None` is the default corner.
+    pub rect: Option<[f64; 4]>,
+    pub zoom: f64,
+    pub opacity: f64,
+}
+
+impl VideoLayout {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        Self {
+            nav_hud_position: cfg.nav_hud_position.clone(),
+            nav_hud_custom_pos: cfg.nav_hud_custom_pos,
+            radar: cfg.radar_enabled.then_some(RadarLayout {
+                rect: cfg.radar_rect,
+                zoom: cfg.radar_zoom,
+                opacity: cfg.radar_opacity,
+            }),
+        }
+    }
+
+    /// Reads the layout from a GenshinHelper `config.json`, which it never writes.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        AppConfig::load_from_file(path)
+            .map(|cfg| Self::from_config(&cfg))
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))
+    }
+}
+
+/// Places the replay's Mini-HUD and Radar as `layout` says, as the app does when it starts, and
+/// gives the replay a Radar without a window, drawn by [`VideoBurner::push`]. Neither changes
+/// what the navigator decides.
+pub fn apply_layout(
+    state: &AppState,
+    layout: &VideoLayout,
+    radar_assets: Arc<dyn RadarAssetSource>,
+) {
+    {
+        let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
+        cfg.nav_hud_position = layout.nav_hud_position.clone();
+        cfg.nav_hud_custom_pos = layout.nav_hud_custom_pos;
+        if let Some(r) = layout.radar {
+            cfg.radar_enabled = true;
+            cfg.radar_rect = r.rect;
+            cfg.radar_zoom = r.zoom;
+            cfg.radar_opacity = r.opacity;
+        }
+    }
+    state
+        .nav_hud
+        .set_position_mode(&layout.nav_hud_position, layout.nav_hud_custom_pos);
+    if let Some(r) = layout.radar {
+        *state.radar_map.lock().unwrap_or_else(|e| e.into_inner()) = Some(
+            RadarMapController::new_headless(radar_assets, r.rect, r.zoom, r.opacity),
+        );
+        state.radar_active.store(true, Ordering::Release);
+    }
+}
+
+/// The replay's offline Radar assets (map tiles and floor overlays from the recording) plus pin
+/// icons and marker frames read from the app's icon cache. Never downloads anything.
+pub struct VideoRadarAssets {
+    pub base: OfflineRadarAssets,
+    /// An offline [`PinIconCache`] over the app's icon folder; `None` draws plain markers.
+    pub icons: Option<PinIconCache>,
+}
+
+impl VideoRadarAssets {
+    /// Reads icons from `icon_dir` (the app's `cache\lan_icons`), when given.
+    pub fn new(base: OfflineRadarAssets, icon_dir: Option<PathBuf>) -> Self {
+        let icons = icon_dir.map(|dir| {
+            PinIconCache::new_offline(
+                dir,
+                Arc::new(HoYoLABLabelCatalog::new_offline()),
+                Duration::from_secs(1),
+            )
+        });
+        Self { base, icons }
+    }
+}
+
+impl RadarAssetSource for VideoRadarAssets {
+    fn maps_db(&self) -> Arc<MultimapDb> {
+        self.base.maps_db()
+    }
+
+    fn tile_generation(&self) -> u64 {
+        self.base.tile_generation()
+    }
+
+    fn icon_generation(&self) -> u64 {
+        0
+    }
+
+    fn get_color_tile_bytes(&self, map_id: i32, zoom: i32, tx: i32, ty: i32) -> Option<Vec<u8>> {
+        self.base.get_color_tile_bytes(map_id, zoom, tx, ty)
+    }
+
+    fn prefetch_color_tiles_async(&self, map_id: i32, tiles: &[(i32, i32, i32)]) {
+        self.base.prefetch_color_tiles_async(map_id, tiles);
+    }
+
+    fn get_ug_overlay_bytes(&self, map_id: i32, group_id: i32, floor_id: i32) -> Option<Vec<u8>> {
+        self.base.get_ug_overlay_bytes(map_id, group_id, floor_id)
+    }
+
+    fn get_icon_bytes_or_request(&self, map_id: i32, label_id: i32) -> Option<Vec<u8>> {
+        self.icons.as_ref()?.get_cached_bytes(map_id, label_id)
+    }
+
+    fn get_icon_url_bytes_or_request(&self, url: &str) -> Option<Vec<u8>> {
+        self.icons.as_ref()?.get_cached_url_bytes(url)
+    }
+
+    fn get_marker_ui_asset_or_request(&self, key: &str) -> Option<Vec<u8>> {
+        let asset = MarkerUiAsset::from_key(key)?;
+        self.icons.as_ref()?.get_ui_asset_bytes(asset)
+    }
+}
+
+fn radar_pin_from_nav(pin: &NavPin) -> RadarPin {
+    RadarPin {
+        id: pin.id.clone(),
+        lat: pin.lat,
+        lng: pin.lng,
+        label_id: pin.label_id.unwrap_or(0) as i32,
+        icon_url: pin.icon_url.clone().filter(|u| !u.trim().is_empty()),
+        floor_id: pin.floor_id.clone(),
+        marked: false,
+        is_underground: pin.is_underground,
+        icon_sign: 0,
+        z_level: 0,
+    }
+}
+
+/// Gives the Radar the navigator's pins on the player's map. In the app the Radar's pins come
+/// from the web map's filter, which a recording does not hold; the navigator's pins are the web
+/// map's nearby pins, the closest stand-in. Call before each tick, as pins change while playing.
+pub fn sync_radar_pins_from_nav(state: &AppState) {
+    let player_map = state
+        .game_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .last_pos
+        .as_ref()
+        .and_then(|v| v.get("map_id"))
+        .and_then(serde_json::Value::as_i64)
+        .map(|m| m as i32);
+    let radar_pins = {
+        let nav = state
+            .nav_controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pins = nav.pins();
+        player_map
+            .or_else(|| pins.first().map(|p| p.map_id))
+            .map(|map_id| {
+                let on_map = pins
+                    .iter()
+                    .filter(|p| p.map_id == map_id)
+                    .map(|p| radar_pin_from_nav(p))
+                    .collect::<Vec<_>>();
+                (map_id, Arc::new(on_map))
+            })
+    };
+    *state.radar_pins.lock().unwrap_or_else(|e| e.into_inner()) = radar_pins;
 }
 
 impl VideoRenderOptions {
@@ -48,9 +247,18 @@ impl VideoRenderOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoRenderReport {
     pub out: String,
+    /// Output frame rate.
     pub fps: f64,
+    /// The session's frame rate.
+    #[serde(default)]
+    pub source_fps: f64,
+    /// Recorded frames taken in; each gives `fps / source_fps` output frames.
+    #[serde(default)]
+    pub source_frames: usize,
     pub frames_written: usize,
     pub frames_with_hud: usize,
+    #[serde(default)]
+    pub frames_with_radar: usize,
     pub frames_with_flash: usize,
     /// Each flash line as it appeared, in order (the same line twice when it was shown twice).
     pub flashes: Vec<String>,
@@ -164,9 +372,20 @@ pub fn ffmpeg_args(
         "-i".to_owned(),
         "pipe:0".to_owned(),
     ]);
-    if let Some(h) = opts.height.filter(|h| *h != height) {
-        args.extend(["-vf".to_owned(), format!("scale=-2:{h}:flags=lanczos")]);
-    }
+    // Convert RGB to YUV with the BT.709 matrix and say so in the file: players read untagged HD
+    // video as BT.709, and ffmpeg's untagged default (BT.601) then shifts colours (purples turn
+    // greenish and paler).
+    let size = opts
+        .height
+        .filter(|h| *h != height)
+        .map(|h| format!("-2:{h}:"))
+        .unwrap_or_default();
+    args.extend([
+        "-vf".to_owned(),
+        format!(
+            "scale={size}flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        ),
+    ]);
     args.extend(
         [
             "-c:v",
@@ -177,6 +396,14 @@ pub fn ffmpeg_args(
             &opts.crf.to_string(),
             "-pix_fmt",
             "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
             "-movflags",
             "+faststart",
         ]
@@ -198,25 +425,33 @@ enum Sink {
     },
 }
 
-/// Burns the HUD into each replayed frame and writes the frames out.
+/// Burns the HUD and Radar into each replayed frame and writes the frames out.
 pub struct VideoBurner {
     opts: VideoRenderOptions,
     ffmpeg: Option<PathBuf>,
+    /// The session's frame rate.
+    source_fps: f64,
+    /// The output's frame rate.
     fps: f64,
+    source_frames: u64,
     hud: NavHudOffscreen,
+    radar: Option<RadarOffscreen>,
     sink: Option<Sink>,
     last_flash_id: Option<u64>,
     report: VideoRenderReport,
 }
 
 impl VideoBurner {
-    /// `fps` is the session's frame rate, which a video file keeps.
+    /// `fps` is the session's frame rate; the output keeps it unless `opts.fps` asks for another.
     pub fn new(
         opts: &VideoRenderOptions,
         hud: &NavMiniHud,
         ffmpeg: Option<&Path>,
         fps: f64,
     ) -> Result<Self, String> {
+        let valid = |f: f64| f.is_finite() && f > 0.0;
+        let source_fps = if valid(fps) { fps } else { 20.0 };
+        let out_fps = opts.fps.filter(|f| valid(*f)).unwrap_or(source_fps);
         if opts.writes_video_file() {
             if ffmpeg.is_none() {
                 return Err("writing a video file requires --ffmpeg <PATH>".to_owned());
@@ -232,12 +467,11 @@ impl VideoBurner {
         Ok(Self {
             opts: opts.clone(),
             ffmpeg: ffmpeg.map(Path::to_path_buf),
-            fps: if fps.is_finite() && fps > 0.0 {
-                fps
-            } else {
-                20.0
-            },
+            source_fps,
+            fps: out_fps,
+            source_frames: 0,
             hud: hud.offscreen(),
+            radar: None,
             sink: None,
             last_flash_id: None,
             report: VideoRenderReport {
@@ -247,17 +481,55 @@ impl VideoBurner {
         })
     }
 
-    /// Pixelates the configured regions, draws the HUD as it is at `now_s` (session seconds), and
-    /// writes the frame. `screen` is the recorded game window size.
+    /// Pixelates the configured regions, draws the Radar (when there is one) and the HUD as they
+    /// are at `now_s` (session seconds), and writes the frame. `screen` is the recorded game window
+    /// size.
     pub fn push(
         &mut self,
         hud: &NavMiniHud,
+        radar: Option<&RadarMapController>,
         frame: &mut FrameBuf,
         now_s: f64,
         screen: (i32, i32),
     ) -> Result<(), String> {
         for rect in &self.opts.pixelate {
             pixelate_rect(frame, *rect, PIXELATE_BLOCK_PX);
+        }
+        // The output frames that fall within this recorded frame's time: one at the session's
+        // rate, several above it, each showing the overlays at its own time.
+        let ratio = self.fps / self.source_fps;
+        let first = (self.source_frames as f64 * ratio).round() as u64;
+        self.source_frames += 1;
+        self.report.source_frames += 1;
+        let end = (self.source_frames as f64 * ratio).round() as u64;
+        let repeats = end.saturating_sub(first);
+        let base = (repeats > 1).then(|| frame.clone());
+        for j in 0..repeats {
+            let t = now_s + j as f64 / self.fps;
+            if j + 1 == repeats {
+                self.draw_and_write(hud, radar, frame, t, screen)?;
+            } else {
+                let mut out = base.clone().expect("kept for repeats");
+                self.draw_and_write(hud, radar, &mut out, t, screen)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_and_write(
+        &mut self,
+        hud: &NavMiniHud,
+        radar: Option<&RadarMapController>,
+        frame: &mut FrameBuf,
+        now_s: f64,
+        screen: (i32, i32),
+    ) -> Result<(), String> {
+        if let Some(radar) = radar {
+            let off = self.radar.get_or_insert_with(|| radar.offscreen());
+            if let Some(r) = radar.render_offscreen(off, now_s) {
+                burn_hud(frame, &r);
+                self.report.frames_with_radar += 1;
+            }
         }
         let drawn = hud.render_offscreen(&mut self.hud, now_s, screen);
         if let Some(h) = &drawn {
@@ -346,6 +618,7 @@ impl VideoBurner {
     /// Closes the output and returns what was written.
     pub fn finish(mut self) -> Result<VideoRenderReport, String> {
         self.report.fps = self.fps;
+        self.report.source_fps = self.source_fps;
         if let Some(Sink::Ffmpeg { child, stdin, .. }) = self.sink.take() {
             drop(stdin);
             let out = child
@@ -443,20 +716,31 @@ mod tests {
     }
 
     #[test]
-    fn ffmpeg_args_keep_the_session_rate_and_scale_only_when_asked() {
+    fn ffmpeg_args_keep_the_rate_convert_with_bt709_and_scale_only_when_asked() {
         let mut opts = VideoRenderOptions {
             out: PathBuf::from("demo.mp4"),
             lang: None,
             height: None,
             crf: 18,
             pixelate: Vec::new(),
+            layout: None,
+            fps: None,
+            icons: None,
         };
         assert!(opts.writes_video_file());
-        let args = ffmpeg_args(&opts, 2560, 1440, PixelFormat::Bgr8, 20.0).unwrap();
+        let args = ffmpeg_args(&opts, 2560, 1440, PixelFormat::Bgr8, 60.0).unwrap();
         let joined = args.join(" ");
-        assert!(joined.contains("-pix_fmt bgr24 -s 2560x1440 -r 20 -i pipe:0"));
+        assert!(joined.contains("-pix_fmt bgr24 -s 2560x1440 -r 60 -i pipe:0"));
         assert!(joined.contains("-crf 18"));
-        assert!(!joined.contains("scale="));
+        // RGB is converted with the matrix the file is tagged with, which players assume for HD.
+        assert!(joined.contains(
+            "-vf scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        ));
+        assert!(
+            joined.contains(
+                "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv"
+            )
+        );
         assert!(joined.ends_with("demo.mp4"));
 
         opts.height = Some(1080);
@@ -464,7 +748,9 @@ mod tests {
             .unwrap()
             .join(" ");
         assert!(joined.contains("-pix_fmt bgra"));
-        assert!(joined.contains("-vf scale=-2:1080:flags=lanczos"));
+        assert!(joined.contains(
+            "-vf scale=-2:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709"
+        ));
 
         opts.out = PathBuf::from("frames_out");
         assert!(!opts.writes_video_file());
@@ -484,5 +770,132 @@ mod tests {
         assert!(parse_rect("30,500,220").is_err());
         assert!(parse_rect("30,500,0,80").is_err());
         assert!(parse_rect("a,b,c,d").is_err());
+    }
+
+    #[test]
+    fn a_higher_output_rate_repeats_recorded_frames_while_the_overlays_move_on() {
+        use gh_core::nav_controller::{NavGuidance, NavState};
+        use gh_hud::nav_hud::NavHudConfig;
+
+        let sandbox = crate::replay::TempSandboxDir::new("gh_sim_video_fps").unwrap();
+        let hud = NavMiniHud::new(NavHudConfig {
+            screen_offset: gh_hud::layered::OFFSCREEN_TEST_OFFSET,
+            ..Default::default()
+        });
+        let game = RectI32 {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let feed = |delta_deg: f64| {
+            hud.update(
+                NavGuidance {
+                    state: NavState::Tracking,
+                    target: Some(NavPin {
+                        id: "101".into(),
+                        name: "Chest".into(),
+                        ..Default::default()
+                    }),
+                    distance_m: 40.0,
+                    target_distance_m: Some(40.0),
+                    delta_deg: Some(delta_deg),
+                    is_locked_on: true,
+                    ..Default::default()
+                },
+                Some(game),
+                Some((0, 0, 1280, 720)),
+                None,
+                Some("top_center"),
+                Some("vi"),
+                Some("Alt+F"),
+                0.0,
+                None,
+                Some("Alt+G"),
+            );
+        };
+        let out = sandbox.0.join("frames");
+        let opts = VideoRenderOptions {
+            out: out.clone(),
+            lang: None,
+            height: None,
+            crf: 18,
+            pixelate: Vec::new(),
+            layout: None,
+            fps: Some(60.0),
+            icons: None,
+        };
+        let mut burner = VideoBurner::new(&opts, &hud, None, 20.0).unwrap();
+        let src = frame_with(1280, 720, PixelFormat::Bgr8, |_, _| 60);
+        feed(0.0);
+        burner
+            .push(&hud, None, &mut src.clone(), 0.0, (1280, 720))
+            .unwrap();
+        // The target swings 90°; the needle turns toward it over the next frames.
+        feed(90.0);
+        burner
+            .push(&hud, None, &mut src.clone(), 0.05, (1280, 720))
+            .unwrap();
+        let report = burner.finish().unwrap();
+        assert_eq!(
+            (report.source_frames, report.frames_written),
+            (2, 6),
+            "two recorded 20 fps frames make six 60 fps frames"
+        );
+        assert_eq!((report.source_fps, report.fps), (20.0, 60.0));
+        assert_eq!(report.frames_with_hud, 6);
+        // Frames 4-6 repeat the second recorded frame at 0.05, 0.067 and 0.083 s: they are not
+        // copies, as the needle keeps turning between them.
+        let frame = |n: u32| {
+            image::open(out.join(format!("frame_{n:06}.png")))
+                .unwrap()
+                .to_rgb8()
+        };
+        assert_ne!(frame(4), frame(5));
+        assert_ne!(frame(5), frame(6));
+    }
+
+    #[test]
+    fn layout_is_read_from_a_users_config_which_stays_untouched() {
+        let sandbox = crate::replay::TempSandboxDir::new("gh_sim_video_layout").unwrap();
+        let path = sandbox.0.join("config.json");
+        let raw = r#"{
+            "nav_hud_position": "custom",
+            "nav_hud_custom_pos": [0.4195, 0.0208],
+            "radar_enabled": true,
+            "radar_rect": [0.0059, 0.5556, 0.216, 0.3861],
+            "radar_zoom": 0.24,
+            "radar_opacity": 0.94
+        }"#;
+        std::fs::write(&path, raw).unwrap();
+        let layout = VideoLayout::load(&path).unwrap();
+        assert_eq!(
+            layout,
+            VideoLayout {
+                nav_hud_position: "custom".to_owned(),
+                nav_hud_custom_pos: Some([0.4195, 0.0208]),
+                radar: Some(RadarLayout {
+                    rect: Some([0.0059, 0.5556, 0.216, 0.3861]),
+                    zoom: 0.24,
+                    opacity: 0.94,
+                }),
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            raw,
+            "the config must not be rewritten"
+        );
+
+        let off = AppConfig {
+            radar_enabled: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            VideoLayout::from_config(&off).radar,
+            None,
+            "a Radar that is off is not drawn"
+        );
+        assert!(VideoLayout::load(&sandbox.0.join("missing.json")).is_err());
     }
 }

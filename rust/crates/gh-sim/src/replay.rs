@@ -12,7 +12,10 @@ use crate::timeline::{
 };
 use crate::truth_oracle::{ReplayTruthMeta, TruthSummary, evaluate_truth_oracle};
 use crate::verified_gt::{SessionCheckpointGt, VerifiedGtFile};
-use crate::video::{VideoBurner, VideoRenderOptions, VideoRenderReport};
+use crate::video::{
+    VideoBurner, VideoRadarAssets, VideoRenderOptions, VideoRenderReport, apply_layout,
+    sync_radar_pins_from_nav,
+};
 use gh_app::BUILD_GIT_COMMIT;
 use gh_app::callbacks::AppServerCallbacks;
 use gh_app::capture_backend::FrameCapturer;
@@ -1762,6 +1765,23 @@ pub fn run_replay_with_context(
             if let Some(lang) = v.lang.as_deref() {
                 gh_core::i18n::set_language(Some(lang), None);
             }
+            if let Some(layout) = v.layout.as_ref() {
+                // Pin icons: the folder given, else one the recording may carry.
+                let session_icons = opts.source_dir.join("assets_cache").join("lan_icons");
+                let icon_dir = v
+                    .icons
+                    .clone()
+                    .or_else(|| session_icons.is_dir().then_some(session_icons));
+                let radar_assets: Arc<dyn RadarAssetSource> = Arc::new(VideoRadarAssets::new(
+                    OfflineRadarAssets {
+                        maps_db: Arc::clone(&state.maps_db),
+                        hd_provider: Arc::clone(&state.hd_provider),
+                        ug_provider: Arc::clone(&state.ug_provider),
+                    },
+                    icon_dir,
+                ));
+                apply_layout(&state, layout, radar_assets);
+            }
             let fps = session_fps(&opts.source_dir, &records);
             Some(VideoBurner::new(
                 v,
@@ -1994,6 +2014,9 @@ pub fn run_replay_with_context(
             .and_then(|(_, found)| found.as_ref())
             .and_then(|r| r.inliers_count);
         let mut noop_hide = || {};
+        if video_burner.is_some() && state.is_radar_active() {
+            sync_radar_pins_from_nav(&state);
+        }
         let summary = apply_tick_output(
             &state,
             &mut rt,
@@ -2004,8 +2027,10 @@ pub fn run_replay_with_context(
             &mut noop_hide,
         );
         if let (Some(burner), Some(mut canvas)) = (video_burner.as_mut(), video_src) {
+            let radar = state.radar_map.lock().unwrap_or_else(|e| e.into_inner());
             burner.push(
                 &state.nav_hud,
+                radar.as_ref(),
                 &mut canvas,
                 now_s,
                 (rec.frame_w, rec.frame_h),
@@ -3470,6 +3495,19 @@ mod tests {
         std::fs::write(dir.join(WEB_INPUTS_FILENAME), web).unwrap();
     }
 
+    /// A layout like a real user's: HUD moved to the top centre, Radar on in the lower left.
+    fn user_like_layout() -> crate::video::VideoLayout {
+        crate::video::VideoLayout {
+            nav_hud_position: "custom".to_owned(),
+            nav_hud_custom_pos: Some([0.4195, 0.0208]),
+            radar: Some(crate::video::RadarLayout {
+                rect: Some([0.0059, 0.5556, 0.216, 0.3861]),
+                zoom: 0.24,
+                opacity: 0.94,
+            }),
+        }
+    }
+
     fn minimal_data_dir(root: &Path) -> PathBuf {
         let data_dir = root.join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -3525,9 +3563,13 @@ mod tests {
             height: None,
             crf: 18,
             pixelate: vec![patch],
+            layout: Some(user_like_layout()),
+            fps: Some(60.0),
+            icons: None,
         }));
 
-        // Feeding the HUD changes no nav or tracking decision.
+        // Feeding the HUD and the Radar, laid out as a user's config.json says, changes no nav or
+        // tracking decision.
         for (a, b) in [
             (
                 serde_json::to_value(&rep.input_replay).unwrap(),
@@ -3546,10 +3588,13 @@ mod tests {
         }
         assert_eq!(rep.input_replay.hotkeys_dispatched, 3);
 
+        // Each of the 14 recorded 20 fps frames becomes three 60 fps frames.
         let video = rep.video.expect("video report");
-        assert_eq!(video.frames_written, 14);
-        assert_eq!(video.fps, 20.0);
-        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 14);
+        assert_eq!(video.source_frames, 14);
+        assert_eq!(video.source_fps, 20.0);
+        assert_eq!(video.fps, 60.0);
+        assert_eq!(video.frames_written, 42);
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 42);
 
         // The patch is pixelated into flat 16 px blocks; everything else is the source frame.
         let frame = image::open(out_dir.join("frame_000008.png"))
@@ -3586,11 +3631,31 @@ mod tests {
         .unwrap();
         let _cleanup = ReplayStateCleanupGuard(Arc::clone(&state));
         gh_core::i18n::set_language(Some("vi"), None);
+        // A pin icon cache like the app's, with one magenta icon for label 17 on map 2.
+        let icon_dir = sandbox.0.join("lan_icons");
+        std::fs::create_dir_all(&icon_dir).unwrap();
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 0, 255, 255]))
+            .save_with_format(icon_dir.join("2_17.img"), image::ImageFormat::Png)
+            .unwrap();
+        let layout = user_like_layout();
+        apply_layout(
+            &state,
+            &layout,
+            Arc::new(VideoRadarAssets::new(
+                OfflineRadarAssets {
+                    maps_db: Arc::clone(&state.maps_db),
+                    hd_provider: Arc::clone(&state.hd_provider),
+                    ug_provider: Arc::clone(&state.ug_provider),
+                },
+                Some(icon_dir),
+            )),
+        );
+        let position = state.config.read().unwrap().nav_hud_position.clone();
         let cb = AppServerCallbacks::new_offline_replay(Arc::clone(&state));
         // Both pins share a name, so the two lock flashes read the same and must still count as two.
         cb.on_nearby_pins(&json!({"map_id": 2, "pins": [
-            {"id": "101", "lat": -20.0, "lng": 0.0, "name": "Chest"},
-            {"id": "102", "lat": 40.0, "lng": 10.0, "name": "Chest"}
+            {"id": "101", "lat": -20.0, "lng": 0.0, "name": "Chest", "label_id": 17},
+            {"id": "102", "lat": 40.0, "lng": 10.0, "name": "Chest", "label_id": 17}
         ]}))
         .unwrap();
         let game = RectI32 {
@@ -3617,12 +3682,26 @@ mod tests {
                 Some(game),
                 Some((0, 0, 1280, 720)),
                 None,
-                Some("under_minimap"),
+                Some(position.as_str()),
                 Some("vi"),
                 Some("Alt+F"),
                 0.0,
                 None,
                 Some("Alt+G"),
+            );
+            // ...and the Radar, with the pins the replay loop gives it before each tick.
+            sync_radar_pins_from_nav(&state);
+            state.push_radar_frame(
+                game,
+                2,
+                0.0,
+                0.0,
+                Some(0.0),
+                Some(0.0),
+                false,
+                None,
+                String::new(),
+                false,
             );
         };
         let out_dir = sandbox.0.join("frames");
@@ -3633,6 +3712,9 @@ mod tests {
                 height: None,
                 crf: 18,
                 pixelate: Vec::new(),
+                layout: None,
+                fps: None,
+                icons: None,
             },
             &state.nav_hud,
             None,
@@ -3657,9 +3739,11 @@ mod tests {
             feed();
             let mut frame = src.clone();
             let before = burner_report_flash_frames(&burner);
+            let radar = state.radar_map.lock().unwrap();
             burner
-                .push(&state.nav_hud, &mut frame, t, (1280, 720))
+                .push(&state.nav_hud, radar.as_ref(), &mut frame, t, (1280, 720))
                 .unwrap();
+            drop(radar);
             flash_at.push((t, burner_report_flash_frames(&burner) > before));
             if step == 0 {
                 first_frame = Some(frame);
@@ -3698,6 +3782,71 @@ mod tests {
             .filter(|px| **px != [90, 60, 30])
             .count();
         assert!(changed > 2000, "no HUD drawn into the frame ({changed} px)");
+
+        // The Radar has the navigator's pins and is drawn in every frame where the config puts
+        // it; nothing is drawn away from it and the HUD.
+        assert_eq!(report.frames_with_radar, 60);
+        let (pins_map, pins) = state
+            .radar_pins
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("radar pins");
+        assert_eq!(pins_map, 2);
+        assert_eq!(
+            pins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["101", "102"]
+        );
+        let changed_in = |x0: i32, y0: i32, x1: i32, y1: i32| {
+            let mut n = 0usize;
+            for y in y0.max(0)..y1.min(720) {
+                for x in x0.max(0)..x1.min(1280) {
+                    let o = y as usize * first.stride + x as usize * 3;
+                    n += usize::from(first.data[o..o + 3] != [90, 60, 30]);
+                }
+            }
+            n
+        };
+        let rr = gh_hud::radar_map::resolve_radar_rect(
+            game,
+            layout.radar.unwrap().rect,
+            Some((0, 0, 1280, 720)),
+        );
+        let radar_px = changed_in(rr.x, rr.y, rr.x + rr.width, rr.y + rr.height);
+        assert!(
+            radar_px > (rr.width * rr.height / 4) as usize,
+            "no Radar drawn at {rr:?} ({radar_px} px)"
+        );
+        assert_eq!(
+            changed_in(900, 450, 1280, 720),
+            0,
+            "drawn where neither overlay is"
+        );
+        // The pins wear their icon from the app's cache (magenta here; BGR frame).
+        let mut icon_px = 0usize;
+        for y in rr.y..rr.y + rr.height {
+            for x in rr.x..rr.x + rr.width {
+                let o = y as usize * first.stride + x as usize * 3;
+                let [b, g, r] = [first.data[o], first.data[o + 1], first.data[o + 2]];
+                icon_px += usize::from(r > 200 && b > 200 && g < 80);
+            }
+        }
+        assert!(
+            icon_px > 50,
+            "no pin icon drawn on the Radar ({icon_px} px)"
+        );
+
+        // The HUD sits where the config moved it (0.4195, 0.0208 of the window).
+        let hud = state
+            .nav_hud
+            .render_offscreen(&mut state.nav_hud.offscreen(), 6.0, (1280, 720))
+            .expect("HUD shown");
+        assert!(
+            (hud.x - 537).abs() <= 2 && (hud.y - 15).abs() <= 2,
+            "HUD at ({}, {}), not at the configured spot",
+            hud.x,
+            hud.y
+        );
     }
 
     fn burner_report_flash_frames(burner: &VideoBurner) -> usize {

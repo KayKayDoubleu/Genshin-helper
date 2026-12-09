@@ -18,7 +18,7 @@ use crate::layered::{
     LayeredHandler, LayeredWindowConfig, LayeredWindowCtx, LayeredWindowHost, join_with_timeout,
     query_monitor_bounds,
 };
-use crate::nav_hud::{HoverFadeController, wrap_deg_signed};
+use crate::nav_hud::{HoverFadeController, HudOffscreenFrame, wrap_deg_signed};
 use cosmic_text::{Ellipsize, Wrap};
 use gh_core::config::{
     DEFAULT_RADAR_ZOOM, RADAR_OPACITY_MAX, RADAR_OPACITY_MIN, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN,
@@ -751,6 +751,9 @@ pub(crate) fn step_critically_damped_axis(
 struct RadarShared {
     scene: Option<RadarScene>,
     last_scene_at: Option<Instant>,
+    /// Counts `update` calls, so an off-screen renderer can tell a new scene from an old one on
+    /// its own clock.
+    scene_seq: u64,
     edit_mode: bool,
     edit_started: Instant,
     edit_placeholder: Option<RadarEditPlaceholder>,
@@ -760,6 +763,48 @@ struct RadarShared {
     capture_visible: bool,
     last_tile_gen: u64,
     last_icon_gen: u64,
+}
+
+impl RadarShared {
+    fn new(
+        rel_rect: Option<[f64; 4]>,
+        zoom: f64,
+        opacity: f64,
+        capture_visible: bool,
+        assets: &dyn RadarAssetSource,
+    ) -> Self {
+        Self {
+            scene: None,
+            last_scene_at: None,
+            scene_seq: 0,
+            edit_mode: false,
+            edit_started: Instant::now(),
+            edit_placeholder: None,
+            rel_rect,
+            zoom: zoom.clamp(RADAR_ZOOM_MIN, RADAR_ZOOM_MAX),
+            opacity: opacity.clamp(RADAR_OPACITY_MIN, RADAR_OPACITY_MAX),
+            capture_visible,
+            last_tile_gen: assets.tile_generation(),
+            last_icon_gen: assets.icon_generation(),
+        }
+    }
+}
+
+fn radar_window_config(screen_offset: (i32, i32)) -> LayeredWindowConfig {
+    LayeredWindowConfig {
+        class_prefix: "GenshinHelperRadarMap",
+        window_title: "GenshinHelperRadarMap",
+        thread_name: "GH_RadarMap",
+        screen_offset,
+        enable_wda: true,
+        initial_capture_visible: false,
+        wda_refresh_ms: crate::layered::WDA_REFRESH_MS,
+        resizable: true,
+        clamp_to_monitor: true,
+        min_size: RADAR_MIN_SIZE,
+        max_size: RADAR_MAX_SIZE,
+        resize_border_px: 10,
+    }
 }
 
 struct RadarUiState {
@@ -1039,6 +1084,77 @@ impl RadarUiState {
         ctx.hide();
     }
 
+    /// Steps the position spring and heading smoothing `dt` seconds toward `scene` and returns
+    /// the smoothed `(world_x, world_y, body_deg, cam_deg)` to draw. A map change or a jump past
+    /// [`TELEPORT_SNAP_M`] snaps instead of gliding.
+    fn step_motion(
+        &mut self,
+        scene: &RadarScene,
+        scale_px_per_world: f64,
+        dt: f64,
+    ) -> (f64, f64, f64, f64) {
+        let jumped = self.last_map_id != Some(scene.map_id)
+            || self.smooth_wx.zip(self.smooth_wy).is_none_or(|(px, py)| {
+                (scene.world_x - px).hypot(scene.world_y - py) > TELEPORT_SNAP_M
+            });
+
+        if jumped {
+            self.smooth_wx = Some(scene.world_x);
+            self.smooth_wy = Some(scene.world_y);
+            self.smooth_vx = 0.0;
+            self.smooth_vy = 0.0;
+            self.smooth_body_deg = scene.body_heading.or(scene.camera_heading);
+            self.smooth_cam_deg = scene.camera_heading.or(scene.body_heading);
+            self.last_map_id = Some(scene.map_id);
+        } else {
+            let alpha_rot = 1.0 - (-dt * ROT_SMOOTH_RATE).exp();
+            if let (Some(px), Some(py)) = (self.smooth_wx, self.smooth_wy) {
+                let err_px = (scene.world_x - px).hypot(scene.world_y - py) * scale_px_per_world;
+                let speed_px = self.smooth_vx.hypot(self.smooth_vy) * scale_px_per_world;
+                if err_px < 0.22 && speed_px < 1.5 {
+                    // Micro-deadband when effectively stationary: keeps pins rock-solid.
+                    self.smooth_vx = 0.0;
+                    self.smooth_vy = 0.0;
+                } else {
+                    let (nx, nvx) = step_critically_damped_axis(
+                        px,
+                        self.smooth_vx,
+                        scene.world_x,
+                        POS_SPRING_OMEGA,
+                        dt,
+                    );
+                    let (ny, nvy) = step_critically_damped_axis(
+                        py,
+                        self.smooth_vy,
+                        scene.world_y,
+                        POS_SPRING_OMEGA,
+                        dt,
+                    );
+                    self.smooth_wx = Some(nx);
+                    self.smooth_wy = Some(ny);
+                    self.smooth_vx = nvx;
+                    self.smooth_vy = nvy;
+                }
+            }
+            if let Some(target_body) = scene.body_heading.or(scene.camera_heading) {
+                let cur = self.smooth_body_deg.unwrap_or(target_body);
+                let delta = wrap_deg_signed(target_body - cur);
+                self.smooth_body_deg = Some(wrap_deg_signed(cur + delta * alpha_rot));
+            }
+            if let Some(target_cam) = scene.camera_heading.or(scene.body_heading) {
+                let cur = self.smooth_cam_deg.unwrap_or(target_cam);
+                let delta = wrap_deg_signed(target_cam - cur);
+                self.smooth_cam_deg = Some(wrap_deg_signed(cur + delta * alpha_rot));
+            }
+        }
+
+        let rx = self.smooth_wx.unwrap_or(scene.world_x);
+        let ry = self.smooth_wy.unwrap_or(scene.world_y);
+        let body_deg = self.smooth_body_deg.unwrap_or(0.0);
+        let cam_deg = self.smooth_cam_deg.unwrap_or(body_deg);
+        (rx, ry, body_deg, cam_deg)
+    }
+
     fn step_and_render(&mut self, ctx: &mut LayeredWindowCtx<'_>, force_redraw: bool) {
         let (frame, edit_mode, rel_rect, zoom, base_opacity, want_cap) = {
             let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -1105,67 +1221,8 @@ impl RadarUiState {
             .unwrap_or(1.0 / 60.0);
         self.last_anim_ts = Some(now);
 
-        let jumped = self.last_map_id != Some(scene.map_id)
-            || self
-                .smooth_wx
-                .zip(self.smooth_wy)
-                .is_none_or(|(px, py)| (scene.world_x - px).hypot(scene.world_y - py) > TELEPORT_SNAP_M);
-
         let scale_px_per_world = 2f64.powf(zoom).max(0.1);
-        if jumped {
-            self.smooth_wx = Some(scene.world_x);
-            self.smooth_wy = Some(scene.world_y);
-            self.smooth_vx = 0.0;
-            self.smooth_vy = 0.0;
-            self.smooth_body_deg = scene.body_heading.or(scene.camera_heading);
-            self.smooth_cam_deg = scene.camera_heading.or(scene.body_heading);
-            self.last_map_id = Some(scene.map_id);
-        } else {
-            let alpha_rot = 1.0 - (-dt * ROT_SMOOTH_RATE).exp();
-            if let (Some(px), Some(py)) = (self.smooth_wx, self.smooth_wy) {
-                let err_px = (scene.world_x - px).hypot(scene.world_y - py) * scale_px_per_world;
-                let speed_px = self.smooth_vx.hypot(self.smooth_vy) * scale_px_per_world;
-                if err_px < 0.22 && speed_px < 1.5 {
-                    // Micro-deadband when effectively stationary: keeps pins rock-solid.
-                    self.smooth_vx = 0.0;
-                    self.smooth_vy = 0.0;
-                } else {
-                    let (nx, nvx) = step_critically_damped_axis(
-                        px,
-                        self.smooth_vx,
-                        scene.world_x,
-                        POS_SPRING_OMEGA,
-                        dt,
-                    );
-                    let (ny, nvy) = step_critically_damped_axis(
-                        py,
-                        self.smooth_vy,
-                        scene.world_y,
-                        POS_SPRING_OMEGA,
-                        dt,
-                    );
-                    self.smooth_wx = Some(nx);
-                    self.smooth_wy = Some(ny);
-                    self.smooth_vx = nvx;
-                    self.smooth_vy = nvy;
-                }
-            }
-            if let Some(target_body) = scene.body_heading.or(scene.camera_heading) {
-                let cur = self.smooth_body_deg.unwrap_or(target_body);
-                let delta = wrap_deg_signed(target_body - cur);
-                self.smooth_body_deg = Some(wrap_deg_signed(cur + delta * alpha_rot));
-            }
-            if let Some(target_cam) = scene.camera_heading.or(scene.body_heading) {
-                let cur = self.smooth_cam_deg.unwrap_or(target_cam);
-                let delta = wrap_deg_signed(target_cam - cur);
-                self.smooth_cam_deg = Some(wrap_deg_signed(cur + delta * alpha_rot));
-            }
-        }
-
-        let rx = self.smooth_wx.unwrap_or(scene.world_x);
-        let ry = self.smooth_wy.unwrap_or(scene.world_y);
-        let body_deg = self.smooth_body_deg.unwrap_or(0.0);
-        let cam_deg = self.smooth_cam_deg.unwrap_or(body_deg);
+        let (rx, ry, body_deg, cam_deg) = self.step_motion(&scene, scale_px_per_world, dt);
 
         // Hover auto-fade when player holds Alt & hovers over Radar outside Edit Mode.
         let cursor_pos = {
@@ -2358,6 +2415,7 @@ pub struct RadarMapController {
     host: Arc<LayeredWindowHost>,
     shared: Arc<Mutex<RadarShared>>,
     bank: Arc<Mutex<DecodedAssetBank>>,
+    assets: Arc<dyn RadarAssetSource>,
     decode_tx: Mutex<Option<mpsc::SyncSender<DecodeReq>>>,
     decode_thread: Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
@@ -2392,34 +2450,14 @@ impl RadarMapController {
         on_layout_saved: Option<RadarLayoutCallback>,
         screen_offset: (i32, i32),
     ) -> Self {
-        let host = Arc::new(LayeredWindowHost::new(LayeredWindowConfig {
-            class_prefix: "GenshinHelperRadarMap",
-            window_title: "GenshinHelperRadarMap",
-            thread_name: "GH_RadarMap",
-            screen_offset,
-            enable_wda: true,
-            initial_capture_visible: false,
-            wda_refresh_ms: crate::layered::WDA_REFRESH_MS,
-            resizable: true,
-            clamp_to_monitor: true,
-            min_size: RADAR_MIN_SIZE,
-            max_size: RADAR_MAX_SIZE,
-            resize_border_px: 10,
-        }));
-
-        let shared = Arc::new(Mutex::new(RadarShared {
-            scene: None,
-            last_scene_at: None,
-            edit_mode: false,
-            edit_started: Instant::now(),
-            edit_placeholder: None,
+        let host = Arc::new(LayeredWindowHost::new(radar_window_config(screen_offset)));
+        let shared = Arc::new(Mutex::new(RadarShared::new(
             rel_rect,
-            zoom: zoom.clamp(RADAR_ZOOM_MIN, RADAR_ZOOM_MAX),
-            opacity: opacity.clamp(RADAR_OPACITY_MIN, RADAR_OPACITY_MAX),
+            zoom,
+            opacity,
             capture_visible,
-            last_tile_gen: assets.tile_generation(),
-            last_icon_gen: assets.icon_generation(),
-        }));
+            assets.as_ref(),
+        )));
         let bank = Arc::new(Mutex::new(DecodedAssetBank::new()));
         let (decode_tx, decode_rx) = mpsc::sync_channel::<DecodeReq>(96);
 
@@ -2498,7 +2536,7 @@ impl RadarMapController {
 
         let ui_state = RadarUiState {
             shared: Arc::clone(&shared),
-            assets,
+            assets: Arc::clone(&assets),
             bank: Arc::clone(&bank),
             decode_tx: decode_tx.clone(),
             on_layout_saved,
@@ -2531,10 +2569,112 @@ impl RadarMapController {
             host,
             shared,
             bank,
+            assets,
             decode_tx: Mutex::new(Some(decode_tx)),
             decode_thread: Mutex::new(decode_handle),
             closed: AtomicBool::new(false),
         }
+    }
+
+    /// A Radar that keeps the scenes and layout it is given but opens no window and starts no
+    /// thread. Draw it with [`Self::render_offscreen`], for example into replayed video frames.
+    pub fn new_headless(
+        assets: Arc<dyn RadarAssetSource>,
+        rel_rect: Option<[f64; 4]>,
+        zoom: f64,
+        opacity: f64,
+    ) -> Self {
+        let shared = RadarShared::new(rel_rect, zoom, opacity, false, assets.as_ref());
+        Self {
+            host: Arc::new(LayeredWindowHost::new(radar_window_config((0, 0)))),
+            shared: Arc::new(Mutex::new(shared)),
+            bank: Arc::new(Mutex::new(DecodedAssetBank::new())),
+            assets,
+            decode_tx: Mutex::new(None),
+            decode_thread: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// A renderer that draws this Radar without its window, for [`Self::render_offscreen`].
+    pub fn offscreen(&self) -> RadarOffscreen {
+        RadarOffscreen {
+            renderer: HeadlessRadarRenderer::new(Arc::clone(&self.assets)),
+            seen_scene_seq: 0,
+            scene_fresh_at_s: None,
+            last_now_s: None,
+        }
+    }
+
+    /// Draws what this Radar shows now as an image, timed by `now_s` (seconds on the caller's
+    /// clock) instead of the window's timers: the same scene lease, motion smoothing, layout and
+    /// opacity as the window, with the cursor away from it. The frame sits at the Radar's place
+    /// in the scene's game window, which also bounds it. `None` while the window would be hidden.
+    pub fn render_offscreen(
+        &self,
+        off: &mut RadarOffscreen,
+        now_s: f64,
+    ) -> Option<HudOffscreenFrame> {
+        let (frame, edit_mode, rel_rect, zoom, opacity) = {
+            let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if g.scene_seq != off.seen_scene_seq {
+                off.seen_scene_seq = g.scene_seq;
+                off.scene_fresh_at_s = Some(now_s);
+            }
+            let scene_fresh = g.last_scene_at.is_some()
+                && off
+                    .scene_fresh_at_s
+                    .is_some_and(|t0| now_s - t0 <= RADAR_LEASE_MS as f64 / 1000.0);
+            (
+                choose_radar_frame(
+                    g.scene.as_ref(),
+                    scene_fresh,
+                    g.edit_mode,
+                    g.edit_placeholder.as_ref(),
+                ),
+                g.edit_mode,
+                g.rel_rect,
+                g.zoom,
+                g.opacity,
+            )
+        };
+        let (scene, status) = match frame {
+            RadarFrame::Hide => return None,
+            RadarFrame::Live(scene) => (scene, None),
+            RadarFrame::Placeholder(scene, status) => (scene, Some(status)),
+        };
+
+        let game = scene.game_rect;
+        let bounds = (game.x, game.y, game.x + game.width, game.y + game.height);
+        let rect = resolve_radar_rect(game, rel_rect, Some(bounds));
+        let dt = off
+            .last_now_s
+            .map(|prev| (now_s - prev).clamp(0.001, 0.1))
+            .unwrap_or(1.0 / 60.0);
+        off.last_now_s = Some(now_s);
+        let pose = off
+            .renderer
+            .ui
+            .step_motion(&scene, 2f64.powf(zoom).max(0.1), dt);
+
+        let (w, h) = (rect.width.max(32) as u32, rect.height.max(32) as u32);
+        let pm =
+            off.renderer
+                .render_pose(&scene, w, h, zoom, edit_mode, pose, status.as_deref())?;
+        let full_alpha = HoverFadeController::default().full_alpha();
+        let alpha = ((full_alpha as f64 / 255.0) * opacity * 255.0)
+            .round()
+            .clamp(30.0, 255.0) as u8;
+        Some(HudOffscreenFrame {
+            x: rect.x,
+            y: rect.y,
+            width: w,
+            height: h,
+            rgba: pm.data().to_vec(),
+            alpha,
+            flash: None,
+            flash_id: None,
+        })
     }
 
     pub fn update(&self, scene: RadarScene) {
@@ -2546,6 +2686,7 @@ impl RadarMapController {
             g.capture_visible = scene.capture_visible;
             g.scene = Some(scene);
             g.last_scene_at = Some(Instant::now());
+            g.scene_seq = g.scene_seq.wrapping_add(1);
         }
         let _ = self.host.post_message(WM_APP_RADAR_UPDATE, 0, 0);
     }
@@ -2705,10 +2846,21 @@ pub struct HeadlessRadarRenderer {
     ui: RadarUiState,
 }
 
+/// Off-screen drawing state of one [`RadarMapController`] (see
+/// [`RadarMapController::render_offscreen`]): the motion smoothing and scene lease, timed on the
+/// caller's clock.
+pub struct RadarOffscreen {
+    renderer: HeadlessRadarRenderer,
+    seen_scene_seq: u64,
+    scene_fresh_at_s: Option<f64>,
+    last_now_s: Option<f64>,
+}
+
 impl HeadlessRadarRenderer {
     pub fn new(assets: Arc<dyn RadarAssetSource>) -> Self {
         let shared = Arc::new(Mutex::new(RadarShared {
             scene: None,
+            scene_seq: 0,
             edit_mode: false,
             edit_started: Instant::now(),
             edit_placeholder: None,
@@ -2768,31 +2920,49 @@ impl HeadlessRadarRenderer {
         let zoom_clamped = zoom.clamp(RADAR_ZOOM_MIN, RADAR_ZOOM_MAX);
         let body_deg = scene.body_heading.or(scene.camera_heading).unwrap_or(0.0);
         let cam_deg = scene.camera_heading.or(scene.body_heading).unwrap_or(body_deg);
+        let pose = (scene.world_x, scene.world_y, body_deg, cam_deg);
+        self.render_pose(scene, w, h, zoom_clamped, edit_mode, pose, None)
+    }
+
+    /// Renders `scene` centred on `pose` = `(world_x, world_y, body_deg, cam_deg)`, decoding
+    /// missing assets inline and drawing again once they arrive.
+    #[allow(clippy::too_many_arguments)]
+    fn render_pose(
+        &mut self,
+        scene: &RadarScene,
+        w: u32,
+        h: u32,
+        zoom: f64,
+        edit_mode: bool,
+        pose: (f64, f64, f64, f64),
+        placeholder_status: Option<&str>,
+    ) -> Option<&Pixmap> {
+        let (rx, ry, body_deg, cam_deg) = pose;
         self.ui.sync_decoded_any.store(false, Ordering::Relaxed);
         self.ui.render_frame_into_pixmap(
             w,
             h,
             scene,
-            scene.world_x,
-            scene.world_y,
+            rx,
+            ry,
             body_deg,
             cam_deg,
-            zoom_clamped,
+            zoom,
             edit_mode,
-            None,
+            placeholder_status,
         );
         if self.ui.sync_decoded_any.swap(false, Ordering::Relaxed) {
             self.ui.render_frame_into_pixmap(
                 w,
                 h,
                 scene,
-                scene.world_x,
-                scene.world_y,
+                rx,
+                ry,
                 body_deg,
                 cam_deg,
-                zoom_clamped,
+                zoom,
                 edit_mode,
-                None,
+                placeholder_status,
             );
         }
         self.ui.pixmap.as_ref()
@@ -4256,5 +4426,143 @@ mod tests {
         );
         ctrl.close();
         assert!(!ctrl.is_running());
+    }
+
+    const OFFSCREEN_GAME: RectI32 = RectI32 {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+    };
+
+    fn offscreen_scene(world_x: f64, world_y: f64) -> RadarScene {
+        RadarScene {
+            game_rect: OFFSCREEN_GAME,
+            map_id: 2,
+            world_x,
+            world_y,
+            vx: 0.0,
+            vy: 0.0,
+            body_heading: Some(45.0),
+            camera_heading: Some(60.0),
+            is_underground: false,
+            group_id: None,
+            floor_id: None,
+            floor_short: String::new(),
+            pins: Arc::new(vec![RadarPin {
+                id: "p1".to_owned(),
+                lat: world_y + 20.0,
+                lng: world_x + 10.0,
+                label_id: 17,
+                icon_url: None,
+                floor_id: None,
+                marked: false,
+                is_underground: false,
+                icon_sign: 0,
+                z_level: 0,
+            }]),
+            excluded_ids: Arc::new(HashSet::new()),
+            target: None,
+            route_anchor: None,
+            route_legs: Arc::new(Vec::new()),
+            capture_visible: false,
+            edit_hint: String::new(),
+        }
+    }
+
+    fn headless_radar(rel: Option<[f64; 4]>, opacity: f64) -> RadarMapController {
+        RadarMapController::new_headless(Arc::new(MockRadarAssets::new()), rel, 0.24, opacity)
+    }
+
+    #[test]
+    fn headless_radar_draws_where_its_window_would_and_keeps_the_lease_on_the_callers_clock() {
+        let rel = [0.0059, 0.5556, 0.216, 0.3861];
+        let ctrl = headless_radar(Some(rel), 0.6);
+        let mut off = ctrl.offscreen();
+        assert!(
+            ctrl.render_offscreen(&mut off, 0.0).is_none(),
+            "nothing to draw before a scene"
+        );
+
+        ctrl.update(offscreen_scene(100.0, -50.0));
+        assert!(
+            !ctrl.is_running() && ctrl.raw_hwnd().is_none(),
+            "a headless Radar must not open a window"
+        );
+        let frame = ctrl
+            .render_offscreen(&mut off, 10.0)
+            .expect("a fresh scene draws");
+        let want = resolve_radar_rect(OFFSCREEN_GAME, Some(rel), Some((0, 0, 1280, 720)));
+        assert_eq!(
+            (frame.x, frame.y, frame.width as i32, frame.height as i32),
+            (want.x, want.y, want.width, want.height)
+        );
+        assert_eq!(
+            frame.alpha, 153,
+            "the window shows the Radar at its opacity, 0.6 × 255"
+        );
+        assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
+        assert!(frame.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+
+        // The window drops a scene RADAR_LEASE_MS (0.4 s) after the last update; here that time
+        // is the caller's, not the wall clock's.
+        assert!(ctrl.render_offscreen(&mut off, 10.35).is_some());
+        assert!(ctrl.render_offscreen(&mut off, 10.45).is_none());
+        ctrl.update(offscreen_scene(100.0, -50.0));
+        assert!(ctrl.render_offscreen(&mut off, 10.5).is_some());
+        ctrl.hide();
+        assert!(
+            ctrl.render_offscreen(&mut off, 10.55).is_none(),
+            "hide() takes the Radar down at once"
+        );
+        ctrl.close();
+    }
+
+    #[test]
+    fn offscreen_radar_glides_by_the_callers_time_step_and_snaps_teleports() {
+        // One step of `dt` seconds after a 4 m move: how far the drawn centre gets.
+        let glide = |dt: f64| {
+            let ctrl = headless_radar(None, 0.94);
+            let mut off = ctrl.offscreen();
+            ctrl.update(offscreen_scene(100.0, -50.0));
+            ctrl.render_offscreen(&mut off, 1.0).unwrap();
+            assert_eq!(
+                off.renderer.ui.smooth_wx,
+                Some(100.0),
+                "the first scene snaps"
+            );
+            ctrl.update(offscreen_scene(104.0, -50.0));
+            ctrl.render_offscreen(&mut off, 1.0 + dt).unwrap();
+            let moved = off.renderer.ui.smooth_wx.unwrap() - 100.0;
+            (ctrl, off, moved)
+        };
+        let (_, _, short_step) = glide(0.01);
+        let (ctrl, mut off, long_step) = glide(0.05);
+        assert!(
+            0.0 < short_step && short_step < long_step && long_step < 4.0,
+            "a 50 ms step glides further than a 10 ms one, and neither jumps: {short_step} vs {long_step}"
+        );
+
+        for i in 2..40 {
+            ctrl.update(offscreen_scene(104.0, -50.0));
+            ctrl.render_offscreen(&mut off, 1.0 + 0.05 * i as f64)
+                .unwrap();
+        }
+        // It stops inside the 0.22 px dead band that keeps pins still.
+        let settled = off.renderer.ui.smooth_wx.unwrap();
+        let err_px = (settled - 104.0).abs() * 2f64.powf(0.24);
+        assert!(
+            err_px < 0.22,
+            "settles on the scene: {settled} ({err_px} px off)"
+        );
+
+        let far = 104.0 + TELEPORT_SNAP_M + 1.0;
+        ctrl.update(offscreen_scene(far, -50.0));
+        ctrl.render_offscreen(&mut off, 3.05).unwrap();
+        assert_eq!(
+            off.renderer.ui.smooth_wx,
+            Some(far),
+            "a teleport snaps instead of gliding"
+        );
     }
 }
