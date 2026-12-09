@@ -3769,26 +3769,34 @@ impl AppState {
         }
     }
 
+    /// Alt+E: locks navigation like clicking a pin and Navigate on the web map, so the player
+    /// never has to Alt+Tab. The first press locks the pin already shown; each further press
+    /// moves the lock to the next pin. The lock holds until Alt+F marks the pin (guidance then
+    /// returns to the nearest pin) or Cancel lock (Alt+F2) clears it. Routes only step.
     pub fn handle_nav_next_hotkey(&self) {
         if !self.engine_active.load(Ordering::Acquire) {
             return;
         }
-        let (nxt_name, lock_changed) = {
+        let (picked, locked, lock_changed) = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-            let had_lock = nav.locked_target_pin().is_some();
-            let nxt = nav.next_target().map(|p| p.display_name().to_owned());
-            let has_lock = nav.locked_target_pin().is_some();
-            (nxt, had_lock != has_lock)
+            let had_lock = nav.locked_target_pin().map(|p| p.id.clone());
+            let picked = nav.lock_or_cycle_target().map(|p| p.display_name().to_owned());
+            let has_lock = nav.locked_target_pin().map(|p| p.id.clone());
+            (picked, has_lock.is_some(), had_lock != has_lock)
         };
         if lock_changed {
             self.broadcast_target_lock_state();
             self.push_lan_snapshot(true);
         }
         self.broadcast_active_target_state(false);
-        if let Some(name) = nxt_name {
-            self.nav_flash("hud.flash.next", HudPalette::Info, 2.0, &[("name", &name)]);
-        } else {
-            self.nav_flash("hud.flash.no_target", HudPalette::Warning, 2.6, &[]);
+        match picked {
+            Some(name) if locked => {
+                self.nav_flash("hud.flash.locked_target", HudPalette::Info, 2.8, &[("name", &name)]);
+            }
+            Some(name) => {
+                self.nav_flash("hud.flash.next", HudPalette::Info, 2.0, &[("name", &name)]);
+            }
+            None => self.nav_flash("hud.flash.no_target", HudPalette::Warning, 2.6, &[]),
         }
     }
 
@@ -5464,7 +5472,7 @@ mod tests {
     }
 
     #[test]
-    fn cycle_lock_cleared_by_unlock_hotkey_and_lan_message() {
+    fn alt_e_locks_then_cycles_lock_and_unlock_or_mark_returns_to_nearest() {
         let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
             "gh_app_state_cycle_unlock_{}_{seq}",
@@ -5474,56 +5482,81 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
 
         let state = make_test_state(&root);
-        {
-            let mut nav = state.nav_controller.lock().unwrap();
-            nav.set_pins(
-                vec![
-                    NavPin::new("pin_near", "Near Chest", 0.0, 0.0),
-                    NavPin::new("pin_far", "Far Chest", -60.0, 0.0),
-                ],
-                true,
-                None,
-            );
-            let g0 = nav.compute_guidance(-5.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
-            assert_eq!(g0.target.as_ref().map(|p| p.id.as_str()), Some("pin_near"));
-        }
-
-        // 1. Cycle via Alt+E (`nav_next`), then clear via Alt+F6 (`nav_unlock`).
-        state.handle_nav_next_hotkey();
-        {
-            let nav = state.nav_controller.lock().unwrap();
-            assert_eq!(nav.user_locked_id(), Some("pin_far"));
-            assert!(nav.locked_target_pin().is_none());
-        }
-        state.handle_nav_unlock_hotkey();
-        {
-            let mut nav = state.nav_controller.lock().unwrap();
-            assert!(nav.user_locked_id().is_none());
-            let g_takeover =
-                nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
-            assert_eq!(
-                g_takeover.target.as_ref().map(|p| p.id.as_str()),
-                Some("pin_near")
-            );
-        }
-
-        // 2. Cycle via Alt+E again, then clear via LAN `UNLOCK_TARGET`.
-        state.handle_nav_next_hotkey();
-        assert_eq!(
-            state.nav_controller.lock().unwrap().user_locked_id(),
-            Some("pin_far")
+        let locked_id = |s: &AppState| {
+            s.nav_controller
+                .lock()
+                .unwrap()
+                .locked_target_pin()
+                .map(|p| p.id.clone())
+        };
+        let current_id = |s: &AppState| {
+            s.nav_controller
+                .lock()
+                .unwrap()
+                .current_target()
+                .map(|p| p.id.clone())
+        };
+        let guide_at = |s: &AppState, lat: f64, lng: f64| {
+            s.nav_controller
+                .lock()
+                .unwrap()
+                .compute_guidance(lat, lng, None, 2, None, false, "TRACKING", "")
+                .target
+                .map(|p| p.id)
+        };
+        state.nav_controller.lock().unwrap().set_pins(
+            vec![
+                NavPin::new("pin_near", "Near Chest", 0.0, 0.0),
+                NavPin::new("pin_mid", "Mid Chest", -30.0, 0.0),
+                NavPin::new("pin_far", "Far Chest", -60.0, 0.0),
+            ],
+            true,
+            None,
         );
-        state.handle_lan_client_message(json!({ "type": "UNLOCK_TARGET" }));
-        {
-            let mut nav = state.nav_controller.lock().unwrap();
-            assert!(nav.user_locked_id().is_none());
-            let g_takeover =
-                nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
-            assert_eq!(
-                g_takeover.target.as_ref().map(|p| p.id.as_str()),
-                Some("pin_near")
-            );
+        assert_eq!(guide_at(&state, -5.0, 0.0).as_deref(), Some("pin_near"));
+
+        // 1. Alt+E locks the pin already shown, like Navigate on the web map.
+        state.handle_nav_next_hotkey();
+        assert_eq!(locked_id(&state).as_deref(), Some("pin_near"));
+        assert_eq!(
+            state.nav_hud.flash_text(),
+            Some(t("hud.flash.locked_target", &[("name", "Near Chest")]))
+        );
+
+        // 2. Further presses move the lock along the pins.
+        state.handle_nav_next_hotkey();
+        assert_eq!(locked_id(&state).as_deref(), Some("pin_mid"));
+        state.handle_nav_next_hotkey();
+        assert_eq!(locked_id(&state).as_deref(), Some("pin_far"));
+        assert_eq!(state.nav_controller.lock().unwrap().user_locked_id(), Some("pin_far"));
+
+        // 3. Walking right past the other pins keeps the lock.
+        for (lat, lng) in [(0.0, 0.5), (-30.0, 0.5)] {
+            assert_eq!(guide_at(&state, lat, lng).as_deref(), Some("pin_far"));
         }
+
+        // 4. Cancel lock (Alt+F2) points guidance straight at the nearest pin, without waiting for a takeover.
+        state.handle_nav_unlock_hotkey();
+        assert!(locked_id(&state).is_none());
+        assert!(state.nav_controller.lock().unwrap().user_locked_id().is_none());
+        assert_eq!(current_id(&state).as_deref(), Some("pin_mid"));
+
+        // 5. Lock the far pin again, walk to it and mark it with Alt+F: the lock goes and
+        //    guidance returns to the nearest pin left.
+        state.handle_nav_next_hotkey();
+        state.handle_nav_next_hotkey();
+        assert_eq!(locked_id(&state).as_deref(), Some("pin_far"));
+        assert_eq!(guide_at(&state, -60.0, 0.5).as_deref(), Some("pin_far"));
+        state.handle_nav_mark_hotkey();
+        assert!(state.nav_controller.lock().unwrap().collected_ids.contains("pin_far"));
+        assert!(locked_id(&state).is_none());
+        assert_eq!(guide_at(&state, -60.0, 0.5).as_deref(), Some("pin_mid"));
+
+        // 6. A LAN `UNLOCK_TARGET` clears an Alt+E lock the same way.
+        state.handle_nav_next_hotkey();
+        assert_eq!(locked_id(&state).as_deref(), Some("pin_mid"));
+        state.handle_lan_client_message(json!({ "type": "UNLOCK_TARGET" }));
+        assert!(locked_id(&state).is_none());
 
         state.mmap_overlay.close();
         state.nav_hud.close();
@@ -6013,8 +6046,9 @@ mod tests {
         assert!(silent.is_empty(), "hotkeys with no in-game feedback: {silent:?}");
     }
 
-    /// Issue #8: Alt+F7 before the tracker has a position must say why the Radar shows no map,
-    /// and only then (not when leaving Edit Mode, and not with the Radar off).
+    /// Issue #8: Edit layout (Alt+F3, Alt+F7 at the time) before the tracker has a position must
+    /// say why the Radar shows no map, and only then (not when leaving Edit Mode, and not with the
+    /// Radar off).
     #[test]
     fn layout_hotkey_explains_radar_without_position() {
         let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -6026,7 +6060,7 @@ mod tests {
         let radar_title = t("toast.radar_no_position.title", &[]);
         let last_title = |s: &AppState| s.hud_toast.last_request().1;
 
-        // Radar off: Alt+F7 only edits the Mini-HUD, no Radar toast.
+        // Radar off: Edit layout only edits the Mini-HUD, no Radar toast.
         state.handle_nav_layout_hotkey();
         assert!(state.nav_hud.is_edit_mode());
         assert_ne!(last_title(&state), Some(radar_title.clone()));

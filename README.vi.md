@@ -131,11 +131,12 @@ Tổ hợp `Alt` tay trái không dùng `Shift/Ctrl` — tùy chỉnh trực ti�
 | --- | --- | --- |
 | **Ghim / Hoàn tác mục tiêu HUD** | `Alt + F` / `Alt + T` | Đánh dấu mục tiêu trên cả App & Web Map (>25 m nhắc bấm xác nhận) / hoàn tác ghim nhầm. |
 | **Thẻ Hướng Dẫn / Đổi mẹo** | `Alt + H` / `Alt + N` | Bật/tắt bảng ảnh & ghi chú hướng dẫn / lướt sang bài & ảnh hướng dẫn khác trên mọi bản đồ. |
-| **Mục tiêu kế / Hủy khóa** | `Alt + E` / `Alt + F6` | Chuyển sang ghim gần tiếp theo / hủy ghim đang khóa để tự động bám ghim gần nhất. |
+| **Khóa mục tiêu / Hủy khóa** | `Alt + E` / `Alt + F2` | Khóa dẫn đường vào ghim đang hiện như nút Dẫn đường trên web, giữ khóa tới khi ghim xong. Bấm tiếp để chuyển khóa: ghim phía trước camera trước (gần → xa), rồi tới ghim xung quanh. Xoay camera giữa các lần bấm để nhắm; mỗi vòng mỗi ghim chỉ gặp một lần / bỏ khóa và quay về ghim gần nhất. |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Bật/tắt Bản đồ nổi Live Radar 60 fps (mặc định TẮT) / ẩn hoặc hiện Mini-HUD. |
-| **Chỉnh bố cục / Đảo cửa sổ** | `Alt + F7` / `Alt + Q` | Kéo thả vị trí & đổi cỡ Mini-HUD + Radar / đảo nhanh Game ↔ Web Map. |
+| **Chỉnh bố cục / Đảo cửa sổ** | `Alt + F3` / `Alt + Q` | Kéo thả vị trí & đổi cỡ Mini-HUD + Radar / đảo nhanh Game ↔ Web Map. |
 | **Sync Map (`M`) / Báo lỗi** | `Alt + F11` / `Alt + F12` | Chụp Map (`M`) & ghim gần nhất (<60 m) / tạo gói chẩn đoán `.zip` đã che UID. |
 
+- **Phím game không bị bật nhầm:** `Alt + F2` / `Alt + F3` trùng phím F2 (Co-op) và F3 (Cầu Nguyện) của Genshin, nhưng khi game đang ở trước app tự chặn phím nên menu không mở, kể cả khi đang giữ `Shift` chạy nhanh. Nếu phần mềm khác (overlay NVIDIA / AMD, Discord, Steam hay bất kỳ ứng dụng có phím tắt toàn cục) dùng trùng phím, tab Phím tắt sẽ cảnh báo và gợi ý phím trống. Khi cập nhật, phím bạn tự đặt được giữ nguyên.
 - **Đặt vị trí & Khóa tầng thủ công:** **`Shift + Chuột phải`** bất kỳ chỗ nào trên web map (hoặc bấm nút **Đặt vị trí** trên thanh công cụ) để đặt lại vị trí nhân vật và khóa tầng hang ngầm.
 - **Mẹo quay video:** Bật **Hiện HUD khi chụp ảnh / quay phim** trong Tab Điều khiển cho OBS / `Win+Shift+S` / Share Screen. Với NVIDIA `Alt + F9`, bật thêm **Desktop Capture** trong NVIDIA Overlay (`Alt + Z`) → Cài đặt → Quyền riêng tư.
 

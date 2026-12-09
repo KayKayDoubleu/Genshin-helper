@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "nav_cycle_next_prev_and_unlock",
   "session": "sess_20261127_011805",
-  "description": "Cycle forward twice with Alt+E (pin_near -> pin_mid -> pin_far), step backward with web on_nav_command prev (pin_far -> pin_mid), then unlock with Alt+F6 so proximity takeover returns to pin_near.",
+  "description": "Alt+E locks the shown pin (pin_near), two more presses move the lock to pin_mid then pin_far, web on_nav_command prev moves the lock back to pin_mid, then Alt+F2 unlocks and guidance returns to pin_near.",
   "inputs": [
     {
       "frame": 355,
@@ -38,6 +38,10 @@
       "hotkey": "nav_next"
     },
     {
+      "frame": 358,
+      "hotkey": "nav_next"
+    },
+    {
       "frame": 359,
       "hotkey": "nav_next"
     },
@@ -59,14 +63,22 @@
     {
       "frame": 357,
       "nav": {
+        "target_id": "scenario:pin_near",
+        "locked_target_id": "scenario:pin_near"
+      }
+    },
+    {
+      "frame": 358,
+      "nav": {
         "target_id": "scenario:pin_mid",
-        "user_locked_id": "scenario:pin_mid"
+        "locked_target_id": "scenario:pin_mid"
       }
     },
     {
       "frame": 359,
       "nav": {
         "target_id": "scenario:pin_far",
+        "locked_target_id": "scenario:pin_far",
         "user_locked_id": "scenario:pin_far"
       }
     },
@@ -74,6 +86,7 @@
       "frame": 361,
       "nav": {
         "target_id": "scenario:pin_mid",
+        "locked_target_id": "scenario:pin_mid",
         "user_locked_id": "scenario:pin_mid"
       }
     },
@@ -81,7 +94,8 @@
       "frame": 363,
       "within_frames": 2,
       "nav": {
-        "user_locked_id": null
+        "user_locked_id": null,
+        "locked_target_id": null
       }
     },
     {

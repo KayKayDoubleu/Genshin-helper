@@ -396,8 +396,8 @@ mod tests {
         assert_eq!(obj["display_name_nav_guide_next"], "Alt + N");
         assert_eq!(obj["radar_enabled"], false);
         assert_eq!(obj["hotkey_radar_toggle"], "alt+`");
-        assert_eq!(obj["hotkey_nav_unlock"], "alt+f6");
-        assert_eq!(obj["display_name_nav_unlock"], "Alt + F6");
+        assert_eq!(obj["hotkey_nav_unlock"], "alt+f2");
+        assert_eq!(obj["display_name_nav_unlock"], "Alt + F2");
         assert_eq!(obj["hotkey_route_prev"], "alt+[");
         assert_eq!(obj["display_name_route_prev"], "Alt + [");
         assert_eq!(obj["hotkey_route_next"], "alt+]");

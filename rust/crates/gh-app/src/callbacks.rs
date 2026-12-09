@@ -2657,11 +2657,17 @@ mod tests {
         state.broadcast_active_target_state(false);
         assert_eq!(state.server.latest_seq(), seq_dedup);
 
-        // 3. Alt+E (handle_nav_next_hotkey) switches auto target to 102 and broadcasts NAV_TARGET_UPDATED.
+        // 3. Alt+E (handle_nav_next_hotkey) locks the shown pin 101, a second press moves the lock
+        //    to 102; each broadcasts NAV_TARGET_UPDATED.
         state.handle_nav_next_hotkey();
-        let ev_next = poll_until_type(seq_dedup, "NAV_TARGET_UPDATED").await;
+        let ev_lock_shown = poll_until_type(seq_dedup, "NAV_TARGET_UPDATED").await;
+        assert_eq!(ev_lock_shown["target"]["id"], json!("101"));
+        assert_eq!(ev_lock_shown["target"]["mode"], json!("locked"));
+        let seq_lock_shown = state.server.latest_seq();
+        state.handle_nav_next_hotkey();
+        let ev_next = poll_until_type(seq_lock_shown, "NAV_TARGET_UPDATED").await;
         assert_eq!(ev_next["target"]["id"], json!("102"));
-        assert_eq!(ev_next["target"]["mode"], json!("auto"));
+        assert_eq!(ev_next["target"]["mode"], json!("locked"));
 
         // 4. Lock target -> mode = "locked", is_locked = true; unlock -> reverts to auto.
         let seq_before_lock = state.server.latest_seq();

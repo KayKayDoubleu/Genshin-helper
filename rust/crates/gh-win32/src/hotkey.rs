@@ -316,14 +316,24 @@ pub fn evaluate_kb_event(
         let mut callbacks = Vec::new();
         let mut suppress_this = false;
 
-        for b in bindings {
-            if !b.enabled || !b.use_ll_kb || b.vk != Some(vk) {
-                continue;
-            }
-            if b.has_alt != alt_pressed || b.has_ctrl != ctrl_pressed || b.has_shift != shift_pressed
-            {
-                continue;
-            }
+        let matches = |b: &BindingSnapshot, shift: bool| {
+            b.enabled
+                && b.use_ll_kb
+                && b.vk == Some(vk)
+                && b.has_alt == alt_pressed
+                && b.has_ctrl == ctrl_pressed
+                && b.has_shift == shift
+        };
+        let mut matched: Vec<&BindingSnapshot> =
+            bindings.iter().filter(|b| matches(b, shift_pressed)).collect();
+        // Holding Shift to sprint must not let an Alt hotkey's key reach the game (Alt+Shift+E
+        // would cast the Elemental Skill, Alt+Shift+F2 open Co-op): when no binding uses
+        // Alt+Shift with this key, the Alt binding takes it.
+        if matched.is_empty() && alt_pressed && shift_pressed {
+            matched = bindings.iter().filter(|b| matches(b, false)).collect();
+        }
+
+        for b in matched {
             callbacks.push(Arc::clone(&b.callback));
             if b.suppress {
                 let allowed = match should_suppress_fn {
@@ -1690,6 +1700,83 @@ mod tests {
             Some(&gate_on),
         );
         assert_eq!(up2.action, KbHookAction::PassToNextHook);
+    }
+
+    /// Players hold Shift to sprint: Alt+Shift+<key> must still run the Alt hotkey and keep the
+    /// key from the game, unless the user bound Alt+Shift+<key> to something else.
+    #[test]
+    fn sprinting_with_shift_still_fires_and_swallows_alt_hotkeys() {
+        let fired: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let bind = |name: &'static str, vk: u32, shift: bool| {
+            let log = Arc::clone(&fired);
+            BindingSnapshot {
+                name: name.to_owned(),
+                callback: Arc::new(move || log.lock().unwrap().push(name)),
+                is_mouse: false,
+                mouse_btn: None,
+                has_alt: true,
+                has_ctrl: false,
+                has_shift: shift,
+                vk: Some(vk),
+                use_ll_kb: true,
+                suppress: true,
+                enabled: true,
+            }
+        };
+        const VK_F2: u32 = 0x71;
+        const VK_X: u32 = 0x58;
+        let bindings = vec![
+            bind("nav_unlock", VK_F2, false),
+            bind("nav_toggle", VK_X, false),
+            bind("custom_alt_shift_x", VK_X, true),
+        ];
+        let game_in_front: ShouldSuppressFn = Arc::new(|_| true);
+        let game_behind: ShouldSuppressFn = Arc::new(|_| false);
+        // (vk, alt, ctrl, shift, gate) -> (action, names fired)
+        let press = |vk: u32, alt: bool, ctrl: bool, shift: bool, gate: &ShouldSuppressFn| {
+            fired.lock().unwrap().clear();
+            let mut suppressed = HashSet::new();
+            let d = evaluate_kb_event(
+                &bindings, &mut suppressed, vk, true, false, alt, ctrl, shift, Some(gate),
+            );
+            for cb in &d.callbacks {
+                cb();
+            }
+            let up = evaluate_kb_event(
+                &bindings, &mut suppressed, vk, false, true, alt, ctrl, shift, Some(gate),
+            );
+            assert_eq!(up.action, d.action, "keyup must follow keydown for vk={vk:#x}");
+            (d.action, fired.lock().unwrap().clone())
+        };
+
+        // Sprinting (Shift held) + Alt+F2: Cancel lock runs, F2 (Co-op) never reaches the game.
+        assert_eq!(
+            press(VK_F2, true, false, true, &game_in_front),
+            (KbHookAction::SuppressTrigger, vec!["nav_unlock"])
+        );
+        // A binding the user put on Alt+Shift+X wins over Alt+X.
+        assert_eq!(
+            press(VK_X, true, false, true, &game_in_front),
+            (KbHookAction::SuppressTrigger, vec!["custom_alt_shift_x"])
+        );
+        assert_eq!(
+            press(VK_X, true, false, false, &game_in_front),
+            (KbHookAction::SuppressTrigger, vec!["nav_toggle"])
+        );
+        // Shift alone, or Ctrl+Alt (AltGr), is not the hotkey: the game keeps the key.
+        assert_eq!(
+            press(VK_F2, false, false, true, &game_in_front),
+            (KbHookAction::PassToNextHook, vec![])
+        );
+        assert_eq!(
+            press(VK_F2, true, true, false, &game_in_front),
+            (KbHookAction::PassToNextHook, vec![])
+        );
+        // Game not in front: the hotkey runs and the key goes on to the focused window.
+        assert_eq!(
+            press(VK_F2, true, false, true, &game_behind),
+            (KbHookAction::PassToNextHook, vec!["nav_unlock"])
+        );
     }
 
     #[test]

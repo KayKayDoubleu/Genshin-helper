@@ -28,7 +28,7 @@ Mỗi phiên nên dài 1–3 phút và có một mục tiêu rõ ràng. Nhớ th
 | Mục tiêu | Làm gì | Cột hoặc lỗi được đo |
 |---|---|---|
 | M-Map và toast | Bấm `M` trên map thường, rồi trên một sub-map (ví dụ Sương Nguyệt, map 40). Làm một lượt khi tab HoYoLAB đang hiện ở màn hình 2, một lượt khi tab bị thu nhỏ | `InGame`, `HUD`, `MMap`, `Unrec` |
-| Hotkey điều hướng | Giữ tab HoYoLAB mở, đi về phía một nhóm pin. Bấm `Alt+E` vài lần, rồi `Alt+F6`, `Alt+H`, `Alt+X`, `Alt+F7`, `` Alt+` `` | `Nav`; lỗi `Alt+F6` không gỡ khóa của `Alt+E` |
+| Hotkey điều hướng | Giữ tab HoYoLAB mở, đi về phía một nhóm pin. Bấm `Alt+E` vài lần (xoay camera giữa các lần bấm), rồi `Alt+F2`, `Alt+H`, `Alt+X`, `Alt+F3`, `` Alt+` ``; thêm một lần giữ `Shift` chạy nhanh rồi bấm `Alt+E` | `Nav`; lỗi `Alt+F2` không gỡ khóa của `Alt+E`, `Alt+E` gặp lại ghim vừa qua sau khi xoay camera, hoặc game mở Co-op/Cầu Nguyện |
 | Mũi tên và nón camera | Đứng yên, xoay camera 360° chậm rồi nhanh; sau đó chạy vòng tròn | Số lần mũi tên/nón giật; lỗi mũi tên bám theo nón; nón giật ở vài góc |
 | Vùng còn thiếu | Vùng tối Mặt Trăng, Biển Trăng Dạt Dào, hầm có đổi tầng | Theo dõi vị trí, map, tầng hầm |
 

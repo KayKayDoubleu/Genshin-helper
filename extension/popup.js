@@ -228,12 +228,12 @@ document.addEventListener('DOMContentLoaded', () => {
     nav_guide: ['alt+h', 'Alt + H'],
     nav_guide_next: ['alt+n', 'Alt + N'],
     nav_next: ['alt+e', 'Alt + E'],
-    nav_layout: ['alt+f7', 'Alt + F7'],
+    nav_layout: ['alt+f3', 'Alt + F3'],
     nav_toggle: ['alt+x', 'Alt + X'],
     radar_toggle: ['alt+`', 'Alt + `'],
     route_prev: ['alt+[', 'Alt + ['],
     route_next: ['alt+]', 'Alt + ]'],
-    nav_unlock: ['alt+f6', 'Alt + F6']
+    nav_unlock: ['alt+f2', 'Alt + F2']
   };
   for (const [navKey, [navVal, navDisp]] of Object.entries(NAV_HOTKEY_DEFAULTS)) {
     const box = document.getElementById(`rec-box-${navKey}`);

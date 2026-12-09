@@ -34,6 +34,14 @@ pub const MANUAL_UNMARK_GRACE_SECS: f64 = 6.0;
 
 pub const TAKEOVER_TARGET_AHEAD_DEG: f64 = 75.0;
 pub const TAKEOVER_CAND_BEHIND_DEG: f64 = 110.0;
+
+/// Alt+E cycling: pins within this angle of the camera heading count as ahead and come first.
+pub const CYCLE_AHEAD_HALF_DEG: f64 = 45.0;
+/// Alt+E cycling: walking this far from where a run of presses began starts a new run.
+pub const CYCLE_REANCHOR_M: f64 = 20.0;
+/// Alt+E cycling: turning the camera this much re-sorts the pins not visited yet, so the next
+/// press follows where the player now looks. Smaller wobble keeps the order.
+pub const CYCLE_REANCHOR_DEG: f64 = 30.0;
 pub const COVERAGE_INSIDE_FACTOR: f64 = 0.97;
 
 pub const GENERIC_PIN_NAMES: &[&str] = &[
@@ -840,6 +848,87 @@ impl PartialOrd for PinRankKey {
     }
 }
 
+/// A fixed Alt+E cycling order and where it was made (see `cycle_candidates`).
+#[derive(Debug, Clone)]
+struct CycleOrder {
+    space: SpaceKey,
+    ids: Vec<String>,
+    anchor_pos: Option<(f64, f64)>,
+    anchor_heading: Option<f64>,
+    /// The target the last press picked; any other target means a new run of presses.
+    last_pick: Option<String>,
+}
+
+/// The player walked far enough from where the run of presses began to start a new run.
+fn cycle_moved(anchor_pos: Option<(f64, f64)>, pos: Option<(f64, f64)>) -> bool {
+    match (anchor_pos, pos) {
+        (Some((alat, alng)), Some((lat, lng))) => (lat - alat).hypot(lng - alng) > CYCLE_REANCHOR_M,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+/// The camera turned far enough since the order was sorted to re-sort the unvisited pins. A
+/// heading that is lost (map or menu open) keeps the order.
+fn cycle_turned(anchor_heading: Option<f64>, heading: Option<f64>) -> bool {
+    match (anchor_heading, heading) {
+        (Some(was), Some(now)) => normalize_angle_delta(now, was).abs() > CYCLE_REANCHOR_DEG,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+/// Builds the Alt+E order: `current_id` first, then same-floor pins within
+/// [`CYCLE_AHEAD_HALF_DEG`] of `heading` (near to far), then the other same-floor pins (near to
+/// far), then `other_floor` (near to far). Without a position it keeps the pin list order.
+fn build_cycle_order(
+    floor_pins: &[NavPin],
+    other_floor: &[NavPin],
+    current_id: Option<&str>,
+    pos: Option<(f64, f64)>,
+    heading: Option<f64>,
+) -> Vec<String> {
+    let is_current = |pin: &NavPin| current_id == Some(pin.id.as_str());
+    let mut ids = Vec::with_capacity(floor_pins.len() + other_floor.len());
+    if floor_pins.iter().chain(other_floor).any(is_current) {
+        ids.extend(current_id.map(str::to_owned));
+    }
+    let Some((plat, plng)) = pos else {
+        ids.extend(
+            floor_pins
+                .iter()
+                .chain(other_floor)
+                .filter(|p| !is_current(p))
+                .map(|p| p.id.clone()),
+        );
+        return ids;
+    };
+
+    let mut ahead: Vec<(f64, &NavPin)> = Vec::new();
+    let mut around: Vec<(f64, &NavPin)> = Vec::new();
+    for pin in floor_pins.iter().filter(|p| !is_current(p)) {
+        let (dist, bearing) = compute_hoyolab_bearing(plat, plng, pin.lat, pin.lng);
+        let in_view = heading.is_some_and(|h| {
+            dist > 0.0 && normalize_angle_delta(bearing, h).abs() <= CYCLE_AHEAD_HALF_DEG
+        });
+        if in_view {
+            ahead.push((dist, pin));
+        } else {
+            around.push((dist, pin));
+        }
+    }
+    let mut elsewhere: Vec<(f64, &NavPin)> = other_floor
+        .iter()
+        .filter(|p| !is_current(p))
+        .map(|p| (compute_hoyolab_bearing(plat, plng, p.lat, p.lng).0, p))
+        .collect();
+    for group in [&mut ahead, &mut around, &mut elsewhere] {
+        group.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        ids.extend(group.iter().map(|(_, p)| p.id.clone()));
+    }
+    ids
+}
+
 pub fn pin_rank_key(
     pin: &NavPin,
     player_lat: f64,
@@ -1148,6 +1237,7 @@ pub struct NavigationController {
 
     selected_by_space: HashMap<SpaceKey, String>,
     orders: HashMap<SpaceKey, Vec<String>>,
+    cycle_order: Option<CycleOrder>,
     last_pos_by_space: HashMap<SpaceKey, (f64, f64)>,
     last_heading_by_space: HashMap<SpaceKey, f64>,
     active_space: Option<SpaceKey>,
@@ -1226,6 +1316,7 @@ impl NavigationController {
             passed_waypoint_ids: HashSet::new(),
             selected_by_space: HashMap::new(),
             orders: HashMap::new(),
+            cycle_order: None,
             last_pos_by_space: HashMap::new(),
             last_heading_by_space: HashMap::new(),
             active_space: None,
@@ -1371,6 +1462,7 @@ impl NavigationController {
         self.pin_order.clear();
         self.selected_by_space.clear();
         self.orders.clear();
+        self.cycle_order = None;
         self.last_pos_by_space.clear();
         self.last_heading_by_space.clear();
         self.pending_space = None;
@@ -1757,6 +1849,7 @@ impl NavigationController {
         self.pin_order.clear();
         self.selected_by_space.clear();
         self.orders.clear();
+        self.cycle_order = None;
         self.pinned_override_id = None;
         self.target_lock_pin = None;
         self.user_locked_id = None;
@@ -1824,7 +1917,8 @@ impl NavigationController {
     }
 
     /// Clears any manual user lock (single-pin target lock, cycle/selection lock,
-    /// or cross-floor override). Returns `true` if any user lock was active.
+    /// or cross-floor override) and points guidance straight back at the nearest pin, the same
+    /// pick as after a mark. Returns `true` if any user lock was active.
     pub fn clear_user_locks(&mut self) -> bool {
         let cleared_target = self.clear_target_lock();
         let cleared_user = self.user_locked_id.take().is_some();
@@ -1832,8 +1926,28 @@ impl NavigationController {
         let cleared = cleared_target || cleared_user || cleared_override;
         if cleared {
             self.closer_candidate = None;
+            self.cycle_order = None;
+            self.reselect_nearest();
         }
         cleared
+    }
+
+    /// Selects the active space's nearest pin. Without it an unlocked target stays on the old
+    /// pick until proximity takeover fires, which can take a while or never happen when the old
+    /// pin is ahead and the nearest is behind. Routes keep their own order.
+    fn reselect_nearest(&mut self) {
+        if self.route_queue.is_some() {
+            return;
+        }
+        let Some(space) = self.active_space.clone() else {
+            return;
+        };
+        let eligible = self.eligible_for_space(&space);
+        let pos = self.last_pos_by_space.get(&space).copied();
+        let heading = self.last_heading_by_space.get(&space).copied();
+        if let Some(nearest) = Self::nearest_of(&eligible, pos, heading) {
+            self.selected_by_space.insert(space, nearest.id);
+        }
     }
 
     /// Returns the currently locked single target pin, if any.
@@ -2889,61 +3003,163 @@ impl NavigationController {
 
         let active = self.active_space.clone()?;
         let current_id = self.current_target().map(|p| p.id.clone());
-        let same_floor_cands = self.ordered_for_space(&active, None, None);
-        let same_ids: HashSet<String> = same_floor_cands.iter().map(|p| p.id.clone()).collect();
-        let excluded = self.excluded_ids();
-        let map_id = active.map_id;
-        let mut cross_floor_cands: Vec<NavPin> = self
-            .pin_order
-            .iter()
-            .filter(|pid| !excluded.contains(*pid) && !same_ids.contains(*pid))
-            .filter_map(|pid| self.pins_by_id.get(pid))
-            .filter(|pin| pin.map_id == map_id)
-            .cloned()
-            .collect();
-        let pos = self.last_pos_by_space.get(&active).copied();
-        let heading = self.last_heading_by_space.get(&active).copied();
-        if !cross_floor_cands.is_empty()
-            && let Some((plat, plng)) = pos
-        {
-            cross_floor_cands.sort_by_key(|p| pin_rank_key(p, plat, plng, heading));
-        }
-
-        let mut candidates = same_floor_cands;
-        candidates.extend(cross_floor_cands);
+        let candidates = self.cycle_candidates(&active, current_id.as_deref());
         if candidates.is_empty() {
+            self.cycle_order = None;
             self.pinned_override_id = None;
             self.selected_by_space.remove(&active);
             return None;
         }
 
-        let cur_idx = current_id
+        let len = candidates.len();
+        let next_idx = match current_id
             .as_deref()
-            .and_then(|cid| candidates.iter().position(|p| p.id == cid))
-            .unwrap_or(0) as isize;
-        let len = candidates.len() as isize;
-        let next_idx = (cur_idx + offset).rem_euclid(len) as usize;
-        let chosen = &candidates[next_idx];
+            .and_then(|cid| candidates.iter().position(|id| id == cid))
+        {
+            Some(idx) => (idx as isize + offset).rem_euclid(len as isize) as usize,
+            None if offset < 0 => len - 1,
+            None => 0,
+        };
+        let chosen_id = candidates[next_idx].clone();
+        if let Some(order) = self.cycle_order.as_mut() {
+            order.last_pick = Some(chosen_id.clone());
+        }
+        let same_floor = self
+            .pins_by_id
+            .get(&chosen_id)
+            .is_some_and(|pin| is_same_floor_for_space(pin, &active));
         self.selected_by_space
-            .insert(active.clone(), chosen.id.clone());
-        self.pinned_override_id = if is_same_floor_for_space(chosen, &active) {
+            .insert(active.clone(), chosen_id.clone());
+        self.pinned_override_id = if same_floor {
             None
         } else {
-            Some(chosen.id.clone())
+            Some(chosen_id.clone())
         };
-        Some(chosen.id.clone())
+        Some(chosen_id)
+    }
+
+    /// The order Alt+E and web next/prev step through: the pin shown first, then the pins ahead
+    /// of the camera (near to far), then the other pins around (near to far), then pins on other
+    /// floors of the map. One run of presses visits every pin once before wrapping around:
+    /// turning the camera, or new pins arriving, re-sorts only the pins not visited yet, so a
+    /// turn never sends the player back to a pin they just stepped past. Walking more than
+    /// [`CYCLE_REANCHOR_M`], or a target set some other way, starts a new run.
+    fn cycle_candidates(&mut self, active: &SpaceKey, current_id: Option<&str>) -> Vec<String> {
+        let excluded = self.excluded_ids();
+        let floor_pins = self.eligible_for_space(active);
+        let floor_ids: HashSet<&str> = floor_pins.iter().map(|p| p.id.as_str()).collect();
+        let other_floor: Vec<NavPin> = self
+            .pin_order
+            .iter()
+            .filter(|pid| !excluded.contains(*pid) && !floor_ids.contains(pid.as_str()))
+            .filter_map(|pid| self.pins_by_id.get(pid))
+            .filter(|pin| pin.map_id == active.map_id)
+            .cloned()
+            .collect();
+        let pos = self.last_pos_by_space.get(active).copied();
+        let heading = self
+            .last_heading_by_space
+            .get(active)
+            .copied()
+            .filter(|h| h.is_finite());
+
+        let pool: HashSet<&str> = floor_ids
+            .iter()
+            .copied()
+            .chain(other_floor.iter().map(|p| p.id.as_str()))
+            .collect();
+        if let Some(order) = &self.cycle_order
+            && current_id.is_some()
+            && order.space == *active
+            && order.last_pick.as_deref() == current_id
+            && !cycle_moved(order.anchor_pos, pos)
+            && let Some(cur_idx) = order.ids.iter().position(|id| Some(id.as_str()) == current_id)
+        {
+            let same_pins = order.ids.len() == pool.len()
+                && order.ids.iter().all(|id| pool.contains(id.as_str()));
+            if same_pins && !cycle_turned(order.anchor_heading, heading) {
+                return order.ids.clone();
+            }
+            // Keep the pins already stepped through, re-sort the rest for the new heading.
+            let visited: Vec<String> = order.ids[..=cur_idx]
+                .iter()
+                .filter(|id| pool.contains(id.as_str()))
+                .cloned()
+                .collect();
+            let anchor_pos = order.anchor_pos;
+            let seen: HashSet<&str> = visited.iter().map(String::as_str).collect();
+            let unvisited = |pins: &[NavPin]| -> Vec<NavPin> {
+                pins.iter()
+                    .filter(|p| !seen.contains(p.id.as_str()))
+                    .cloned()
+                    .collect()
+            };
+            let rest = build_cycle_order(
+                &unvisited(&floor_pins),
+                &unvisited(&other_floor),
+                None,
+                pos,
+                heading,
+            );
+            let mut ids = visited.clone();
+            ids.extend(rest);
+            self.cycle_order = Some(CycleOrder {
+                space: active.clone(),
+                ids: ids.clone(),
+                anchor_pos,
+                anchor_heading: heading,
+                last_pick: current_id.map(str::to_owned),
+            });
+            return ids;
+        }
+
+        let ids = build_cycle_order(&floor_pins, &other_floor, current_id, pos, heading);
+        self.cycle_order = Some(CycleOrder {
+            space: active.clone(),
+            ids: ids.clone(),
+            anchor_pos: pos,
+            anchor_heading: heading,
+            last_pick: current_id.map(str::to_owned),
+        });
+        ids
     }
 
     pub fn next_target(&mut self) -> Option<&NavPin> {
-        let pid = self.cycle(1);
-        self.user_locked_id = pid.clone();
-        pid.and_then(|id| self.pins_by_id.get(&id))
+        self.step_target(1)
     }
 
     pub fn prev_target(&mut self) -> Option<&NavPin> {
-        let pid = self.cycle(-1);
+        self.step_target(-1)
+    }
+
+    /// Cycles the selection. A single-pin lock (web Navigate, Alt+E) follows the new pick:
+    /// the lock wins over the selection, so otherwise cycling could not move the target at all.
+    fn step_target(&mut self, offset: isize) -> Option<&NavPin> {
+        let pid = self.cycle(offset);
         self.user_locked_id = pid.clone();
+        if self.target_lock_pin.is_some()
+            && self.route_queue.is_none()
+            && let Some(pin) = pid.as_ref().and_then(|id| self.pins_by_id.get(id)).cloned()
+        {
+            self.lock_target_pin(pin);
+        }
         pid.and_then(|id| self.pins_by_id.get(&id))
+    }
+
+    /// Alt+E: locks navigation onto a pin, the same lock as the web map's Navigate button (held
+    /// until the pin is marked, unlocked or replaced by a route). With nothing locked it locks the
+    /// pin guidance already shows; while locked it moves the lock to the next pin. In route mode,
+    /// or before the first pin list is ready, it only steps like [`Self::next_target`].
+    pub fn lock_or_cycle_target(&mut self) -> Option<NavPin> {
+        if self.route_queue.is_some() || !self.selection_ready {
+            return self.next_target().cloned();
+        }
+        if self.target_lock_pin.is_none() {
+            let current = self.current_target().cloned()?;
+            return Some(self.lock_target_pin(current));
+        }
+        // `step_target` moves the lock with the pick.
+        self.next_target().cloned()
     }
 
     fn proximity_takeover(
@@ -5146,7 +5362,7 @@ mod tests {
         assert_eq!(g0.target.as_ref().map(|p| p.id.as_str()), Some("near"));
         assert!(nav.user_locked_id().is_none());
 
-        // Alt+E (next_target) locks onto the farther pin via user_locked_id (no target_lock_pin).
+        // Web `next` (next_target) picks the farther pin via user_locked_id (no target_lock_pin).
         let cycled = nav.next_target().expect("next target");
         assert_eq!(cycled.id, "far");
         assert_eq!(nav.user_locked_id(), Some("far"));
@@ -5187,6 +5403,252 @@ mod tests {
         assert!(nav.locked_target_pin().is_none());
         assert!(nav.user_locked_id().is_none());
         assert!(!nav.clear_user_locks());
+    }
+
+    fn line_of_pins() -> NavigationController {
+        NavigationController::with_pins(vec![
+            make_pin("near", "Near Chest", 0.0, 0.0),
+            make_pin("mid", "Mid Chest", -30.0, 0.0),
+            make_pin("far", "Far Chest", -60.0, 0.0),
+        ])
+    }
+
+    /// Alt+E: the first press locks the pin already shown (so the current pin can be locked at
+    /// all), later presses move the lock along the pins.
+    #[test]
+    fn lock_or_cycle_target_locks_shown_pin_first_then_moves_lock() {
+        let mut nav = line_of_pins();
+        let g0 = nav.compute_guidance(-5.0, 0.0, None, 2, None, false, "TRACKING", "");
+        assert_eq!(g0.target.as_ref().map(|p| p.id.as_str()), Some("near"));
+
+        assert_eq!(nav.lock_or_cycle_target().map(|p| p.id), Some("near".to_owned()));
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("near"));
+        assert_eq!(nav.lock_or_cycle_target().map(|p| p.id), Some("mid".to_owned()));
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("mid"));
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("mid"));
+
+        // The lock holds while walking right past another pin.
+        let g = nav.compute_guidance(0.0, 0.5, None, 2, None, false, "TRACKING", "");
+        assert_eq!(g.target.as_ref().map(|p| p.id.as_str()), Some("mid"));
+    }
+
+    /// A lock (web Navigate or Alt+E) wins over the selection, so web `next`/`prev` must move
+    /// the lock too; before, cycling while locked changed nothing on screen.
+    #[test]
+    fn web_next_prev_move_an_existing_lock() {
+        let mut nav = line_of_pins();
+        let _ = nav.compute_guidance(-5.0, 0.0, None, 2, None, false, "TRACKING", "");
+        nav.lock_target_pin(make_pin("near", "Near Chest", 0.0, 0.0));
+
+        assert_eq!(nav.next_target().map(|p| p.id.clone()), Some("mid".to_owned()));
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("mid"));
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("mid"));
+        assert_eq!(nav.prev_target().map(|p| p.id.clone()), Some("near".to_owned()));
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("near"));
+
+        // Without a lock, web next stays a plain selection.
+        assert!(nav.clear_user_locks());
+        let _ = nav.next_target();
+        assert!(nav.locked_target_pin().is_none());
+    }
+
+    /// Cancel lock (Alt+F2) returns to the nearest pin at once. Before, the old pick stayed the
+    /// target until a later proximity takeover, which never fires when the old pick is ahead and
+    /// the nearest pin behind.
+    #[test]
+    fn clear_user_locks_reselects_nearest_without_waiting_for_takeover() {
+        let mut nav = line_of_pins();
+        let _ = nav.compute_guidance(-5.0, 0.0, None, 2, None, false, "TRACKING", "");
+        let _ = nav.lock_or_cycle_target();
+        let _ = nav.lock_or_cycle_target();
+        let _ = nav.lock_or_cycle_target();
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("far"));
+
+        // Standing between mid and far, much closer to mid.
+        let _ = nav.compute_guidance(-33.0, 0.0, None, 2, None, false, "TRACKING", "");
+        assert!(nav.clear_user_locks());
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("mid"));
+    }
+
+    /// Routes keep their own order: Alt+E only steps the route and never locks a stop.
+    #[test]
+    fn lock_or_cycle_target_only_steps_in_route_mode() {
+        let mut nav = line_of_pins();
+        nav.set_route_queue(vec![
+            make_pin("near", "Near Chest", 0.0, 0.0),
+            make_pin("mid", "Mid Chest", -30.0, 0.0),
+            make_pin("far", "Far Chest", -60.0, 0.0),
+        ]);
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("near"));
+        assert_eq!(nav.lock_or_cycle_target().map(|p| p.id), Some("mid".to_owned()));
+        assert!(nav.locked_target_pin().is_none());
+        // Unlocking keeps the route position instead of jumping to the nearest pin.
+        assert!(nav.clear_user_locks());
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("mid"));
+    }
+
+    /// Player at the origin; heading 0° looks north (negative lat). `back` is the nearest pin, so
+    /// it is the one shown before any press.
+    fn pins_around_player() -> NavigationController {
+        NavigationController::with_pins(vec![
+            make_pin("back", "Behind", 10.0, 0.0),
+            make_pin("side", "East", 0.0, 20.0),
+            make_pin("ahead_mid", "North 30", -30.0, 0.0),
+            make_pin("ahead_far", "North 50", -50.0, 3.0),
+            make_pin("ahead_wide", "North-West 40", -30.0, -25.0),
+        ])
+    }
+
+    fn press_ids(nav: &mut NavigationController, presses: usize) -> Vec<String> {
+        (0..presses)
+            .map(|_| nav.lock_or_cycle_target().map(|p| p.id).unwrap_or_default())
+            .collect()
+    }
+
+    /// Alt+E walks the pins ahead of the camera near to far, then the pins around, then wraps.
+    #[test]
+    fn alt_e_cycles_pins_ahead_first_then_pins_around() {
+        let mut nav = pins_around_player();
+        let g = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(g.target.as_ref().map(|p| p.id.as_str()), Some("back"));
+        assert_eq!(
+            press_ids(&mut nav, 6),
+            ["back", "ahead_mid", "ahead_wide", "ahead_far", "side", "back"],
+        );
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("back"));
+    }
+
+    /// Each round of presses visits every pin exactly once, wherever the camera points.
+    #[test]
+    fn alt_e_round_visits_every_pin_once_for_any_heading() {
+        for heading in [None, Some(0.0), Some(90.0), Some(200.0), Some(359.0)] {
+            let mut nav = pins_around_player();
+            let _ = nav.compute_guidance(0.0, 0.0, heading, 2, None, false, "TRACKING", "");
+            let round = press_ids(&mut nav, 6);
+            assert_eq!(round[0], round[5], "heading={heading:?} round={round:?}");
+            let mut seen = round[..5].to_vec();
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), 5, "heading={heading:?} round={round:?}");
+        }
+    }
+
+    /// Without a heading the order is plain distance: nothing counts as ahead.
+    #[test]
+    fn alt_e_without_heading_cycles_by_distance() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, None, 2, None, false, "TRACKING", "");
+        assert_eq!(
+            press_ids(&mut nav, 5),
+            ["back", "side", "ahead_mid", "ahead_wide", "ahead_far"],
+        );
+    }
+
+    /// Small camera wobble keeps the order.
+    #[test]
+    fn alt_e_order_holds_through_small_camera_wobble() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 2), ["back", "ahead_mid"]);
+        let _ = nav.compute_guidance(0.0, 0.5, Some(-25.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 1), ["ahead_wide"]);
+    }
+
+    /// Turning the camera mid-run pulls the pins now in view forward, but only among the pins not
+    /// visited yet: turning back toward a pin just stepped past does not return to it.
+    #[test]
+    fn alt_e_camera_turn_reorders_only_unvisited_pins() {
+        // Without a turn the run would go on to ahead_wide.
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 2), ["back", "ahead_mid"]);
+        // Looking east: side, the only unvisited pin there, comes next.
+        let _ = nav.compute_guidance(0.0, 0.0, Some(90.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 1), ["side"]);
+        // Looking back south at `back` (already visited): the run moves on by distance instead.
+        let _ = nav.compute_guidance(0.0, 0.0, Some(180.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 3), ["ahead_wide", "ahead_far", "back"]);
+    }
+
+    /// However the camera swings between presses, one run visits every pin exactly once.
+    #[test]
+    fn alt_e_run_never_repeats_a_pin_while_the_camera_swings() {
+        for headings in [
+            [0.0, 180.0, 0.0, 180.0, 0.0],
+            [90.0, 270.0, 45.0, 225.0, 135.0],
+            [350.0, 10.0, 200.0, 330.0, 100.0],
+        ] {
+            let mut nav = pins_around_player();
+            let mut picks = Vec::new();
+            for h in headings {
+                let _ = nav.compute_guidance(0.0, 0.0, Some(h), 2, None, false, "TRACKING", "");
+                picks.extend(press_ids(&mut nav, 1));
+            }
+            let mut uniq = picks.clone();
+            uniq.sort();
+            uniq.dedup();
+            assert_eq!(uniq.len(), 5, "headings={headings:?} picks={picks:?}");
+        }
+    }
+
+    /// A heading lost for a moment (map or menu open) keeps the last one, so the order holds.
+    #[test]
+    fn alt_e_lost_heading_keeps_the_order() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 2), ["back", "ahead_mid"]);
+        let _ = nav.compute_guidance(0.0, 0.0, None, 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 1), ["ahead_wide"]);
+    }
+
+    /// Walking on starts a new run from the locked pin, sorted for the new spot.
+    #[test]
+    fn alt_e_walking_on_starts_a_new_run() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 2), ["back", "ahead_mid"]);
+        // 30 m north, onto ahead_mid: ahead_far is the only pin still ahead.
+        let _ = nav.compute_guidance(-30.0, 0.5, Some(10.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 1), ["ahead_far"]);
+    }
+
+    /// New pins arriving mid-run join the unvisited ones; visited pins are not repeated.
+    #[test]
+    fn alt_e_new_pins_mid_run_join_the_unvisited_pins() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 2), ["back", "ahead_mid"]);
+        let mut pins: Vec<NavPin> = ["back", "side", "ahead_mid", "ahead_far", "ahead_wide"]
+            .iter()
+            .filter_map(|id| nav.pins_by_id.get(*id).cloned())
+            .collect();
+        pins.push(make_pin("ahead_new", "North 35", -35.0, 1.0));
+        nav.set_pins(pins, false, None);
+        assert_eq!(nav.locked_target_pin().map(|p| p.id.as_str()), Some("ahead_mid"));
+        assert_eq!(
+            press_ids(&mut nav, 5),
+            ["ahead_new", "ahead_wide", "ahead_far", "side", "back"],
+        );
+    }
+
+    /// After Cancel lock the next run starts again from the nearest pin, in view order.
+    #[test]
+    fn alt_e_after_unlock_starts_again_from_the_nearest_pin() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 3), ["back", "ahead_mid", "ahead_wide"]);
+        assert!(nav.clear_user_locks());
+        assert_eq!(press_ids(&mut nav, 3), ["back", "ahead_mid", "ahead_wide"]);
+    }
+
+    /// A target set some other way (web Navigate) starts a new run of presses from that pin.
+    #[test]
+    fn alt_e_after_web_lock_starts_from_the_web_pin() {
+        let mut nav = pins_around_player();
+        let _ = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        assert_eq!(press_ids(&mut nav, 3), ["back", "ahead_mid", "ahead_wide"]);
+        nav.lock_target_pin(make_pin("side", "East", 0.0, 20.0));
+        assert_eq!(press_ids(&mut nav, 2), ["ahead_mid", "ahead_wide"]);
     }
 
     #[test]

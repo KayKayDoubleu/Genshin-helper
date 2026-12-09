@@ -5823,7 +5823,7 @@ mod tests {
         assert_eq!(st_json["script_version"], gh_core::SCRIPT_VERSION);
         assert_eq!(st_json["radar_enabled"], false);
         assert_eq!(st_json["hotkey_radar_toggle"], "alt+`");
-        assert_eq!(st_json["hotkey_nav_unlock"], "alt+f6");
+        assert_eq!(st_json["hotkey_nav_unlock"], "alt+f2");
         assert_eq!(st_json["hotkey_route_prev"], "alt+[");
         assert_eq!(st_json["hotkey_route_next"], "alt+]");
 

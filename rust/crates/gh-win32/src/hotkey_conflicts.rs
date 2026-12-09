@@ -216,8 +216,10 @@ pub fn vk_to_key(vk: u32) -> Option<&'static str> {
     }
 }
 
-/// Verbatim 22 Genshin Impact keys triggered even with Alt/Ctrl/Shift held (`src/hotkey_conflicts.py:335-358`).
-pub const GENSHIN_ALWAYS_TRIGGERED_KEYS: [(&str, &str, &str); 22] = [
+/// 23 Genshin Impact keys triggered even with Alt/Ctrl/Shift held (`src/hotkey_conflicts.py:335-358`,
+/// plus F6 for Miliastra Wonderland). Default hotkeys may use them: trigger-key suppression keeps
+/// the game from seeing the key while it is in front.
+pub const GENSHIN_ALWAYS_TRIGGERED_KEYS: [(&str, &str, &str); 23] = [
     ("g", "Giáo trình / Hướng dẫn", "Tutorials / Archive"),
     ("m", "Bản đồ (Map)", "World Map"),
     ("j", "Nhật ký Nhiệm vụ", "Quest Menu"),
@@ -235,6 +237,7 @@ pub const GENSHIN_ALWAYS_TRIGGERED_KEYS: [(&str, &str, &str); 22] = [
     ("f3", "Cầu Nguyện (Wish)", "Wish Menu"),
     ("f4", "Nhật Ký Hành Trình", "Battle Pass"),
     ("f5", "Sự Kiện", "Events Overview"),
+    ("f6", "Thiên Tinh Kỳ Vực", "Miliastra Wonderland"),
     ("1", "Đổi nhân vật #1 (Alt+1 = Kỹ năng Nộ)", "Party Slot 1 (Alt+1 = Burst)"),
     ("2", "Đổi nhân vật #2 (Alt+2 = Kỹ năng Nộ)", "Party Slot 2 (Alt+2 = Burst)"),
     ("3", "Đổi nhân vật #3 (Alt+3 = Kỹ năng Nộ)", "Party Slot 3 (Alt+3 = Burst)"),
@@ -260,14 +263,13 @@ pub const GENSHIN_COMBAT_KEYS: [(&str, &str, &str); 13] = [
 ];
 
 /// Safe suggestion candidates prioritized for left-hand `Alt`-only ergonomics (zero `Shift` Sprint / `Ctrl` Walk).
-pub const SAFE_SUGGESTION_POOL: [&str; 24] = [
+pub const SAFE_SUGGESTION_POOL: [&str; 22] = [
     "alt+f",
     "alt+t",
     "alt+e",
     "alt+h",
     "alt+x",
     "alt+`",
-    "alt+f6",
     "alt+f7",
     "alt+f8",
     "alt+k",
@@ -276,7 +278,6 @@ pub const SAFE_SUGGESTION_POOL: [&str; 24] = [
     "alt+backspace",
     "alt+[",
     "alt+]",
-    "f6",
     "f7",
     "f8",
     "f9",
@@ -2252,9 +2253,9 @@ mod tests {
     fn tables_normalization_and_vk_roundtrips_match_python() {
         assert_eq!(MODIFIER_VKS.len(), 11);
         assert_eq!(MOUSE_BUTTON_MAP.len(), 21);
-        assert_eq!(GENSHIN_ALWAYS_TRIGGERED_KEYS.len(), 22);
+        assert_eq!(GENSHIN_ALWAYS_TRIGGERED_KEYS.len(), 23);
         assert_eq!(GENSHIN_COMBAT_KEYS.len(), 13);
-        assert_eq!(SAFE_SUGGESTION_POOL.len(), 24);
+        assert_eq!(SAFE_SUGGESTION_POOL.len(), 22);
         assert_eq!(NVIDIA_SHORTCUT_META.len(), 13);
         assert_eq!(KNOWN_OVERLAY_DEFAULTS.len(), 5);
 
@@ -2534,8 +2535,11 @@ mod tests {
         let _ = probe_system_hotkey_registered("ctrl+alt+shift+f24");
     }
 
+    /// Defaults rely on trigger-key suppression: with it on (the default) every default is clean
+    /// apart from an info note on the Genshin menu keys it intercepts (F2 Co-op, F3 Wish); with
+    /// it off those two are flagged. Other software holding a default key is still reported.
     #[test]
-    fn default_left_hand_shift_free_hotkeys_have_zero_genshin_or_overlay_conflicts() {
+    fn default_hotkeys_are_clean_with_suppression_and_still_warn_about_other_software() {
         let tmp = std::env::temp_dir();
         let advisor = HotkeyConflictAdvisor::with_dependencies(
             NvidiaOverlayAdapter::with_paths(
@@ -2546,52 +2550,102 @@ mod tests {
             Arc::new(|_| false),
             Arc::new(HashSet::new),
         );
-        let res = advisor
-            .check_conflicts(&json!({
-                "bindings": {
-                    "sync": "alt+f11",
-                    "debug": "alt+f12",
-                    "switch": "alt+q",
-                    "nav_mark": "alt+f",
-                    "nav_undo": "alt+t",
-                    "nav_guide": "alt+h",
-                    "nav_guide_next": "alt+n",
-                    "nav_next": "alt+e",
-                    "nav_layout": "alt+f7",
-                    "nav_toggle": "alt+x",
-                    "nav_unlock": "alt+f6",
-                    "radar_toggle": "alt+`",
-                    "route_prev": "alt+[",
-                    "route_next": "alt+]"
-                },
-                "lang": "vi",
-                "suppress_conflicts": false
-            }))
+        let defaults = json!({
+            "sync": "alt+f11",
+            "debug": "alt+f12",
+            "switch": "alt+q",
+            "nav_mark": "alt+f",
+            "nav_undo": "alt+t",
+            "nav_guide": "alt+h",
+            "nav_guide_next": "alt+n",
+            "nav_next": "alt+e",
+            "nav_layout": "alt+f3",
+            "nav_toggle": "alt+x",
+            "nav_unlock": "alt+f2",
+            "radar_toggle": "alt+`",
+            "route_prev": "alt+[",
+            "route_next": "alt+]"
+        });
+        let actions: Vec<String> = defaults.as_object().unwrap().keys().cloned().collect();
+        let menu_keys = ["nav_layout", "nav_unlock"];
+
+        let on = advisor
+            .check_conflicts(&json!({"bindings": defaults, "lang": "vi", "suppress_enabled": true}))
             .expect("conflict check");
-        for act in [
-            "sync",
-            "debug",
-            "switch",
-            "nav_mark",
-            "nav_undo",
-            "nav_guide",
-            "nav_guide_next",
-            "nav_next",
-            "nav_layout",
-            "nav_toggle",
-            "nav_unlock",
-            "radar_toggle",
-            "route_prev",
-            "route_next",
-        ] {
-            assert_eq!(res["actions"][act]["ok"], true, "action={act}");
-            assert_eq!(
-                res["actions"][act]["conflicts"].as_array().map(Vec::len),
-                Some(0),
-                "action={act} conflicts={:?}",
-                res["actions"][act]["conflicts"]
-            );
+        for act in &actions {
+            let res = &on["actions"][act];
+            assert_eq!(res["ok"], true, "action={act} res={res}");
+            let conflicts = res["conflicts"].as_array().unwrap();
+            if menu_keys.contains(&act.as_str()) {
+                assert_eq!(conflicts.len(), 1, "action={act} conflicts={conflicts:?}");
+                assert_eq!(conflicts[0]["kind"], "genshin");
+                assert_eq!(conflicts[0]["suppressed"], true);
+                assert_eq!(res["severity"], "info");
+            } else {
+                assert!(conflicts.is_empty(), "action={act} conflicts={conflicts:?}");
+            }
         }
+
+        let off = advisor
+            .check_conflicts(&json!({"bindings": defaults, "lang": "vi", "suppress_enabled": false}))
+            .expect("conflict check");
+        for act in &actions {
+            let expect_ok = !menu_keys.contains(&act.as_str());
+            assert_eq!(off["actions"][act]["ok"], expect_ok, "action={act}");
+        }
+
+        // NVIDIA overlay on its default Alt+F2 (Photo Mode): still reported, with suggestions.
+        let nv = vec![NvidiaShortcut {
+            app_id: "nvidia_overlay".to_owned(),
+            app_name: "NVIDIA Overlay".to_owned(),
+            shortcut_id: "OpenAnsel".to_owned(),
+            reg_prefix: "AnselUIHKey".to_owned(),
+            hotkey: "alt+f2".to_owned(),
+            display_name: "Alt + F2".to_owned(),
+            vks: vec![0x12, 0x71],
+            desc_vi: "Chế độ ảnh Ansel".to_owned(),
+            desc_en: "NVIDIA Photo Mode".to_owned(),
+        }];
+        let procs = HashSet::new();
+        let res = advisor.analyze_hotkey_with(
+            "alt+f2",
+            AnalyzeOptions {
+                action: Some("nav_unlock"),
+                current_bindings: None,
+                lang: "vi",
+                nv_shortcuts: Some(&nv),
+                running_procs: Some(&procs),
+                suppress_enabled: true,
+            },
+        );
+        assert_eq!(res["ok"], false, "res={res}");
+        assert!(
+            res["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["kind"] == "external_config" && c["shortcut_id"] == "OpenAnsel"),
+            "res={res}"
+        );
+        assert!(!res["suggestions"].as_array().unwrap().is_empty(), "res={res}");
+
+        // Any other program that registered the key system-wide is reported too.
+        let taken_by_other_app = HotkeyConflictAdvisor::with_dependencies(
+            NvidiaOverlayAdapter::with_paths(
+                tmp.join("gh_test_radar_nv_share_nonexistent.xml"),
+                tmp.join("gh_test_radar_nv_backup_nonexistent.json"),
+                false,
+            ),
+            Arc::new(|hk| normalize_hotkey(hk) == "alt+f3"),
+            Arc::new(HashSet::new),
+        );
+        let res = taken_by_other_app
+            .analyze_hotkey("alt+f3", Some("nav_layout"), None, "vi", true);
+        assert_eq!(res["ok"], false, "res={res}");
+        assert!(
+            res["conflicts"].as_array().unwrap().iter().any(|c| c["kind"] == "external_live"),
+            "res={res}"
+        );
     }
 
     #[test]

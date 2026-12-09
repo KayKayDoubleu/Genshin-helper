@@ -5148,21 +5148,23 @@ mod tests {
             }
         });
 
-        // 1. Control scenario (pass) — stops at frame 2 out of 5!
+        // 1. Control scenario (pass) — stops at frame 3 out of 5!
         std::fs::write(
             scenarios_dir.join("01_pass.json"),
             serde_json::to_string_pretty(&json!({
                 "schema_version": 1,
                 "name": "control_pass",
                 "session": "sess_synth_sc",
-                "description": "nav_next switches target from 101 to 102",
+                "description": "nav_next locks the shown pin 101, then moves the lock to 102",
                 "inputs": [
                     pins_input,
-                    {"frame": 2, "hotkey": "nav_next"}
+                    {"frame": 2, "hotkey": "nav_next"},
+                    {"frame": 3, "hotkey": "nav_next"}
                 ],
                 "expect": [
                     {"frame": 1, "nav": {"target_id": null, "user_locked_id": null}},
-                    {"frame": 2, "nav": {"target_id": "102", "user_locked_id": "102", "locked_target_id": null}}
+                    {"frame": 2, "nav": {"target_id": "101", "user_locked_id": "101", "locked_target_id": "101"}},
+                    {"frame": 3, "nav": {"target_id": "102", "user_locked_id": "102", "locked_target_id": "102"}}
                 ]
             }))
             .unwrap(),
@@ -5238,7 +5240,7 @@ mod tests {
             "Scenarios: pass 1 | fail 0 | known-fail 1 | xpass 0"
         );
         assert_eq!(rep.scenarios[0].outcome, ScenarioOutcome::Pass);
-        assert_eq!(rep.scenarios[0].frames_replayed, 2); // truncated to last needed frame (2 of 5)
+        assert_eq!(rep.scenarios[0].frames_replayed, 3); // truncated to last needed frame (3 of 5)
         assert_eq!(rep.scenarios[1].outcome, ScenarioOutcome::KnownFail);
         assert_eq!(rep.scenarios[1].frames_replayed, 4); // frame 3 + within_frames 1 = 4 of 5
         assert_eq!(rep.scenarios[1].checks_passed, 0);
@@ -5396,7 +5398,8 @@ mod tests {
         assert_eq!(fail_rep.scenarios[0].outcome, ScenarioOutcome::Fail);
         let msg = fail_rep.scenarios[0].first_failure.as_deref().unwrap();
         assert!(msg.contains("wrong_pin_999"), "got: {msg}");
-        assert!(msg.contains("102"), "got: {msg}");
+        // The first nav_next locks the shown pin 101.
+        assert!(msg.contains("101"), "got: {msg}");
 
         // Explicit non-existent --scenarios dir returns Err before replaying
         let err = run_qa(&QaOptions {

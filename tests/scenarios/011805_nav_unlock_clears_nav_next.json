@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "nav_unlock_clears_nav_next_lock",
   "session": "sess_20261127_011805",
-  "description": "After Alt+E (nav_next) locks onto a farther pin, Alt+F6 (nav_unlock) should clear user_locked_id and allow proximity takeover back to the nearest pin as the player walks up to it.",
+  "description": "After Alt+E (nav_next) locks the shown pin and a second press moves the lock to a farther pin, Alt+F2 (nav_unlock) should clear both locks and guidance should return to the nearest pin.",
   "inputs": [
     {
       "frame": 355,
@@ -38,6 +38,10 @@
       "hotkey": "nav_next"
     },
     {
+      "frame": 360,
+      "hotkey": "nav_next"
+    },
+    {
       "frame": 362,
       "hotkey": "nav_unlock"
     }
@@ -46,7 +50,15 @@
     {
       "frame": 358,
       "nav": {
+        "target_id": "scenario:pin_near",
+        "locked_target_id": "scenario:pin_near"
+      }
+    },
+    {
+      "frame": 360,
+      "nav": {
         "target_id": "scenario:pin_mid",
+        "locked_target_id": "scenario:pin_mid",
         "user_locked_id": "scenario:pin_mid"
       }
     },
@@ -54,7 +66,8 @@
       "frame": 362,
       "within_frames": 2,
       "nav": {
-        "user_locked_id": null
+        "user_locked_id": null,
+        "locked_target_id": null
       }
     },
     {

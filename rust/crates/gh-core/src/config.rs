@@ -14,17 +14,21 @@ pub const VALID_GUIDE_ZOOM_MODES: [&str; 3] = ["cycle", "compact", "large"];
 pub const VALID_MMAP_OVERLAY_MODES: [&str; 3] = ["full", "minimal", "off"];
 pub const VALID_AUTO_UPDATE_MODES: [&str; 3] = ["auto_download", "notify_only", "off"];
 pub const VALID_APP_UPDATE_MODES: [&str; 3] = ["auto", "notify", "off"];
-/// Current hotkey default profile schema version (`2` = left-hand `Alt`-only, zero `Shift` Sprint conflicts).
-pub const CURRENT_HOTKEY_PROFILE_VERSION: u32 = 2;
+/// Current hotkey default profile schema version (`2` = left-hand `Alt`-only, zero `Shift` Sprint
+/// conflicts; `3` = Cancel lock / Edit layout moved from `Alt+F6`/`Alt+F7` to `Alt+F2`/`Alt+F3`,
+/// relying on trigger-key suppression instead of avoiding Genshin's menu keys).
+pub const CURRENT_HOTKEY_PROFILE_VERSION: u32 = 3;
 pub const DEFAULT_HOTKEY_NAV_MARK: &str = "alt+f";
 pub const DEFAULT_HOTKEY_NAV_UNDO: &str = "alt+t";
 pub const DEFAULT_HOTKEY_NAV_GUIDE: &str = "alt+h";
 /// Next community guide suggestion (N = next). `alt+g` is out: Genshin opens Tutorials on G even with Alt held.
 pub const DEFAULT_HOTKEY_NAV_GUIDE_NEXT: &str = "alt+n";
 pub const DEFAULT_HOTKEY_NAV_NEXT: &str = "alt+e";
-pub const DEFAULT_HOTKEY_NAV_LAYOUT: &str = "alt+f7";
+/// F3 is Genshin's Wish menu: trigger-key suppression keeps it from opening while the game is in front.
+pub const DEFAULT_HOTKEY_NAV_LAYOUT: &str = "alt+f3";
 pub const DEFAULT_HOTKEY_NAV_TOGGLE: &str = "alt+x";
-pub const DEFAULT_HOTKEY_NAV_UNLOCK: &str = "alt+f6";
+/// F2 is Genshin's Co-op menu: trigger-key suppression keeps it from opening while the game is in front.
+pub const DEFAULT_HOTKEY_NAV_UNLOCK: &str = "alt+f2";
 pub const DEFAULT_HOTKEY_RADAR_TOGGLE: &str = "alt+`";
 pub const DEFAULT_HOTKEY_ROUTE_PREV: &str = "alt+[";
 pub const DEFAULT_HOTKEY_ROUTE_NEXT: &str = "alt+]";
@@ -440,7 +444,7 @@ impl AppConfig {
             .get("hotkey_profile_version")
             .and_then(Value::as_u64)
             .unwrap_or(1) as u32;
-        if loaded_profile_ver < CURRENT_HOTKEY_PROFILE_VERSION {
+        if loaded_profile_ver < 2 {
             if normalize_hotkey(&cfg.hotkey_nav_mark) == "alt+k" {
                 cfg.hotkey_nav_mark = DEFAULT_HOTKEY_NAV_MARK.to_owned();
             }
@@ -456,6 +460,22 @@ impl AppConfig {
             if normalize_hotkey(&cfg.hotkey_radar_toggle) == "alt+shift+x" {
                 cfg.hotkey_radar_toggle = DEFAULT_HOTKEY_RADAR_TOGGLE.to_owned();
             }
+        }
+        // v3 moved Cancel lock / Edit layout to the left (`Alt+F2`/`Alt+F3`). Only bindings
+        // still on the retired defaults move; anything the user set stays as it is.
+        if loaded_profile_ver < 3 {
+            migrate_retired_default(
+                &mut cfg,
+                |c| &mut c.hotkey_nav_unlock,
+                "alt+f6",
+                DEFAULT_HOTKEY_NAV_UNLOCK,
+            );
+            migrate_retired_default(
+                &mut cfg,
+                |c| &mut c.hotkey_nav_layout,
+                "alt+f7",
+                DEFAULT_HOTKEY_NAV_LAYOUT,
+            );
         }
         cfg.hotkey_profile_version = CURRENT_HOTKEY_PROFILE_VERSION;
 
@@ -716,6 +736,45 @@ impl AppConfig {
     }
 }
 
+/// Every hotkey binding in `cfg`, for duplicate checks.
+fn all_hotkeys(cfg: &AppConfig) -> [&str; 15] {
+    [
+        &cfg.hotkey,
+        &cfg.hotkey_sync,
+        &cfg.hotkey_debug,
+        &cfg.hotkey_switch,
+        &cfg.hotkey_nav_mark,
+        &cfg.hotkey_nav_undo,
+        &cfg.hotkey_nav_guide,
+        &cfg.hotkey_nav_guide_next,
+        &cfg.hotkey_nav_next,
+        &cfg.hotkey_nav_layout,
+        &cfg.hotkey_nav_toggle,
+        &cfg.hotkey_nav_unlock,
+        &cfg.hotkey_radar_toggle,
+        &cfg.hotkey_route_prev,
+        &cfg.hotkey_route_next,
+    ]
+}
+
+/// Moves one binding off a retired default onto the new default, unless the user changed it or
+/// already uses the new key for another action (moving it then would bind one key twice).
+fn migrate_retired_default(
+    cfg: &mut AppConfig,
+    field: fn(&mut AppConfig) -> &mut String,
+    retired: &str,
+    new_default: &str,
+) {
+    if normalize_hotkey(field(cfg)) != retired {
+        return;
+    }
+    let new_norm = normalize_hotkey(new_default);
+    if all_hotkeys(cfg).iter().any(|hk| normalize_hotkey(hk) == new_norm) {
+        return;
+    }
+    *field(cfg) = new_default.to_owned();
+}
+
 fn normalize_hotkey(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
@@ -927,8 +986,8 @@ mod tests {
         assert_eq!(cfg.hotkey_nav_mark, "alt+f");
         assert_eq!(cfg.hotkey_nav_undo, "alt+t");
         assert_eq!(cfg.hotkey_nav_next, "alt+e");
-        assert_eq!(cfg.hotkey_nav_layout, "alt+f7");
-        assert_eq!(cfg.hotkey_nav_unlock, "alt+f6");
+        assert_eq!(cfg.hotkey_nav_layout, "alt+f3");
+        assert_eq!(cfg.hotkey_nav_unlock, "alt+f2");
         assert_eq!(cfg.hotkey_radar_toggle, "alt+`");
         assert_eq!(cfg.hotkey_route_prev, "alt+[");
         assert_eq!(cfg.hotkey_route_next, "alt+]");
@@ -962,9 +1021,9 @@ mod tests {
         assert_eq!(cfg.hotkey_nav_mark, "alt+f");
         assert_eq!(cfg.hotkey_nav_undo, "alt+t");
         assert_eq!(cfg.hotkey_nav_next, "mouse5", "custom binding must be preserved");
-        assert_eq!(cfg.hotkey_nav_layout, "alt+f7");
+        assert_eq!(cfg.hotkey_nav_layout, "alt+f3");
         assert_eq!(cfg.hotkey_radar_toggle, "alt+`");
-        assert_eq!(cfg.hotkey_nav_unlock, "alt+f6");
+        assert_eq!(cfg.hotkey_nav_unlock, "alt+f2");
 
         // Once at v2, explicitly re-binding `alt+k` stays `alt+k`.
         let v2_json = r#"{
@@ -973,6 +1032,43 @@ mod tests {
         }"#;
         let cfg2 = AppConfig::from_json_str(v2_json).expect("v2 json");
         assert_eq!(cfg2.hotkey_nav_mark, "alt+k");
+    }
+
+    /// v2 -> v3: bindings still on `Alt+F6`/`Alt+F7` move to `Alt+F2`/`Alt+F3`; anything the
+    /// user set stays, and a move that would bind one key twice is skipped.
+    #[test]
+    fn v2_unlock_and_layout_defaults_move_left_preserving_custom_bindings() {
+        let untouched = AppConfig::from_json_str(
+            r#"{"hotkey_profile_version": 2, "hotkey_nav_unlock": "ALT+F6", "hotkey_nav_layout": "alt+f7"}"#,
+        )
+        .expect("v2 defaults");
+        assert_eq!(untouched.hotkey_nav_unlock, "alt+f2");
+        assert_eq!(untouched.hotkey_nav_layout, "alt+f3");
+        assert_eq!(untouched.hotkey_profile_version, 3);
+
+        let custom = AppConfig::from_json_str(
+            r#"{"hotkey_profile_version": 2, "hotkey_nav_unlock": "alt+f8", "hotkey_nav_layout": "mouse4"}"#,
+        )
+        .expect("v2 custom");
+        assert_eq!(custom.hotkey_nav_unlock, "alt+f8");
+        assert_eq!(custom.hotkey_nav_layout, "mouse4");
+
+        // The user already put another action on Alt+F2: unlock keeps Alt+F6, layout still moves.
+        let taken = AppConfig::from_json_str(
+            r#"{"hotkey_profile_version": 2, "hotkey_nav_guide": "alt+f2", "hotkey_nav_unlock": "alt+f6", "hotkey_nav_layout": "alt+f7"}"#,
+        )
+        .expect("v2 taken");
+        assert_eq!(taken.hotkey_nav_guide, "alt+f2");
+        assert_eq!(taken.hotkey_nav_unlock, "alt+f6");
+        assert_eq!(taken.hotkey_nav_layout, "alt+f3");
+
+        // Once at v3, choosing Alt+F6 again sticks.
+        let v3 = AppConfig::from_json_str(
+            r#"{"hotkey_profile_version": 3, "hotkey_nav_unlock": "alt+f6", "hotkey_nav_layout": "alt+f7"}"#,
+        )
+        .expect("v3");
+        assert_eq!(v3.hotkey_nav_unlock, "alt+f6");
+        assert_eq!(v3.hotkey_nav_layout, "alt+f7");
     }
 
     #[test]

@@ -2711,7 +2711,8 @@ mod tests {
             row
         };
 
-        // Before frame 1: deliver pins (with sensitive key stripped) + press nav_next (101 -> 102)
+        // Before frame 1: deliver pins (with sensitive key stripped) + press nav_next twice: the
+        // first press locks the shown pin 101, the second moves the lock to 102.
         assert_eq!(
             rec_cb
                 .on_nearby_pins(&json!({
@@ -2731,15 +2732,19 @@ mod tests {
             web_records.push(w);
         }
         gh_app::dispatch_hotkey_action(&rec_state, "nav_next");
+        gh_app::dispatch_hotkey_action(&rec_state, "nav_next");
         let r1 = step_live_frame(
             1,
             10.05,
-            vec![json!({"ts": 10.02, "action": "nav_next"})],
+            vec![
+                json!({"ts": 10.02, "action": "nav_next"}),
+                json!({"ts": 10.03, "action": "nav_next"}),
+            ],
             &mut rec_rt,
         );
         assert_eq!(r1["nav"]["target_id"], json!("102"));
         assert_eq!(r1["nav"]["user_locked_id"], json!("102"));
-        assert_eq!(r1["nav"]["locked_target_id"], Value::Null);
+        assert_eq!(r1["nav"]["locked_target_id"], json!("102"));
         meta_rows.push(r1);
 
         // Before frame 2: lock single pin 103 via on_nav_command (auto_switch suppressed)
@@ -2830,12 +2835,12 @@ mod tests {
         // 1. Happy path: all replayable hotkeys dispatched, debug skipped, web inputs delivered, 0 nav mismatches
         let rep_ok = run_case();
         assert_eq!(rep_ok.offline_assets.hd_downloads, 0);
-        assert_eq!(rep_ok.input_replay.hotkeys_recorded, 4);
-        assert_eq!(rep_ok.input_replay.hotkeys_dispatched, 3);
+        assert_eq!(rep_ok.input_replay.hotkeys_recorded, 5);
+        assert_eq!(rep_ok.input_replay.hotkeys_dispatched, 4);
         assert_eq!(rep_ok.input_replay.hotkeys_skipped, 1);
         assert_eq!(
             rep_ok.input_replay.hotkeys_dispatched_by_action.get("nav_next"),
-            Some(&1)
+            Some(&2)
         );
         assert_eq!(
             rep_ok.input_replay.hotkeys_dispatched_by_action.get("nav_unlock"),

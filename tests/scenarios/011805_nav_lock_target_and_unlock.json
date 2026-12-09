@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "nav_lock_target_and_unlock_restores_nearest",
   "session": "sess_20261127_011805",
-  "description": "Deliver 3 map-2 pins, lock onto pin_far via web on_nav_command lock_target (with auto_switch suppressed in replay), then press Alt+F6 (nav_unlock) and verify locked_target_id clears and target returns to pin_near.",
+  "description": "Deliver 3 map-2 pins, lock onto pin_far via web on_nav_command lock_target (with auto_switch suppressed in replay), then press Alt+F2 (nav_unlock) and verify locked_target_id clears and target returns to pin_near.",
   "inputs": [
     {
       "frame": 355,
