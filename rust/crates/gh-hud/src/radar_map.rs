@@ -152,6 +152,89 @@ pub struct RadarScene {
     pub edit_hint: String,
 }
 
+/// Empty card the Radar shows in Edit Mode before it has any scene (first run, login screen,
+/// before the tracker's first lock), so it can still be moved and resized. `game_rect` anchors it
+/// the way a live scene's game window would.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadarEditPlaceholder {
+    pub game_rect: RectI32,
+    /// Bottom hint line, the same text as the live Edit Mode hint.
+    pub edit_hint: String,
+    /// Centre line saying why no map is drawn.
+    pub status: String,
+}
+
+/// Map id no `MultimapDb` holds, so a placeholder scene draws no tiles, waypoints or overlays.
+const PLACEHOLDER_MAP_ID: i32 = -1;
+
+/// What the Radar draws on the next frame.
+#[derive(Debug, Clone)]
+enum RadarFrame {
+    Hide,
+    Live(RadarScene),
+    /// Edit Mode without any scene: empty card plus a centre status line instead of the arrow.
+    Placeholder(RadarScene, String),
+}
+
+/// Picks the frame to draw. Outside Edit Mode only a fresh scene shows. In Edit Mode the Radar
+/// stays up whatever the tracker does: the last scene, stale or not, or else the placeholder card.
+fn choose_radar_frame(
+    scene: Option<&RadarScene>,
+    scene_fresh: bool,
+    edit_mode: bool,
+    placeholder: Option<&RadarEditPlaceholder>,
+) -> RadarFrame {
+    match (scene, edit_mode) {
+        (Some(s), true) => RadarFrame::Live(s.clone()),
+        (Some(s), false) if scene_fresh => RadarFrame::Live(s.clone()),
+        (None, true) => placeholder.map_or(RadarFrame::Hide, |p| {
+            RadarFrame::Placeholder(placeholder_scene(p), p.status.clone())
+        }),
+        _ => RadarFrame::Hide,
+    }
+}
+
+fn placeholder_scene(p: &RadarEditPlaceholder) -> RadarScene {
+    RadarScene {
+        game_rect: p.game_rect,
+        map_id: PLACEHOLDER_MAP_ID,
+        world_x: 0.0,
+        world_y: 0.0,
+        vx: 0.0,
+        vy: 0.0,
+        body_heading: None,
+        camera_heading: None,
+        is_underground: false,
+        group_id: None,
+        floor_id: None,
+        floor_short: String::new(),
+        pins: Arc::new(Vec::new()),
+        excluded_ids: Arc::new(HashSet::new()),
+        target: None,
+        route_anchor: None,
+        route_legs: Arc::new(Vec::new()),
+        capture_visible: false,
+        edit_hint: p.edit_hint.clone(),
+    }
+}
+
+/// Game window a dragged/resized Radar is saved against: the scene's, else the placeholder's
+/// (the same rect [`choose_radar_frame`] drew it against).
+fn layout_anchor_rect(
+    scene: Option<&RadarScene>,
+    placeholder: Option<&RadarEditPlaceholder>,
+) -> Option<RectI32> {
+    scene
+        .map(|s| s.game_rect)
+        .or_else(|| placeholder.map(|p| p.game_rect))
+}
+
+/// Edit Mode ends on its own after [`crate::nav_hud::EDIT_TIMEOUT_S`], like the Mini-HUD's, so a
+/// Radar that ignores hide requests while editing can never stay stuck on screen.
+fn radar_edit_timed_out(edit_mode: bool, since_edit_start: Duration) -> bool {
+    edit_mode && since_edit_start.as_secs_f64() > crate::nav_hud::EDIT_TIMEOUT_S
+}
+
 /// Callback invoked when the user finishes moving, resizing, or scrolling zoom/opacity in Edit Mode.
 pub type RadarLayoutCallback =
     Arc<dyn Fn(Option<[f64; 4]>, f64, f64) + Send + Sync + 'static>;
@@ -669,6 +752,8 @@ struct RadarShared {
     scene: Option<RadarScene>,
     last_scene_at: Option<Instant>,
     edit_mode: bool,
+    edit_started: Instant,
+    edit_placeholder: Option<RadarEditPlaceholder>,
     rel_rect: Option<[f64; 4]>,
     zoom: f64,
     opacity: f64,
@@ -955,16 +1040,26 @@ impl RadarUiState {
     }
 
     fn step_and_render(&mut self, ctx: &mut LayeredWindowCtx<'_>, force_redraw: bool) {
-        let (scene_opt, edit_mode, rel_rect, zoom, base_opacity, want_cap, last_at) = {
-            let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let (frame, edit_mode, rel_rect, zoom, base_opacity, want_cap) = {
+            let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if radar_edit_timed_out(g.edit_mode, g.edit_started.elapsed()) {
+                g.edit_mode = false;
+            }
+            let scene_fresh = g
+                .last_scene_at
+                .is_some_and(|t0| t0.elapsed() <= Duration::from_millis(RADAR_LEASE_MS));
             (
-                g.scene.clone(),
+                choose_radar_frame(
+                    g.scene.as_ref(),
+                    scene_fresh,
+                    g.edit_mode,
+                    g.edit_placeholder.as_ref(),
+                ),
                 g.edit_mode,
                 g.rel_rect,
                 g.zoom,
                 g.opacity,
                 g.capture_visible,
-                g.last_scene_at,
             )
         };
 
@@ -972,19 +1067,14 @@ impl RadarUiState {
             ctx.set_edit_mode(edit_mode);
         }
 
-        let Some(scene) = scene_opt else {
-            if !edit_mode {
+        let (scene, status) = match frame {
+            RadarFrame::Hide => {
                 self.hide_clean(ctx);
+                return;
             }
-            return;
+            RadarFrame::Live(scene) => (scene, None),
+            RadarFrame::Placeholder(scene, status) => (scene, Some(status)),
         };
-
-        if !edit_mode
-            && last_at.is_some_and(|t0| t0.elapsed() > Duration::from_millis(RADAR_LEASE_MS))
-        {
-            self.hide_clean(ctx);
-            return;
-        }
 
         // Resolve target window rect (live direct drag/resize ALWAYS overrides persisted rel_rect).
         // Use full monitor bounds (`rcMonitor`) rather than `rcWork` so Borderless Fullscreen
@@ -1136,7 +1226,18 @@ impl RadarUiState {
         if need_draw {
             let w = rect.width.max(32) as u32;
             let h = rect.height.max(32) as u32;
-            self.render_frame_into_pixmap(w, h, &scene, rx, ry, body_deg, cam_deg, zoom, edit_mode);
+            self.render_frame_into_pixmap(
+                w,
+                h,
+                &scene,
+                rx,
+                ry,
+                body_deg,
+                cam_deg,
+                zoom,
+                edit_mode,
+                status.as_deref(),
+            );
             let keep_pos = ctx.is_dragging() && self.live_interaction_rect.is_none();
             if let Some(ref pm) = self.pixmap
                 && ctx
@@ -1157,9 +1258,10 @@ impl RadarUiState {
             let _ = ctx.present_alpha(effective_alpha);
         }
 
-        // Dynamic timers: 0% CPU when converged & stationary!
+        // Dynamic timers: 0% CPU when converged & stationary! The lease timer also runs in Edit
+        // Mode, where it ends an expired edit session.
         self.ensure_anim_timer(ctx, still_animating || assets_bumped);
-        self.ensure_lease_timer(ctx, !edit_mode);
+        self.ensure_lease_timer(ctx, true);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1174,6 +1276,7 @@ impl RadarUiState {
         cam_deg: f64,
         zoom: f64,
         edit_mode: bool,
+        placeholder_status: Option<&str>,
     ) {
         let realloc = self
             .pixmap
@@ -1913,8 +2016,13 @@ impl RadarUiState {
             }
         }
 
-        // 8. Center Player Arrow + Camera FOV Cone (60 Hz, matches Genshin minimap).
-        draw_player_fov_and_arrow(&mut pm, cx, cy, cam_deg, body_deg, self.clip_mask.as_ref());
+        // 8. Center Player Arrow + Camera FOV Cone (60 Hz, matches Genshin minimap). The Edit Mode
+        //    placeholder has no player, so it says why instead.
+        if let Some(status) = placeholder_status {
+            self.draw_placeholder_status(&mut pm, wf, hf, status);
+        } else {
+            draw_player_fov_and_arrow(&mut pm, cx, cy, cam_deg, body_deg, self.clip_mask.as_ref());
+        }
 
         // 9. Subtle inner edge vignette so map dissolves softly into rounded corners.
         draw_inner_vignette(&mut pm, pad, wf, hf, radius, self.clip_mask.as_ref());
@@ -2076,11 +2184,36 @@ impl RadarUiState {
         }
     }
 
+    fn draw_placeholder_status(&mut self, pm: &mut Pixmap, wf: f32, hf: f32, status: &str) {
+        let style = TextStyle::new(13.0, FontWeightRole::Bold, [236, 229, 216, 230])
+            .with_line_height(17.0);
+        let fx = TextEffect::Shadow {
+            offset_x: 1,
+            offset_y: 1,
+            color: [6, 9, 16, 210],
+        };
+        let max_w = (wf - 32.0).max(40.0);
+        let _ = self.fonts.draw_text(
+            &mut pm.as_mut(),
+            status,
+            (wf - max_w) * 0.5,
+            hf * 0.5 - 9.0,
+            Some(max_w),
+            TextAlign::Center,
+            Wrap::Word,
+            Ellipsize::None,
+            style,
+            fx,
+        );
+    }
+
     fn persist_layout(&self, rect: Option<RectI32>) {
         let (rel, zoom, opacity) = {
             let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if let (Some(w_rect), Some(sc)) = (rect, g.scene.as_ref())
-                && let Some(new_rel) = radar_rect_to_relative(w_rect, sc.game_rect)
+            if let (Some(w_rect), Some(anchor)) = (
+                rect,
+                layout_anchor_rect(g.scene.as_ref(), g.edit_placeholder.as_ref()),
+            ) && let Some(new_rel) = radar_rect_to_relative(w_rect, anchor)
             {
                 g.rel_rect = Some(new_rel);
             }
@@ -2111,7 +2244,12 @@ impl LayeredHandler for RadarUiState {
                 Some(0)
             }
             WM_APP_RADAR_HIDE => {
-                self.hide_clean(ctx);
+                // The tracker asks to hide on every tick without a position (menus, pause, map
+                // open). Edit Mode keeps the Radar up through that, like the Mini-HUD.
+                let editing = self.shared.lock().unwrap_or_else(|e| e.into_inner()).edit_mode;
+                if !editing {
+                    self.hide_clean(ctx);
+                }
                 Some(0)
             }
             WM_APP_RADAR_EDIT => {
@@ -2135,15 +2273,19 @@ impl LayeredHandler for RadarUiState {
         if timer_id == TIMER_ID_RADAR_ANIM {
             self.step_and_render(ctx, false);
         } else if timer_id == TIMER_ID_RADAR_LEASE {
-            let (edit_mode, expired) = {
+            let (edit_mode, edit_expired, expired) = {
                 let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                 (
                     g.edit_mode,
+                    radar_edit_timed_out(g.edit_mode, g.edit_started.elapsed()),
                     g.last_scene_at
                         .is_none_or(|t0| t0.elapsed() > Duration::from_millis(RADAR_LEASE_MS)),
                 )
             };
-            if !edit_mode && expired {
+            if edit_expired {
+                // Ends Edit Mode and shows the live scene or hides.
+                self.step_and_render(ctx, true);
+            } else if !edit_mode && expired {
                 self.hide_clean(ctx);
             }
         }
@@ -2269,6 +2411,8 @@ impl RadarMapController {
             scene: None,
             last_scene_at: None,
             edit_mode: false,
+            edit_started: Instant::now(),
+            edit_placeholder: None,
             rel_rect,
             zoom: zoom.clamp(RADAR_ZOOM_MIN, RADAR_ZOOM_MAX),
             opacity: opacity.clamp(RADAR_OPACITY_MIN, RADAR_OPACITY_MAX),
@@ -2426,12 +2570,40 @@ impl RadarMapController {
         {
             let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             g.edit_mode = enabled;
+            g.edit_started = Instant::now();
         }
         if self.host.is_thread_running() {
             let _ = self
                 .host
                 .post_message(WM_APP_RADAR_EDIT, usize::from(enabled), 0);
         }
+    }
+
+    /// Sets the empty card Edit Mode shows while the Radar has no scene yet. Call before
+    /// [`Self::set_edit_mode`]`(true)` so the first edit frame already has it.
+    pub fn set_edit_placeholder(&self, placeholder: Option<RadarEditPlaceholder>) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .edit_placeholder = placeholder;
+        if self.host.is_thread_running() {
+            let _ = self.host.post_message(WM_APP_RADAR_UPDATE, 0, 0);
+        }
+    }
+
+    /// `true` while the tracker keeps feeding scenes (in game, no menu open); `false` on first
+    /// run, in menus, or once frames stop.
+    pub fn has_live_scene(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && self
+                .shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_scene_at
+                .is_some_and(|t0| t0.elapsed() <= Duration::from_millis(RADAR_LEASE_MS))
     }
 
     pub fn is_edit_mode(&self) -> bool {
@@ -2514,6 +2686,7 @@ impl RadarMapController {
         let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         g.scene = None;
         g.last_scene_at = None;
+        g.edit_placeholder = None;
     }
 }
 
@@ -2537,6 +2710,8 @@ impl HeadlessRadarRenderer {
         let shared = Arc::new(Mutex::new(RadarShared {
             scene: None,
             edit_mode: false,
+            edit_started: Instant::now(),
+            edit_placeholder: None,
             rel_rect: None,
             zoom: DEFAULT_RADAR_ZOOM,
             opacity: 0.94,
@@ -2604,6 +2779,7 @@ impl HeadlessRadarRenderer {
             cam_deg,
             zoom_clamped,
             edit_mode,
+            None,
         );
         if self.ui.sync_decoded_any.swap(false, Ordering::Relaxed) {
             self.ui.render_frame_into_pixmap(
@@ -2616,6 +2792,7 @@ impl HeadlessRadarRenderer {
                 cam_deg,
                 zoom_clamped,
                 edit_mode,
+                None,
             );
         }
         self.ui.pixmap.as_ref()
@@ -3980,5 +4157,104 @@ mod tests {
         assert_eq!(w, 420);
         assert_eq!(h, 300);
         assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+    }
+
+    fn test_placeholder() -> RadarEditPlaceholder {
+        RadarEditPlaceholder {
+            game_rect: RectI32 {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            edit_hint: "Edit hint".to_owned(),
+            status: "No position yet".to_owned(),
+        }
+    }
+
+    /// Issue #8: Alt+F7 showed nothing until the tracker had a position, so first-time users
+    /// (login screen, menus, pause) thought the Radar could not be moved or resized.
+    #[test]
+    fn edit_mode_keeps_radar_up_without_live_position() {
+        let ph = test_placeholder();
+        let mut live = placeholder_scene(&ph);
+        live.map_id = 2;
+        live.game_rect.width = 2560;
+
+        // Edit Mode before any scene: the placeholder card, anchored to its game rect.
+        match choose_radar_frame(None, false, true, Some(&ph)) {
+            RadarFrame::Placeholder(scene, status) => {
+                assert_eq!(scene.game_rect, ph.game_rect);
+                assert_eq!(scene.map_id, PLACEHOLDER_MAP_ID);
+                assert_eq!(scene.edit_hint, ph.edit_hint);
+                assert_eq!(status, ph.status);
+            }
+            other => panic!("expected placeholder, got {other:?}"),
+        }
+        // Edit Mode with a stale scene (menu opened after playing): keep the last map.
+        assert!(matches!(
+            choose_radar_frame(Some(&live), false, true, Some(&ph)),
+            RadarFrame::Live(ref s) if s.map_id == 2
+        ));
+        // Outside Edit Mode only a fresh scene shows; the placeholder never does.
+        assert!(matches!(choose_radar_frame(None, false, false, Some(&ph)), RadarFrame::Hide));
+        assert!(matches!(choose_radar_frame(Some(&live), false, false, Some(&ph)), RadarFrame::Hide));
+        assert!(matches!(choose_radar_frame(Some(&live), true, false, None), RadarFrame::Live(_)));
+        assert!(matches!(choose_radar_frame(None, false, true, None), RadarFrame::Hide));
+
+        // A drag on the placeholder is saved against the placeholder's game window.
+        assert_eq!(layout_anchor_rect(None, Some(&ph)), Some(ph.game_rect));
+        assert_eq!(layout_anchor_rect(Some(&live), Some(&ph)), Some(live.game_rect));
+        assert_eq!(layout_anchor_rect(None, None), None);
+    }
+
+    #[test]
+    fn radar_edit_mode_times_out_like_mini_hud() {
+        let limit = Duration::from_secs_f64(crate::nav_hud::EDIT_TIMEOUT_S);
+        assert!(!radar_edit_timed_out(true, limit - Duration::from_secs(1)));
+        assert!(radar_edit_timed_out(true, limit + Duration::from_secs(1)));
+        assert!(!radar_edit_timed_out(false, limit * 10));
+    }
+
+    /// Component check on a real offscreen window: Edit Mode with no scene presents the
+    /// placeholder, the tracker's per-tick hide requests do not take it down, and leaving Edit
+    /// Mode hides it.
+    #[test]
+    fn radar_controller_edit_placeholder_survives_hide_requests() {
+        let assets = Arc::new(MockRadarAssets::new());
+        let ctrl = RadarMapController::new_with_offset(
+            assets,
+            None,
+            DEFAULT_RADAR_ZOOM,
+            gh_core::config::DEFAULT_RADAR_OPACITY,
+            false,
+            None,
+            crate::layered::OFFSCREEN_TEST_OFFSET,
+        );
+        assert!(ctrl.is_running());
+        assert!(!ctrl.has_live_scene());
+
+        ctrl.set_edit_placeholder(Some(test_placeholder()));
+        ctrl.set_edit_mode(true);
+        assert!(
+            ctrl.host.wait_until_state(Duration::from_secs(15), || ctrl.is_visible()),
+            "Edit Mode without a scene must present the placeholder card"
+        );
+
+        ctrl.hide();
+        assert!(
+            !ctrl
+                .host
+                .wait_until_state(Duration::from_millis(400), || !ctrl.is_visible()),
+            "a hide request in Edit Mode must not take the Radar down"
+        );
+
+        ctrl.set_edit_mode(false);
+        assert!(
+            ctrl.host.wait_until_state(Duration::from_secs(15), || !ctrl.is_visible()),
+            "leaving Edit Mode without a scene must hide the Radar"
+        );
+        ctrl.close();
+        assert!(!ctrl.is_running());
     }
 }

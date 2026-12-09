@@ -39,8 +39,8 @@ use gh_hud::mmap_overlay::{
 };
 use gh_hud::nav_hud::{HudPalette, NavMiniHud, PositionMode};
 use gh_hud::radar_map::{
-    DEFAULT_RADAR_ROUTE_COLOR, RadarAssetSource, RadarMapController, RadarPin, RadarRouteLeg,
-    RadarScene, RadarTargetHint, parse_radar_pins_payload,
+    DEFAULT_RADAR_ROUTE_COLOR, RadarAssetSource, RadarEditPlaceholder, RadarMapController,
+    RadarPin, RadarRouteLeg, RadarScene, RadarTargetHint, parse_radar_pins_payload,
 };
 use gh_hud::toast::{HudToastOverlay, ToastKind};
 use gh_net::community_guide::{CommunitySource, text_for_hud_lang};
@@ -3926,6 +3926,16 @@ impl AppState {
         self.set_radar_edit_mode(editing);
         if !editing {
             self.nav_flash("hud.edit.saved", HudPalette::Success, 2.0, &[]);
+        } else if self.radar_waiting_for_position() {
+            // The Mini-HUD shows the edit hint instead of flashes, so explain the empty Radar
+            // card with a toast: without it a first-time user sees no map and gives up.
+            self.hud_toast.show_toast(
+                &t("toast.radar_no_position.title", &[]),
+                &t("toast.radar_no_position.body", &[]),
+                ToastKind::Info,
+                5000,
+                Some(self.overlay_anchor_rect()),
+            );
         }
     }
 
@@ -3933,13 +3943,61 @@ impl AppState {
         self.radar_active.load(Ordering::Acquire)
     }
 
+    /// `true` when the Radar is on but the tracker feeds it no position (first run, login
+    /// screen, menus, pause, map open).
+    fn radar_waiting_for_position(&self) -> bool {
+        self.radar_active.load(Ordering::Acquire)
+            && self
+                .radar_map
+                .lock()
+                .map(|g| g.as_ref().is_none_or(|c| !c.has_live_scene()))
+                .unwrap_or(false)
+    }
+
+    /// Game window to anchor overlays on when the tracker may have none: the last tracked
+    /// rect, else the game window found now, else the primary screen.
+    fn overlay_anchor_rect(&self) -> RectI32 {
+        let known = self.game_state.lock().unwrap_or_else(|e| e.into_inner()).rect;
+        if let Some(r) = known.filter(|r| r.width >= 1000 && r.height >= 600) {
+            return r;
+        }
+        let (x, y, width, height) = match WindowFinder::get_game_window(&WINDOW_TITLES, true) {
+            Some((_, l, t, w, h)) => (l, t, w, h),
+            None => {
+                let (sw, sh) = WindowFinder::get_screen_dimensions();
+                (0, 0, sw, sh)
+            }
+        };
+        RectI32 {
+            x,
+            y,
+            width: width.max(640),
+            height: height.max(480),
+        }
+    }
+
+    /// Empty card the Radar shows in Edit Mode until the tracker sends a scene.
+    fn radar_edit_placeholder(&self) -> RadarEditPlaceholder {
+        let layout_hk = self.hotkey_mgr.get_display_name("nav_layout");
+        RadarEditPlaceholder {
+            game_rect: self.overlay_anchor_rect(),
+            edit_hint: t("radar.edit.hint", &[("hotkey", &layout_hk)]),
+            status: t("radar.edit.no_position", &[]),
+        }
+    }
+
     pub fn set_radar_edit_mode(&self, enabled: bool) {
         if !self.radar_active.load(Ordering::Acquire) {
             return;
         }
+        // Built before locking `radar_map`: it takes `game_state` and may enumerate windows.
+        let placeholder = enabled.then(|| self.radar_edit_placeholder());
         if let Ok(guard) = self.radar_map.lock()
             && let Some(ref ctrl) = *guard
         {
+            if placeholder.is_some() {
+                ctrl.set_edit_placeholder(placeholder);
+            }
             ctrl.set_edit_mode(enabled);
         }
     }
@@ -3981,6 +4039,10 @@ impl AppState {
         }
         // Snapshot config BEFORE locking radar_map to preserve lock order (config -> radar_map).
         let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let edit_placeholder = self
+            .nav_hud
+            .is_edit_mode()
+            .then(|| self.radar_edit_placeholder());
         let mut slot = self.radar_map.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             self.radar_active.store(true, Ordering::Release);
@@ -4028,7 +4090,8 @@ impl AppState {
             radar_offset,
         );
         self.suppress_ctx.set_radar_hwnd(ctrl.hwnd());
-        if self.nav_hud.is_edit_mode() {
+        if edit_placeholder.is_some() {
+            ctrl.set_edit_placeholder(edit_placeholder);
             ctrl.set_edit_mode(true);
         }
         *slot = Some(ctrl);
@@ -5948,6 +6011,46 @@ mod tests {
             }
         }
         assert!(silent.is_empty(), "hotkeys with no in-game feedback: {silent:?}");
+    }
+
+    /// Issue #8: Alt+F7 before the tracker has a position must say why the Radar shows no map,
+    /// and only then (not when leaving Edit Mode, and not with the Radar off).
+    #[test]
+    fn layout_hotkey_explains_radar_without_position() {
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir()
+            .join(format!("gh_app_state_radar_edit_{}_{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let state = make_test_state_with_capturer(&root, Arc::new(NoPixelsCapturer));
+        let radar_title = t("toast.radar_no_position.title", &[]);
+        let last_title = |s: &AppState| s.hud_toast.last_request().1;
+
+        // Radar off: Alt+F7 only edits the Mini-HUD, no Radar toast.
+        state.handle_nav_layout_hotkey();
+        assert!(state.nav_hud.is_edit_mode());
+        assert_ne!(last_title(&state), Some(radar_title.clone()));
+        state.handle_nav_layout_hotkey();
+
+        // Radar on, no position yet: entering Edit Mode explains the empty card.
+        state.radar_active.store(true, Ordering::Release);
+        assert!(state.radar_waiting_for_position());
+        state.handle_nav_layout_hotkey();
+        assert!(state.nav_hud.is_edit_mode());
+        assert_eq!(last_title(&state), Some(radar_title.clone()));
+
+        // Leaving Edit Mode does not repeat it.
+        let seq_before = state.hud_toast.last_request().0;
+        state.handle_nav_layout_hotkey();
+        assert!(!state.nav_hud.is_edit_mode());
+        assert_eq!(state.hud_toast.last_request().0, seq_before);
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
