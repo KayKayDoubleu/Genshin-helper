@@ -1,44 +1,15 @@
 <!-- gitnexus:start -->
+<!-- gitnexus:keep -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **Genshin-Helper** (13248 symbols, 33047 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **Genshin-Helper**. Use the `gitnexus` CLI from the project root (the MCP server is off). Details: the `gitnexus-cli` skill.
 
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
-
-## Always Do
-
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/Genshin-Helper/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/Genshin-Helper/clusters` | All functional areas |
-| `gitnexus://repo/Genshin-Helper/processes` | All execution flows |
-| `gitnexus://repo/Genshin-Helper/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
+- **MUST run impact analysis before editing any symbol**: `gitnexus impact <symbol>`. Report the blast radius (direct callers, affected processes, risk level) to the user, and warn them before editing when the risk is HIGH or CRITICAL.
+- "No callers" or risk UNKNOWN is not proof that a change is safe: confirm with `rg <symbol>`.
+- **MUST run `gitnexus detect-changes` before committing** to check that only the expected symbols and flows are affected.
+- Unfamiliar code: `gitnexus query "<concept>"` for execution flows, `gitnexus context <symbol>` for callers and callees.
+- NEVER rename with blind find-and-replace: find every use with `gitnexus context <symbol>` and `rg`, then edit.
+- Index behind the code: `gitnexus analyze --index-only` (about 2 minutes or more).
 
 <!-- gitnexus:end -->
 
@@ -56,7 +27,7 @@ This project is indexed by GitNexus as **Genshin-Helper** (13248 symbols, 33047 
 - **Smart hotkey suppression & capture-visible Mini-HUD (`gh-win32::{hotkey,hotkey_conflicts}`, `gh-hud::layered`, `gh-win32::capture`)**: Keep default hotkeys Shift/Ctrl-free left-hand `Alt` combos (`hotkey_profile_version = 2`: `alt+f` mark, `alt+t` undo, `alt+e` next, `alt+h` guide, `alt+x` HUD toggle, `alt+f6` cancel lock, `alt+f7` edit layout, ``alt+` `` Radar toggle, ``alt+[``/``alt+]`` route section prev/next, off Genshin's 22 always-triggered menu keys and Sprint/Walk), suppress only the trigger VK in `WH_KEYBOARD_LL` (never modifiers, zero `SendInput`, gated by foreground game/HUD), ALWAYS clear & swallow `is_up && was_suppressed` BEFORE `try_read()` so `KB_TRY_READ_SKIPS` never traps keys and keep `SuppressedKeyTracker` (`350 ms` focus/mod grace, `2_000 ms` hold ceiling, `WM_APP_REARM_HOOK` pruning) for UIPI-lost keyups, isolate `NvidiaOverlayAdapter` tests with temp paths + `write_registry=false`, and toggle `WDA_NONE`/`WDA_EXCLUDEFROMCAPTURE` via `WM_APP_CAPTURE_AFFINITY` (`0x8015`) + `_NON_COVERING_CLASSES`/`_NON_COVERING_PROCESSES`.
 - **Bilingual HUD/Guide caching & release hygiene (`gh-net::pin_guide`, `gh-hud::nav_hud`, `gh-core::assets`, `gh-net::hoyolab_sync`, `installer/build_release.ps1`)**: Key `PinGuideFetcher` cache/pending/inflight by `(lang_tag, pin_id)` and wire `HoYoLABLabelCatalog` so switching Popup language refreshes HUD pin titles, Guide Cards, and map names; keep first-run hydration in-process (`multimap_v4.json`, `terrain_n2_v4.npz`, `cave_masks_v4.npz`, `ui_anchors_v4.npz` optional via slider-probe fallback), and bundle Cargo licenses + run `scripts/audit_release.py --strict-ip --artifact dist/GenshinHelper` + `--dir rust --strict-ip` before Inno Setup compiles the Setup `.exe`.
 - **Extension Control Center popup & Teyvat Craft v4 visual system (`extension/popup.{html,css,js}`, `extension/i18n.js`, `extension/importer.css`, `gh-hud::star_dart`, `gh-win32::audio`)**: Keep `extension/**` immutable unless explicitly requested; preserve the fixed `520×580px` zero-scroll dark Teyvat Craft v4 layout (`DESIGN.md`: `44px` header, `.session-band`, `32px` flush tabs, 2-sheet Control Deck & Hybrid 2-sheet Hotkeys, `34px` footer, `extension/icons/backdrop_nebula_dark.webp`, concentric SVG switches/slider, unified symmetrical Tinh Tú `star_dart` arrows across HUD/Radar/M-Map/WebMap/LAN Companion, and Liyue PCM SFX), wrap icon-bearing button labels in `.btn-label` updated via `setBtnLabel()` (never raw `btn.textContent`), keep the `if (!ready) return;` guard in `i18n.js` `applyDom()`, and preserve all DOM IDs and `VI | EN` parity verified by `.\.venv\Scripts\python.exe tests/verify_i18n_and_ext_v5.py`.
-- **Local maintainer ops & commit/push hygiene (gitignored `GEMINI.md` / `CLAUDE.local.md`)**: Keep private/maintainer operational IDs (Discord server, channels, roles, bot/owner IDs) strictly in gitignored `GEMINI.md` (imported by `CLAUDE.local.md`) so they never enter `git status`, commits, or public pushes; read `GEMINI.md` if present before asking the user for local ops IDs, and before committing/pushing run `gitnexus_detect_changes()` + `.\.venv\Scripts\python.exe scripts/audit_release.py --strict-ip` and stage files by explicit path only.
+- **Local maintainer ops & commit/push hygiene (gitignored `GEMINI.md` / `CLAUDE.local.md`)**: Keep private/maintainer operational IDs (Discord server, channels, roles, bot/owner IDs) strictly in gitignored `GEMINI.md` (imported by `CLAUDE.local.md`) so they never enter `git status`, commits, or public pushes; read `GEMINI.md` if present before asking the user for local ops IDs, and before committing/pushing run `gitnexus detect-changes` + `.\.venv\Scripts\python.exe scripts/audit_release.py --strict-ip` and stage files by explicit path only.
 - **v5.7+ HDR WGC capture, 60 Hz M-Map, Keyframe Phase-Correlate & Lazy-ZIP diagnostics (`gh-win32::{wgc_hdr,hdr_tonemap,capture}`, `gh-cv::{view_tracker,minimap_tracker}`, `gh-app::diagnostics`)**: `ScreenCapturer::new` defaults to automatic DXGI HDR detection (`IDXGIOutput6` + `DISPLAYCONFIG_SDR_WHITE_LEVEL`) with free-threaded WGC `R16G16B16A16Float` -> `hdr_tonemap` capture and seamless GDI `SRCCOPY` fallback (GDI DIB-pool unit tests must use `.with_hdr_wgc(false)` for HDR-display determinism); keep `ShiftEstimator` at calibrated `640×360 / 512×256` with zero-alloc tiled FFT (shrinking to `320×180` collapses 1440p zoom peaks below `min_peak`); keep `phase_correlate_with_peak_quality` Wiener RMS-floored (`0.10 * rms_mag`, weight-normalized) + `e6_diagnostic_recovery` zero false-lock gate; keep `hotkey_debug` Lazy ZIP (`create_zip: false` until explicit "Save & Open .zip") + `07_pre_lost_frames/` UID-free minimap ring buffer.
 - **v5.7.0 Live Radar Map, HoYoLAB Filter Sync, Camera Cone & Universal Layer Detector (`gh-hud::{radar_map,layered}`, `extension/page_main.js`, `gh-cv::{heading360,locator}`)**: Keep Radar default OFF with zero-overhead teardown when disabled, use full monitor bounds `query_monitor_bounds` (`mi.rcMonitor`, `clamp_to_monitor: true`, `RADAR_MAX_SIZE = (960, 800)`) so Borderless Fullscreen overlays reach the bottom edge/UID strip, and render official HoYoLAB icon/marker UI sprites (`PinIconCache`); in `page_main.js` read HoYoLAB pin visibility from `fpVm.filteredMarkerTypesData` before `flattenedMarkerConfig` (handling `entry.getGroup2()` as Array), enforce cross-browser active-owner + `filter_changed` semantics on `/nearby_pins` & `/lan_pins`, and sync target lock cancel via `TARGET_LOCK_UPDATED` / `UNLOCK_TARGET`; in `heading360` + `minimap_tracker` keep solid-cyan outer-ring Polar ZNCC in `extract_player_arrow_360` (avoiding `G > 212` core hollowing and ±120° 3-contour flips near pins) alongside inner-weighted `extract_cone_white_veil_joint`, spin-momentum/resting-jitter guards, and the `64×15` per-ray-median `inner_cone_sector_profile` 60 Hz snowstorm stability gate (`CONE_STATIC_SECTOR_TOP3_THRESH = 4.8`); keep 0.5×-canonical structural `detect_layers_structural` anchored at `x = w - 97 * min(h/1440, w/2560)` in `locator.rs` (zero `ui_anchors_v4.npz` dependency, verified 58/58 real maps).
 - **Seamless verified updater & zero-UAC elevation (`gh-app::updater`, `gh-net::update_check`, `gh-win32::{authenticode,game_settings}`, `gh-core::paths`, `installer/GenshinHelper.iss`, `scripts/smoke_test_installer.ps1`)**: Keep `gh-core::protocol::StatusResponse` at its exact 60-key contract (inject `app_update*` fields via `Map::insert` in `AppServerCallbacks::get_status_overrides` to stay under `serde_json::json!`'s recursion limit); keep `find_repo_root` requiring both `extension/manifest.json` and `rust/Cargo.toml` so installed `Program Files\Genshin Helper\extension\manifest.json` stays `RuntimeMode::Installed`; use conditional `ETag`/`If-None-Match` (`304 Not Modified`) checks in `check_latest_if_modified` without eagerly downloading `SHA256SUMS.txt`, fetch `SHA256SUMS.txt` lazily via `fetch_installer_sha256` only at download or staged-exe verification time (cross-checking GitHub `assets[].digest`), keep `session_sha_cache` RAM-only, and never trust user-writable `%LOCALAPPDATA%\GenshinHelper\updates\updater_state.json` cached URLs/digests without an unconditional HTTPS refresh (EoP guard); require FIPS 180-4 SHA-256 verification against `SHA256SUMS.txt` + GitHub HTTPS redirect allowlist + `WinVerifyTrust` Authenticode verification (`gh-win32::authenticode`, enforcing signer-subject parity when running a signed build) + on-disk TOCTOU re-hash before launching Inno Setup (`/VERYSILENT ... /AUTOUPDATE=1|exit` gated by `ShouldRelaunchAfterSilentUpdate`); keep elevated `GenshinHelper.exe` in `Program Files` (never user-writable `%LOCALAPPDATA%` with an elevated task — avoids EoP), verify `<RunLevel>HighestAvailable</RunLevel>` + `<Command> == current_exe` before `relaunch_current_exe_elevated` runs `schtasks /run /tn GenshinHelper_Elevated`, gate `should_allow_install_on_exit` on `!no_tray && Installed && is_process_elevated()` so quitting never pops UAC, and run `scripts/smoke_test_installer.ps1` + `actions/attest-build-provenance@v4` in `release.yml`.

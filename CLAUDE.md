@@ -1,44 +1,15 @@
 <!-- gitnexus:start -->
+<!-- gitnexus:keep -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **Genshin-Helper** (13248 symbols, 33047 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **Genshin-Helper**. Use the `gitnexus` CLI from the project root (the MCP server is off). Details: the `gitnexus-cli` skill.
 
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
-
-## Always Do
-
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/Genshin-Helper/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/Genshin-Helper/clusters` | All functional areas |
-| `gitnexus://repo/Genshin-Helper/processes` | All execution flows |
-| `gitnexus://repo/Genshin-Helper/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
+- **MUST run impact analysis before editing any symbol**: `gitnexus impact <symbol>`. Report the blast radius (direct callers, affected processes, risk level) to the user, and warn them before editing when the risk is HIGH or CRITICAL.
+- "No callers" or risk UNKNOWN is not proof that a change is safe: confirm with `rg <symbol>`.
+- **MUST run `gitnexus detect-changes` before committing** to check that only the expected symbols and flows are affected.
+- Unfamiliar code: `gitnexus query "<concept>"` for execution flows, `gitnexus context <symbol>` for callers and callees.
+- NEVER rename with blind find-and-replace: find every use with `gitnexus context <symbol>` and `rg`, then edit.
+- Index behind the code: `gitnexus analyze --index-only` (about 2 minutes or more).
 
 <!-- gitnexus:end -->
 
@@ -56,7 +27,7 @@ This project is indexed by GitNexus as **Genshin-Helper** (13248 symbols, 33047 
 - **Smart hotkey suppression & capture-visible Mini-HUD (`gh-win32::{hotkey,hotkey_conflicts}`, `gh-hud::layered`, `gh-win32::capture`)**: Keep `HOTKEY_NAV_MARK`/`HOTKEY_NAV_UNDO` defaults off Genshin's always-triggered menu keys (`alt+k`/`alt+shift+k`), suppress only the trigger VK in `WH_KEYBOARD_LL` (never modifiers, zero `SendInput`, gated by foreground game/HUD), isolate `NvidiaOverlayAdapter` tests with temp paths + `write_registry=false`, and toggle `WDA_NONE`/`WDA_EXCLUDEFROMCAPTURE` via `WM_APP_CAPTURE_AFFINITY` (`0x8015`) + `_NON_COVERING_CLASSES`/`_NON_COVERING_PROCESSES`.
 - **Bilingual HUD/Guide caching & release hygiene (`gh-net::pin_guide`, `gh-hud::nav_hud`, `gh-core::assets`, `gh-net::hoyolab_sync`, `installer/build_release.ps1`)**: Key `PinGuideFetcher` cache/pending/inflight by `(lang_tag, pin_id)` and wire `HoYoLABLabelCatalog` so switching Popup language refreshes HUD pin titles, Guide Cards, and map names; keep first-run hydration in-process (`multimap_v4.json`, `terrain_n2_v4.npz`, `cave_masks_v4.npz`, `ui_anchors_v4.npz` optional via slider-probe fallback), and bundle Cargo licenses + run `scripts/audit_release.py --strict-ip --artifact dist/GenshinHelper` + `--dir rust --strict-ip` before Inno Setup compiles the Setup `.exe`.
 - **Extension Control Center popup & Teyvat Craft v4 visual system (`extension/popup.{html,css,js}`, `extension/i18n.js`, `extension/importer.css`, `gh-hud::star_dart`, `gh-win32::audio`)**: Keep `extension/**` immutable unless explicitly requested; preserve the fixed `520×580px` zero-scroll dark Teyvat Craft v4 layout (`DESIGN.md`: `44px` header, `.session-band`, `32px` flush tabs, 2-sheet Control Deck & Hybrid 2-sheet Hotkeys, `34px` footer, `extension/icons/backdrop_nebula_dark.webp`, concentric SVG switches/slider, unified symmetrical Tinh Tú `star_dart` arrows across HUD/Radar/M-Map/WebMap/LAN Companion, and Liyue PCM SFX), wrap icon-bearing button labels in `.btn-label` updated via `setBtnLabel()` (never raw `btn.textContent`), keep the `if (!ready) return;` guard in `i18n.js` `applyDom()`, and preserve all DOM IDs and `VI | EN` parity verified by `.\.venv\Scripts\python.exe tests/verify_i18n_and_ext_v5.py`.
-- **Local maintainer ops & commit/push hygiene (gitignored `GEMINI.md` / `CLAUDE.local.md`)**: Keep private/maintainer operational IDs (Discord server, channels, roles, bot/owner IDs) strictly in gitignored `GEMINI.md` (imported by `CLAUDE.local.md`) so they never enter `git status`, commits, or public pushes; read `GEMINI.md` if present before asking the user for local ops IDs, and before committing/pushing run `gitnexus_detect_changes()` + `.\.venv\Scripts\python.exe scripts/audit_release.py --strict-ip` and stage files by explicit path only.
+- **Local maintainer ops & commit/push hygiene (gitignored `GEMINI.md` / `CLAUDE.local.md`)**: Keep private/maintainer operational IDs (Discord server, channels, roles, bot/owner IDs) strictly in gitignored `GEMINI.md` (imported by `CLAUDE.local.md`) so they never enter `git status`, commits, or public pushes; read `GEMINI.md` if present before asking the user for local ops IDs, and before committing/pushing run `gitnexus detect-changes` + `.\.venv\Scripts\python.exe scripts/audit_release.py --strict-ip` and stage files by explicit path only.
 - **Deep browser inspection via Webgate CLI (`webgate` skill / `wg`)**: For deep inspection of live web pages, browser extensions, DOM/React/Vue runtime state, console errors, network requests, or interactive flows (e.g. HoYoLAB Interactive Map, Appsample, Kongying Tavern, `extension/importer.html`), ALWAYS read the `webgate` skill and use the **Webgate CLI** (`wg --format json ...`; check gitignored `GEMINI.md` for the local executable path if `wg` is not on `PATH`) instead of guessing runtime schemas or scraping blindly. Start with read-only `wg --format json browsers` and prefer zero-restart attach (`attach` / Extension Bridge) or an isolated session (`start`); never kill/restart the user's running browser without explicit approval, and never print cookies, tokens, or auth headers.
 - **No browser windows on the developer's screen**: When an agent launches a browser for tests, benches, probes, or inspection (Playwright Chromium, Webgate `start`, `scripts/web_bench.ps1`, ad-hoc CDP sessions), run it **headless** (`--headless=new`, which still loads unpacked extensions; Webgate `start --headless`). If a scenario needs a real hidden or occluded window, for example to measure background-tab timer throttling, launch it off-screen (`--window-position=-32000,-32000`) and then minimize it, so that it never pops up over the developer's work. Use a temp `--user-data-dir`, and stop only processes that carry that dir when done. A visible window is allowed only when the user explicitly asks to watch.
 - **Signed-in HoYoLAB test profile (`scripts/hoyolab_test_profile.ps1`)**: Live tests that need a signed-in HoYoLAB session (real mark / already-marked pin popups, Alt+F, nav mark/undo, batch-mark) use the one dedicated Chromium profile managed by this script (default `%LOCALAPPDATA%\GenshinHelperDev\hoyolab-test-profile`, override `GH_HOYOLAB_PROFILE`; `-Status` / `-Path` to inspect; run `-Verify` before a live run: exit 0 signed in, 3 signed out). The same profile is also signed in to AppSample (`-Login -Site appsample`, `-Verify -Site appsample`), which AppSample pin marking needs; Kongying needs no account (marks live in the page's `localStorage` `marked_layers`). The maintainer signs in once via `-Login` (the only visible window); agents then use it **headless only** (`--headless=new --user-data-dir=<profile>`, load the extension under test with `--load-extension`), one browser per profile at a time (check `-Status` first), never sign in or out, never print, copy, upload or commit anything from the profile directory, and restore every pin they mark or unmark in the same run. If the session has expired, stop and ask the maintainer to run `-Login` again. After changing the extension's mark flow (`findGhimButton`, `findAlreadyMarkedButton`, Alt+F, nav mark/undo), run `node tests/hoyolab_live_mark.mjs` (marks the nearest unmarked pin on map 2 through a mocked `NAV_MARK_PIN`, checks HoYoLAB's `mark_map_point_list`, unmarks it via the real marked-state popup, and always restores the pin; exit 0 pass, 3 signed out). It is opt-in, not part of `check.ps1`.
