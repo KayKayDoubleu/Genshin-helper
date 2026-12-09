@@ -3976,6 +3976,14 @@ struct FlashState {
     expires_at: Instant,
 }
 
+/// The latest [`NavMiniHud::flash`] call (no flash for a clear). It stays after the window lets
+/// the flash expire, so off-screen rendering can time the flash on its own clock.
+#[derive(Debug, Clone, Default)]
+struct FlashRequest {
+    seq: u64,
+    flash: Option<(String, HudPalette, f64)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum VisualKey {
     Radar(i32, i32),
@@ -4023,6 +4031,7 @@ struct NavHudShared {
     guide_suggestion: Option<(String, usize, usize)>,
     guide_next_hotkey_label: String,
     flash: Option<FlashState>,
+    flash_request: FlashRequest,
     edit_mode: bool,
     edit_started: Instant,
     auto_fade_enabled: bool,
@@ -4034,6 +4043,251 @@ struct NavHudShared {
     render_stats: HudRenderStats,
     render_seq: u64,
     hide_ack_seq: u64,
+}
+
+/// Distance and arrow angle for one HUD frame at `now_s`, smoothed the same way by the window and
+/// by off-screen rendering. Returns `(distance_m, delta_deg)`.
+fn smooth_hud_motion(
+    smoother: &mut SpringAngleSmoother,
+    distance_smoother: &mut ScalarSmoother,
+    guidance: &NavGuidance,
+    now_s: f64,
+) -> (Option<f64>, Option<f64>) {
+    let raw_dist = guidance.distance_opt_m();
+    let dist = if raw_dist.is_none() {
+        None
+    } else {
+        distance_smoother.update_at(raw_dist, now_s)
+    };
+    let delta = if guidance.delta_deg.is_some()
+        && matches!(
+            guidance.state,
+            NavState::Tracking | NavState::FloorMismatch | NavState::Arrived | NavState::Idle
+        ) {
+        smoother.set_distance(dist);
+        smoother.set_target(guidance.delta_deg);
+        smoother.step_at(now_s)
+    } else {
+        smoother.reset();
+        None
+    };
+    (dist, delta)
+}
+
+/// HUD scale and guide-image limits `(scale, max_w, max_h)` for the game window, or for `screen`
+/// (width, height) when the window is unknown or tiny.
+fn hud_scale_and_guide_limits(win_rect: Option<RectI32>, screen: (i32, i32)) -> (f32, u32, u32) {
+    let (sw, sh) = screen;
+    let win_w = match win_rect {
+        Some(r) if r.width > 200 => r.width,
+        _ => {
+            if sw > 0 {
+                sw
+            } else {
+                1920
+            }
+        }
+    };
+    let win_h = match win_rect {
+        Some(r) if r.height > 200 => r.height,
+        _ => {
+            if sh > 0 {
+                sh
+            } else {
+                1080
+            }
+        }
+    };
+    let scale = ((win_h as f32) / 1080.0).clamp(0.85, 1.6);
+    let max_guide_w = ((win_w as f64 * 0.70) as u32).max(340);
+    let max_guide_h = ((win_h as f64 * 0.60) as u32).max(240);
+    (scale, max_guide_w, max_guide_h)
+}
+
+/// A Mini-HUD frame drawn without a window: premultiplied RGBA placed at `(x, y)` in the
+/// coordinates of the game window rectangle the HUD was given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudOffscreenFrame {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied RGBA, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+    /// Whole-HUD opacity, as the window shows it when the cursor is not over it.
+    pub alpha: u8,
+    /// The flash line drawn in this frame, if any.
+    pub flash: Option<String>,
+    /// Which flash call `flash` came from, so the same line shown twice in a row can be told
+    /// apart.
+    pub flash_id: Option<u64>,
+}
+
+/// What the Mini-HUD shows, copied out of its shared state for one off-screen frame.
+struct OffscreenInputs {
+    visible: bool,
+    guidance: Option<NavGuidance>,
+    win_rect: Option<RectI32>,
+    work_area: Option<(i32, i32, i32, i32)>,
+    pos_mode: PositionMode,
+    custom_pos: Option<[f64; 2]>,
+    gamepad_mode: bool,
+    lang: Option<String>,
+    hotkey_label: String,
+    guide_label: String,
+    layout_label: String,
+    hold_progress: f32,
+    spot_image: Option<Arc<Vec<u8>>>,
+    flash_request: FlashRequest,
+    guide_open: bool,
+    guide_zoomed: bool,
+    guide_zoom_mode: GuideZoomMode,
+    guide_status: String,
+    guide_suggestion: Option<(String, usize, usize)>,
+    guide_next_label: String,
+    edit_mode: bool,
+    label_resolver: (Option<LabelResolver>, u64),
+}
+
+/// Draws the Mini-HUD on a caller's clock instead of the window's timer, so `gh-sim` can burn it
+/// into replayed video. A flash lasts its own duration on that clock: a replay that runs slower or
+/// faster than the game still shows it for as long as the game did. Get one from
+/// [`NavMiniHud::offscreen`].
+pub struct NavHudOffscreen {
+    renderer: NavHudRenderer,
+    smoother: SpringAngleSmoother,
+    distance_smoother: ScalarSmoother,
+    last_target_id: Option<String>,
+    applied_resolver_version: u64,
+    seen_flash_seq: u64,
+    /// The flash being shown: text, palette, and the clock time it ends.
+    flash: Option<(String, HudPalette, f64)>,
+    frame_pm_rgba: Vec<u8>,
+}
+
+impl NavHudOffscreen {
+    fn new(image_cache: Arc<Mutex<NavHudImageCache>>) -> Self {
+        Self {
+            renderer: NavHudRenderer::with_image_cache(image_cache),
+            smoother: SpringAngleSmoother::default(),
+            distance_smoother: ScalarSmoother::default(),
+            last_target_id: None,
+            applied_resolver_version: 0,
+            seen_flash_seq: 0,
+            flash: None,
+            frame_pm_rgba: Vec::new(),
+        }
+    }
+
+    /// Follows the HUD's flash on this clock: a new flash call starts (or clears) the flash at
+    /// `now_s`, and the flash then ends after its own duration.
+    fn track_flash(&mut self, request: &FlashRequest, now_s: f64) -> Option<(String, HudPalette)> {
+        if request.seq != self.seen_flash_seq {
+            self.seen_flash_seq = request.seq;
+            self.flash = request
+                .flash
+                .as_ref()
+                .map(|(text, kind, dur_s)| (text.clone(), *kind, now_s + dur_s));
+        }
+        if self.flash.as_ref().is_some_and(|(_, _, until)| now_s >= *until) {
+            self.flash = None;
+        }
+        self.flash.as_ref().map(|(text, kind, _)| (text.clone(), *kind))
+    }
+
+    fn render(
+        &mut self,
+        s: OffscreenInputs,
+        now_s: f64,
+        screen: (i32, i32),
+    ) -> Option<HudOffscreenFrame> {
+        let (resolver, resolver_version) = s.label_resolver;
+        if resolver_version != self.applied_resolver_version {
+            self.renderer.set_label_resolver(resolver);
+            self.applied_resolver_version = resolver_version;
+        }
+        let flash = self.track_flash(&s.flash_request, now_s);
+
+        if !s.edit_mode && (!s.visible || s.guidance.is_none()) {
+            return None;
+        }
+        let guidance = match s.guidance {
+            Some(g) if s.visible || !s.edit_mode => g,
+            _ => NavGuidance::default(),
+        };
+
+        let mut guide_zoomed = s.guide_zoomed;
+        let target_id = guidance.target.as_ref().map(|t| t.id.clone());
+        if target_id != self.last_target_id {
+            self.distance_smoother.reset();
+            self.last_target_id = target_id;
+            guide_zoomed = false;
+        }
+
+        let (smoothed_dist, smoothed_delta) = smooth_hud_motion(
+            &mut self.smoother,
+            &mut self.distance_smoother,
+            &guidance,
+            now_s,
+        );
+        let (scale, max_guide_w, max_guide_h) = hud_scale_and_guide_limits(s.win_rect, screen);
+        let edit_hint = if s.edit_mode {
+            t_lang(
+                "hud.edit.hint",
+                s.lang.as_deref(),
+                &[("hotkey", s.layout_label.as_str())],
+            )
+        } else {
+            String::new()
+        };
+
+        let opts = NavRenderOptions {
+            delta_deg: smoothed_delta,
+            lang: s.lang.as_deref(),
+            scale,
+            hotkey_label: &s.hotkey_label,
+            hold_progress: s.hold_progress,
+            spot_image: s.spot_image.as_deref().map(|v| v.as_slice()),
+            distance_m: smoothed_dist,
+            guide_hotkey_label: &s.guide_label,
+            guide_open: s.guide_open,
+            guide_zoomed,
+            guide_zoom_mode: s.guide_zoom_mode,
+            max_guide_w: Some(max_guide_w),
+            max_guide_h: Some(max_guide_h),
+            guide_status: &s.guide_status,
+            guide_frame_index: 0,
+            guide_suggestion: guide_suggestion_for_target(s.guide_suggestion.as_ref(), &guidance),
+            guide_next_hotkey_label: &s.guide_next_label,
+            flash_text: flash.as_ref().map(|(text, _)| text.as_str()).unwrap_or(""),
+            flash_kind: flash.as_ref().map(|(_, kind)| *kind).unwrap_or(HudPalette::Info),
+            edit_mode: s.edit_mode,
+            edit_hint: &edit_hint,
+        };
+        let (w, h) = self
+            .renderer
+            .render_into(&guidance, &opts, &mut self.frame_pm_rgba)
+            .ok()?;
+        let (x, y) = compute_hud_position(
+            w as i32,
+            h as i32,
+            s.win_rect,
+            s.pos_mode,
+            s.gamepad_mode,
+            s.work_area,
+            s.custom_pos,
+        );
+        Some(HudOffscreenFrame {
+            x,
+            y,
+            width: w,
+            height: h,
+            rgba: self.frame_pm_rgba.clone(),
+            alpha: HOVER_FADE_FULL_ALPHA,
+            flash_id: flash.as_ref().map(|_| self.seen_flash_seq),
+            flash: flash.map(|(text, _)| text),
+        })
+    }
 }
 
 struct NavHandler {
@@ -4303,25 +4557,12 @@ impl NavHandler {
             }
         }
 
-        let raw_dist = guidance.distance_opt_m();
-        let smoothed_dist = if raw_dist.is_none() {
-            None
-        } else {
-            self.distance_smoother.update_at(raw_dist, now_s)
-        };
-
-        let smoothed_delta = if guidance.delta_deg.is_some()
-            && matches!(
-                guidance.state,
-                NavState::Tracking | NavState::FloorMismatch | NavState::Arrived | NavState::Idle
-            ) {
-            self.smoother.set_distance(smoothed_dist);
-            self.smoother.set_target(guidance.delta_deg);
-            self.smoother.step_at(now_s)
-        } else {
-            self.smoother.reset();
-            None
-        };
+        let (smoothed_dist, smoothed_delta) = smooth_hud_motion(
+            &mut self.smoother,
+            &mut self.distance_smoother,
+            &guidance,
+            now_s,
+        );
 
         let radar = smoothed_delta.is_some()
             && smoothed_dist.is_some_and(|d| d <= RADAR_RANGE_M)
@@ -4335,18 +4576,8 @@ impl NavHandler {
             VisualKey::Needle(NavHudRenderer::quantize_angle_bucket(smoothed_delta))
         };
 
-        let (sw, sh) = WindowFinder::get_screen_dimensions();
-        let win_w = match win_rect {
-            Some(r) if r.width > 200 => r.width,
-            _ => if sw > 0 { sw } else { 1920 },
-        };
-        let win_h = match win_rect {
-            Some(r) if r.height > 200 => r.height,
-            _ => if sh > 0 { sh } else { 1080 },
-        };
-        let scale = ((win_h as f32) / 1080.0).clamp(0.85, 1.6);
-        let max_guide_w = ((win_w as f64 * 0.70) as u32).max(340);
-        let max_guide_h = ((win_h as f64 * 0.60) as u32).max(240);
+        let (scale, max_guide_w, max_guide_h) =
+            hud_scale_and_guide_limits(win_rect, WindowFinder::get_screen_dimensions());
 
         let guide_frame_index = self.sync_guide_anim(ctx, now, guide_open, &guidance);
 
@@ -4635,6 +4866,7 @@ impl NavMiniHud {
             guide_suggestion: None,
             guide_next_hotkey_label: String::new(),
             flash: None,
+            flash_request: FlashRequest::default(),
             edit_mode: false,
             edit_started: Instant::now(),
             auto_fade_enabled: true,
@@ -5077,6 +5309,10 @@ impl NavMiniHud {
         };
         {
             let mut g = self.shared.lock().expect("nav hud shared lock poisoned");
+            g.flash_request = FlashRequest {
+                seq: g.flash_request.seq.wrapping_add(1),
+                flash: (!clean.is_empty()).then(|| (clean.clone(), kind, dur_s)),
+            };
             if !clean.is_empty() {
                 g.flash = Some(FlashState {
                     text: clean,
@@ -5089,6 +5325,50 @@ impl NavMiniHud {
             g.state_version += 1;
         }
         let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+    }
+
+    /// A renderer that draws this HUD without its window, for [`Self::render_offscreen`].
+    pub fn offscreen(&self) -> NavHudOffscreen {
+        NavHudOffscreen::new(Arc::clone(&self.image_cache))
+    }
+
+    /// Draws what this HUD shows now as an image, timed by `now_s` (seconds on the caller's
+    /// clock) instead of the window's timer. `screen` (width, height) stands in for the monitor
+    /// when the HUD has no game window rectangle. `None` while the window would be hidden.
+    pub fn render_offscreen(
+        &self,
+        off: &mut NavHudOffscreen,
+        now_s: f64,
+        screen: (i32, i32),
+    ) -> Option<HudOffscreenFrame> {
+        let inputs = {
+            let g = self.shared.lock().expect("nav hud shared lock poisoned");
+            OffscreenInputs {
+                visible: g.want_visible,
+                guidance: g.guidance.clone(),
+                win_rect: g.window_rect,
+                work_area: g.work_area,
+                pos_mode: g.position_mode,
+                custom_pos: g.custom_pos,
+                gamepad_mode: g.gamepad_mode,
+                lang: g.lang.clone(),
+                hotkey_label: g.hotkey_label.clone(),
+                guide_label: g.guide_hotkey_label.clone(),
+                layout_label: g.layout_hotkey_label.clone(),
+                hold_progress: g.hold_progress,
+                spot_image: g.spot_image.clone(),
+                flash_request: g.flash_request.clone(),
+                guide_open: g.guide_open,
+                guide_zoomed: g.guide_zoomed,
+                guide_zoom_mode: g.guide_zoom_mode,
+                guide_status: g.guide_status.clone(),
+                guide_suggestion: g.guide_suggestion.clone(),
+                guide_next_label: g.guide_next_hotkey_label.clone(),
+                edit_mode: g.edit_mode,
+                label_resolver: (g.label_resolver.clone(), g.resolver_version),
+            }
+        };
+        off.render(inputs, now_s, screen)
     }
 
     pub fn set_guide_open(&self, opened: bool, zoomed: Option<bool>) -> bool {
@@ -7462,5 +7742,170 @@ mod tests {
                 height: 64
             }
         ));
+    }
+
+    fn offscreen_inputs(guidance: Option<NavGuidance>) -> OffscreenInputs {
+        OffscreenInputs {
+            visible: true,
+            guidance,
+            win_rect: Some(RectI32 {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            }),
+            work_area: Some((0, 0, 2560, 1440)),
+            pos_mode: PositionMode::UnderMinimap,
+            custom_pos: None,
+            gamepad_mode: false,
+            lang: Some("vi".to_owned()),
+            hotkey_label: "Alt+F".to_owned(),
+            guide_label: "Alt+G".to_owned(),
+            layout_label: "Alt+F3".to_owned(),
+            hold_progress: 0.0,
+            spot_image: None,
+            flash_request: FlashRequest::default(),
+            guide_open: false,
+            guide_zoomed: false,
+            guide_zoom_mode: GuideZoomMode::Cycle,
+            guide_status: String::new(),
+            guide_suggestion: None,
+            guide_next_label: String::new(),
+            edit_mode: false,
+            label_resolver: (None, 0),
+        }
+    }
+
+    fn tracking_to(id: &str, delta_deg: f64) -> NavGuidance {
+        NavGuidance {
+            state: NavState::Tracking,
+            target: Some(NavPin {
+                id: id.into(),
+                name: format!("Ghim {id}"),
+                ..Default::default()
+            }),
+            distance_m: 40.0,
+            target_distance_m: Some(40.0),
+            delta_deg: Some(delta_deg),
+            is_locked_on: true,
+            ..Default::default()
+        }
+    }
+
+    fn new_offscreen() -> NavHudOffscreen {
+        NavHudOffscreen::new(Arc::new(Mutex::new(NavHudImageCache::new())))
+    }
+
+    #[test]
+    fn offscreen_flash_lasts_its_own_duration_on_the_callers_clock() {
+        // Every flash call is kept as a request, so the window letting it expire on the wall
+        // clock does not hide it from off-screen rendering.
+        let hud = NavMiniHud::new(NavHudConfig::default());
+        hud.flash("  Đã   khóa mục tiêu ", HudPalette::Info, 2.8);
+        let locked = hud.shared.lock().unwrap().flash_request.clone();
+        assert_eq!(locked.seq, 1);
+        assert_eq!(
+            locked.flash,
+            Some(("Đã khóa mục tiêu".to_owned(), HudPalette::Info, 2.8))
+        );
+        hud.shared.lock().unwrap().flash = None;
+        assert_eq!(hud.shared.lock().unwrap().flash_request.seq, 1);
+
+        let mut off = new_offscreen();
+        assert_eq!(off.track_flash(&FlashRequest::default(), 0.0), None);
+        // Seen first at 10 s, it shows until 12.8 s on this clock, however far apart frames are.
+        assert!(off.track_flash(&locked, 10.0).is_some());
+        assert!(off.track_flash(&locked, 12.7).is_some());
+        assert_eq!(off.track_flash(&locked, 12.8), None);
+        // Seeing the same request again later does not start it over.
+        assert_eq!(off.track_flash(&locked, 13.0), None);
+
+        // A new flash replaces the old one at once, and a clear removes it at once.
+        hud.flash("Mục tiêu kế", HudPalette::Warning, 2.0);
+        let next = hud.shared.lock().unwrap().flash_request.clone();
+        assert_eq!(
+            off.track_flash(&next, 14.0),
+            Some(("Mục tiêu kế".to_owned(), HudPalette::Warning))
+        );
+        hud.flash("", HudPalette::Info, 1.0);
+        let cleared = hud.shared.lock().unwrap().flash_request.clone();
+        assert_eq!(cleared.seq, 3);
+        assert_eq!(off.track_flash(&cleared, 14.1), None);
+    }
+
+    #[test]
+    fn offscreen_render_draws_the_hud_and_its_flash_where_the_window_would() {
+        let mut off = new_offscreen();
+        let frame = off
+            .render(
+                offscreen_inputs(Some(tracking_to("101", 30.0))),
+                1.0,
+                (1920, 1080),
+            )
+            .expect("a visible HUD with guidance draws a frame");
+        assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
+        assert!(frame.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        assert_eq!(frame.alpha, HOVER_FADE_FULL_ALPHA);
+        assert_eq!(frame.flash, None);
+        // Placed and scaled for the 1440p game window, not for the `screen` fallback.
+        let win = Some(RectI32 {
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        });
+        assert_eq!(
+            (frame.x, frame.y),
+            compute_hud_position(
+                frame.width as i32,
+                frame.height as i32,
+                win,
+                PositionMode::UnderMinimap,
+                false,
+                Some((0, 0, 2560, 1440)),
+                None,
+            )
+        );
+        let mut small_window = offscreen_inputs(Some(tracking_to("101", 30.0)));
+        small_window.win_rect = Some(RectI32 {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        });
+        let small = new_offscreen()
+            .render(small_window, 1.0, (1920, 1080))
+            .unwrap();
+        assert!(
+            small.height < frame.height,
+            "HUD scale follows the game window"
+        );
+
+        // The flash is drawn into the image, not only reported: the same frame on a fresh
+        // renderer differs only by it.
+        let mut with_flash = offscreen_inputs(Some(tracking_to("101", 30.0)));
+        with_flash.flash_request = FlashRequest {
+            seq: 1,
+            flash: Some(("Đã khóa mục tiêu".to_owned(), HudPalette::LockOn, 2.8)),
+        };
+        let flashed = new_offscreen()
+            .render(with_flash, 1.0, (1920, 1080))
+            .unwrap();
+        assert_eq!(flashed.flash.as_deref(), Some("Đã khóa mục tiêu"));
+        assert_eq!(flashed.flash_id, Some(1));
+        assert_eq!(frame.flash_id, None);
+        assert_ne!(
+            (flashed.width, flashed.height, &flashed.rgba),
+            (frame.width, frame.height, &frame.rgba)
+        );
+
+        // Hidden, or nothing to guide to: no frame, as the window would hide.
+        let mut hidden = offscreen_inputs(Some(tracking_to("101", 30.0)));
+        hidden.visible = false;
+        assert_eq!(new_offscreen().render(hidden, 1.0, (1920, 1080)), None);
+        assert_eq!(
+            new_offscreen().render(offscreen_inputs(None), 1.0, (1920, 1080)),
+            None
+        );
     }
 }

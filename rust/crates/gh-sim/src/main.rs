@@ -69,6 +69,28 @@ enum Cmd {
         #[arg(long)]
         render_out: Option<PathBuf>,
 
+        /// Burn the Mini-HUD (arrow, pin card, flashes) into every frame and write it as a demo
+        /// clip: a .mp4/.mkv/.mov file (needs --ffmpeg) or a directory of PNG frames.
+        #[arg(long)]
+        video_out: Option<PathBuf>,
+
+        /// HUD language for --video-out (vi or en); default: the replay's language.
+        #[arg(long, requires = "video_out", value_parser = ["vi", "en"])]
+        video_lang: Option<String>,
+
+        /// Output height in pixels for a --video-out file (width keeps the aspect ratio).
+        #[arg(long, requires = "video_out")]
+        video_height: Option<u32>,
+
+        /// x264 quality for a --video-out file, lower is better.
+        #[arg(long, requires = "video_out", default_value_t = 18)]
+        video_crf: u8,
+
+        /// Pixelate x,y,w,h (source pixels) in every --video-out frame, e.g. an overlay showing a
+        /// name. Repeat for more regions.
+        #[arg(long, requires = "video_out", value_parser = gh_sim::video::parse_rect)]
+        video_pixelate: Vec<gh_core::frame::RectI32>,
+
         /// Write structured report.json to this path.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -350,8 +372,20 @@ fn main() {
             drift_threshold_w,
             verify_mmap_view,
             render_out,
+            video_out,
+            video_lang,
+            video_height,
+            video_crf,
+            video_pixelate,
             out,
         } => {
+            let video = video_out.map(|out| gh_sim::video::VideoRenderOptions {
+                out,
+                lang: video_lang,
+                height: video_height,
+                crf: video_crf,
+                pixelate: video_pixelate,
+            });
             let res = run_replay(&ReplayOptions {
                 source_dir: source,
                 data_dir,
@@ -366,6 +400,7 @@ fn main() {
                 verify_mmap_view,
                 render_out,
                 out_report: out.clone(),
+                video,
             });
             match res {
                 Ok(report) => {

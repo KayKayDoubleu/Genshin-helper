@@ -45,3 +45,28 @@ Mỗi phiên nên dài 1–3 phút và có một mục tiêu rõ ràng. Nhớ th
 3. Agent phát lại phiên mới bằng `gh-sim` để đọc các cột ở trên và so với điều bạn ghi lại.
 4. Chỉ khi bạn đồng ý, agent mới nén phiên vào `scratch\qa_sessions` (`gh-sim compact`) và bless nó. Từ lúc đó,
    phiên mới trở thành một phần của gate `qa`.
+
+## Làm clip minh họa từ bản quay
+
+Bản quay chỉ chứa cửa sổ game, không có HUD của app. `gh-sim replay --video-out` phát lại phiên và vẽ Mini-HUD
+của chính app (mũi tên, thẻ ghim, dòng thông báo như "Đã khóa dẫn đường: …") vào từng khung, theo đồng hồ của
+phiên. Dùng nó để làm clip cho hướng dẫn, bách khoa hay bài đăng mà không phải quay lại.
+
+Chạy từ thư mục gốc của repo:
+
+```powershell
+cargo run -q --manifest-path rust/Cargo.toml --profile cv-bench -p gh-sim -- replay `
+  "$env:APPDATA\GenshinHelper\session_rec\<phiên>" --ffmpeg <ffmpeg.exe tuyệt đối> `
+  --video-out scratch\demo\clip_vi.mp4 --video-lang vi --video-height 1080 --video-pixelate 20,500,240,90
+```
+
+- `--video-out` nhận file `.mp4`/`.mkv`/`.mov` (mã hóa x264, giữ fps của phiên) hoặc một thư mục để ghi từng
+  khung PNG.
+- `--video-lang vi|en` chọn ngôn ngữ HUD, nên một lần quay cho ra cả bản tiếng Việt và tiếng Anh.
+- `--video-pixelate x,y,w,h` làm mờ một vùng trong mọi khung, ví dụ overlay Discord có tên người dùng. Lặp lại
+  để làm mờ nhiều vùng. Toạ độ tính theo pixel của bản quay.
+- `--video-height` thu nhỏ cho vừa giới hạn tải lên (Discord không Nitro: 10 MB); `--video-crf` (mặc định 18) càng
+  cao file càng nhỏ.
+- Báo cáo JSON có mục `video`: số khung có HUD và danh sách thông báo theo thứ tự xuất hiện, để đối chiếu với
+  những gì đã bấm.
+- Radar không được vẽ, vì ghim của bộ lọc web map không nằm trong bản quay.

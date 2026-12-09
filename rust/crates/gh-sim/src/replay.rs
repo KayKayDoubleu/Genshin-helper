@@ -12,6 +12,7 @@ use crate::timeline::{
 };
 use crate::truth_oracle::{ReplayTruthMeta, TruthSummary, evaluate_truth_oracle};
 use crate::verified_gt::{SessionCheckpointGt, VerifiedGtFile};
+use crate::video::{VideoBurner, VideoRenderOptions, VideoRenderReport};
 use gh_app::BUILD_GIT_COMMIT;
 use gh_app::callbacks::AppServerCallbacks;
 use gh_app::capture_backend::FrameCapturer;
@@ -118,6 +119,8 @@ pub struct ReplayOptions {
     pub verify_mmap_view: bool,
     pub render_out: Option<PathBuf>,
     pub out_report: Option<PathBuf>,
+    /// Burn the Mini-HUD into every frame and write a demo video or PNG sequence.
+    pub video: Option<VideoRenderOptions>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -253,6 +256,8 @@ pub struct ReplayReport {
     pub input_replay: InputReplayReport,
     #[serde(default)]
     pub truth: TruthSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoRenderReport>,
 }
 
 #[derive(Debug, Clone)]
@@ -1120,6 +1125,28 @@ fn compute_regression(
     }
 }
 
+/// The session's frame rate: `fps` from `info.json` when it is there, else the median spacing of
+/// the recorded frames, else 20.
+fn session_fps(source_dir: &Path, records: &[MetaRecord]) -> f64 {
+    let from_info = std::fs::read_to_string(source_dir.join("info.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("fps").and_then(Value::as_f64))
+        .filter(|f| f.is_finite() && *f > 0.0);
+    if let Some(fps) = from_info {
+        return fps;
+    }
+    let gaps: Vec<f64> = records
+        .windows(2)
+        .map(|w| w[1].ts - w[0].ts)
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .collect();
+    match percentile(&gaps, 0.5) {
+        Some(gap) if gap > 0.0 => round3((1.0 / gap).clamp(1.0, 120.0)),
+        _ => 20.0,
+    }
+}
+
 /// Reads the optional `provenance` object from `<source_dir>/info.json` (`None` for old sessions).
 pub fn read_session_provenance(source_dir: &Path) -> Option<SessionProvenance> {
     let raw = std::fs::read_to_string(source_dir.join("info.json")).ok()?;
@@ -1730,6 +1757,21 @@ pub fn run_replay_with_context(
     let mut map_m_syncs: Vec<MapMSyncRecord> = Vec::new();
     let mut truth_meta = ReplayTruthMeta::default();
     let mut last_rendered_idx: Option<usize> = None;
+    let mut video_burner = match opts.video.as_ref() {
+        Some(v) => {
+            if let Some(lang) = v.lang.as_deref() {
+                gh_core::i18n::set_language(Some(lang), None);
+            }
+            let fps = session_fps(&opts.source_dir, &records);
+            Some(VideoBurner::new(
+                v,
+                &state.nav_hud,
+                opts.ffmpeg_path.as_deref(),
+                fps,
+            )?)
+        }
+        None => None,
+    };
     let wall_t0 = Instant::now();
 
     for rec in &records {
@@ -1779,6 +1821,7 @@ pub fn run_replay_with_context(
             .capture_path
             .as_deref()
             .is_some_and(|p| p.eq_ignore_ascii_case("wgc_hdr"));
+        let video_src = video_burner.is_some().then(|| frame.clone());
         capturer.set_frame(Some(frame), 0, 0, rec.frame_w, rec.frame_h, is_hdr);
 
         let is_closed = state
@@ -1943,7 +1986,8 @@ pub fn run_replay_with_context(
             route_needs_mmap: false,
             overlay_mode: MMapOverlayMode::Off,
             session_rec_active: false,
-            enable_ui_side_effects: false,
+            // Only the demo video needs the HUD fed; UI side effects never change nav decisions.
+            enable_ui_side_effects: video_burner.is_some(),
         };
         let locate_inliers = locate_res
             .as_ref()
@@ -1959,6 +2003,14 @@ pub fn run_replay_with_context(
             locate_res,
             &mut noop_hide,
         );
+        if let (Some(burner), Some(mut canvas)) = (video_burner.as_mut(), video_src) {
+            burner.push(
+                &state.nav_hud,
+                &mut canvas,
+                now_s,
+                (rec.frame_w, rec.frame_h),
+            )?;
+        }
 
         if summary.map_m_synced {
             post_tick.map_m_synced_count += 1;
@@ -2052,6 +2104,7 @@ pub fn run_replay_with_context(
     } else {
         DEFAULT_DRIFT_THRESHOLD_W
     };
+    let video = video_burner.map(VideoBurner::finish).transpose()?;
     let regression = compute_regression(&records[..frames_processed], &observed, drift_thresh);
     let recording_fidelity = summarize_recording_fidelity(&records[..frames_processed]);
     let accuracy = match ctx {
@@ -2104,6 +2157,7 @@ pub fn run_replay_with_context(
         recording_fidelity,
         input_replay,
         truth,
+        video,
     };
 
     drop(_state_cleanup);
@@ -2185,6 +2239,7 @@ mod tests {
             verify_mmap_view: false,
             render_out: None,
             out_report: Some(out_report.clone()),
+            video: None,
         })
         .unwrap();
 
@@ -2276,6 +2331,7 @@ mod tests {
             verify_mmap_view: false,
             render_out: None,
             out_report: None,
+            video: None,
         })
         .unwrap();
         assert_eq!(rep_hermetic.provenance.replay_data_source, "session");
@@ -2316,6 +2372,7 @@ mod tests {
             verify_mmap_view: false,
             render_out: None,
             out_report: None,
+            video: None,
         })
         .unwrap();
         assert_eq!(rep_mismatch.provenance.replay_data_source, "data_dir");
@@ -2510,6 +2567,7 @@ mod tests {
             verify_mmap_view: false,
             render_out: None,
             out_report: None,
+            video: None,
         })
         .unwrap();
         assert_eq!(rep.session_kind, SessionKind::VideoSession);
@@ -2828,6 +2886,7 @@ mod tests {
                 verify_mmap_view: false,
                 render_out: None,
                 out_report: None,
+                video: None,
             })
             .unwrap()
         };
@@ -3173,6 +3232,7 @@ mod tests {
             verify_mmap_view: false,
             render_out: None,
             out_report: None,
+            video: None,
         })
         .unwrap();
         assert!(rep_init.input_replay.initial_state_applied);
@@ -3224,6 +3284,7 @@ mod tests {
             verify_mmap_view: false,
             render_out: None,
             out_report: None,
+            video: None,
         })
         .unwrap();
         assert!(!rep_legacy.input_replay.initial_state_applied);
@@ -3356,5 +3417,290 @@ mod tests {
             state.nav_controller.lock().unwrap().collected_ids.contains("far_pin"),
             "1.0s simulated gap within 3.0s confirm window must confirm collection"
         );
+    }
+
+    /// A still session on flat frames with one textured patch: the player stands where
+    /// `initial_state` puts them, two pins are nearby, and Alt+E locks the shown pin, Alt+E moves
+    /// the lock, Alt+F2 clears it. Flat frames never pass the minimap gate, so the HUD stays hidden
+    /// here as it would in game; `video_burner_draws_the_production_hud_*` covers the HUD itself.
+    fn write_still_alt_e_session(dir: &Path, frames: usize) {
+        std::fs::create_dir_all(dir.join("frames")).unwrap();
+        let mut img = image::RgbaImage::from_pixel(1280, 720, image::Rgba([30, 60, 90, 255]));
+        for y in 400..464u32 {
+            for x in 600..664u32 {
+                let v = if (x + y) % 2 == 0 { 250 } else { 10 };
+                img.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+            }
+        }
+        let hotkeys: BTreeMap<usize, (f64, &str)> = [
+            (3, (100.13, "nav_next")),
+            (5, (100.23, "nav_next")),
+            (12, (100.58, "nav_unlock")),
+        ]
+        .into_iter()
+        .collect();
+        let mut meta = String::new();
+        for i in 1..=frames {
+            img.save(dir.join("frames").join(format!("{i:06}.png")))
+                .unwrap();
+            let mut row = json!({
+                "i": i,
+                "ts": 100.0 + 0.05 * i as f64,
+                "frame_w": 1280,
+                "frame_h": 720,
+                "mode": "minimap",
+            });
+            if let Some((ts, action)) = hotkeys.get(&i) {
+                row["hotkeys"] = json!([{"ts": ts, "action": action}]);
+            }
+            meta.push_str(&row.to_string());
+            meta.push('\n');
+        }
+        std::fs::write(dir.join("meta.jsonl"), meta).unwrap();
+        let pos = json!({"map_id": 2, "world_x": 0.0, "world_y": 0.0, "lat": 0.0, "lng": 0.0,
+            "is_underground": false, "heading": 0.0, "camera_heading": 0.0, "view_heading": 0.0});
+        let web = [
+            json!({"ts": 100.0, "callback": INITIAL_STATE_CALLBACK, "payload": {"last_pos": pos}}),
+            json!({"ts": 100.01, "callback": "on_nearby_pins", "payload": {"map_id": 2, "pins": [
+                {"id": "101", "lat": -20.0, "lng": 0.0, "name": "Chest A"},
+                {"id": "102", "lat": 40.0, "lng": 10.0, "name": "Chest B"}
+            ]}}),
+        ];
+        let web: String = web.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(dir.join(WEB_INPUTS_FILENAME), web).unwrap();
+    }
+
+    fn minimal_data_dir(root: &Path) -> PathBuf {
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        write_json_atomic(
+            &data_dir.join("multimap_v4.json"),
+            &json!({"version": "4.0.0", "maps": {}}),
+        )
+        .unwrap();
+        data_dir
+    }
+
+    #[test]
+    fn video_out_writes_every_replayed_frame_without_changing_the_replay() {
+        let sandbox = TempSandboxDir::new("gh_sim_video_out").unwrap();
+        let data_dir = minimal_data_dir(&sandbox.0);
+        let session_dir = sandbox.0.join("sess_still_alt_e");
+        write_still_alt_e_session(&session_dir, 14);
+        let out_dir = sandbox.0.join("video_frames");
+        let patch = RectI32 {
+            x: 600,
+            y: 400,
+            width: 64,
+            height: 64,
+        };
+        let replay = |video: Option<VideoRenderOptions>| {
+            run_replay(&ReplayOptions {
+                source_dir: session_dir.clone(),
+                data_dir: data_dir.clone(),
+                gt_file: sandbox.0.join("verified_gt.json"),
+                tiles_dir: None,
+                ug_dir: None,
+                paimon_cache_path: None,
+                ffmpeg_path: None,
+                ffmpeg_threads: None,
+                max_frames: None,
+                drift_threshold_w: DEFAULT_DRIFT_THRESHOLD_W,
+                verify_mmap_view: false,
+                render_out: None,
+                out_report: None,
+                video,
+            })
+            .unwrap()
+        };
+        let plain = replay(None);
+        assert!(plain.video.is_none());
+        assert!(
+            !serde_json::to_string(&plain).unwrap().contains("\"video\""),
+            "reports without a video keep their old shape"
+        );
+        let rep = replay(Some(VideoRenderOptions {
+            out: out_dir.clone(),
+            lang: Some("vi".to_owned()),
+            height: None,
+            crf: 18,
+            pixelate: vec![patch],
+        }));
+
+        // Feeding the HUD changes no nav or tracking decision.
+        for (a, b) in [
+            (
+                serde_json::to_value(&rep.input_replay).unwrap(),
+                serde_json::to_value(&plain.input_replay).unwrap(),
+            ),
+            (
+                serde_json::to_value(&rep.regression).unwrap(),
+                serde_json::to_value(&plain.regression).unwrap(),
+            ),
+            (
+                serde_json::to_value(&rep.modes).unwrap(),
+                serde_json::to_value(&plain.modes).unwrap(),
+            ),
+        ] {
+            assert_eq!(a, b);
+        }
+        assert_eq!(rep.input_replay.hotkeys_dispatched, 3);
+
+        let video = rep.video.expect("video report");
+        assert_eq!(video.frames_written, 14);
+        assert_eq!(video.fps, 20.0);
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 14);
+
+        // The patch is pixelated into flat 16 px blocks; everything else is the source frame.
+        let frame = image::open(out_dir.join("frame_000008.png"))
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(frame.dimensions(), (1280, 720));
+        for (x, y) in [(600, 400), (601, 400), (615, 415), (663, 463)] {
+            assert_eq!(
+                *frame.get_pixel(x, y),
+                image::Rgba([130, 130, 130, 255]),
+                "patch pixel ({x},{y}) not pixelated"
+            );
+        }
+        assert_eq!(*frame.get_pixel(599, 400), image::Rgba([30, 60, 90, 255]));
+        assert_eq!(*frame.get_pixel(1100, 650), image::Rgba([30, 60, 90, 255]));
+    }
+
+    #[test]
+    fn video_burner_draws_the_production_hud_and_times_flashes_on_the_session_clock() {
+        use gh_core::traits::ServerCallbacks;
+
+        let sandbox = TempSandboxDir::new("gh_sim_video_hud").unwrap();
+        let data_dir = minimal_data_dir(&sandbox.0);
+        let OfflineReplayState { state, .. } = build_offline_replay_state(
+            &sandbox.0,
+            &data_dir,
+            sandbox.0.join("tiles"),
+            sandbox.0.join("ug"),
+            sandbox.0.join("paimon.npz"),
+            Arc::new(ReplayCapturer::new()),
+            false,
+            None,
+        )
+        .unwrap();
+        let _cleanup = ReplayStateCleanupGuard(Arc::clone(&state));
+        gh_core::i18n::set_language(Some("vi"), None);
+        let cb = AppServerCallbacks::new_offline_replay(Arc::clone(&state));
+        // Both pins share a name, so the two lock flashes read the same and must still count as two.
+        cb.on_nearby_pins(&json!({"map_id": 2, "pins": [
+            {"id": "101", "lat": -20.0, "lng": 0.0, "name": "Chest"},
+            {"id": "102", "lat": 40.0, "lng": 10.0, "name": "Chest"}
+        ]}))
+        .unwrap();
+        let game = RectI32 {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        // Fed the way `apply_tick_output` feeds the HUD each tick: guidance for a player at the
+        // origin looking north.
+        let feed = || {
+            let g = state.nav_controller.lock().unwrap().compute_guidance(
+                0.0,
+                0.0,
+                Some(0.0),
+                2,
+                None,
+                false,
+                "TRACKING",
+                "",
+            );
+            state.nav_hud.update(
+                g,
+                Some(game),
+                Some((0, 0, 1280, 720)),
+                None,
+                Some("under_minimap"),
+                Some("vi"),
+                Some("Alt+F"),
+                0.0,
+                None,
+                Some("Alt+G"),
+            );
+        };
+        let out_dir = sandbox.0.join("frames");
+        let mut burner = VideoBurner::new(
+            &VideoRenderOptions {
+                out: out_dir.clone(),
+                lang: Some("vi".to_owned()),
+                height: None,
+                crf: 18,
+                pixelate: Vec::new(),
+            },
+            &state.nav_hud,
+            None,
+            20.0,
+        )
+        .unwrap();
+        let mut src = FrameBuf::new_zeroed(1280, 720, PixelFormat::Bgr8);
+        for px in src.data.as_chunks_mut::<3>().0 {
+            *px = [90, 60, 30];
+        }
+        let mut flash_at: Vec<(f64, bool)> = Vec::new();
+        let mut first_frame = None;
+        // 6 s of session time at 10 fps; the whole loop takes far less wall time, so any flash
+        // timed on the wall clock would outlive its frames.
+        for step in 0..60usize {
+            let t = step as f64 * 0.1;
+            match step {
+                5 | 15 => gh_app::dispatch_hotkey_action(&state, "nav_next"),
+                50 => gh_app::dispatch_hotkey_action(&state, "nav_unlock"),
+                _ => {}
+            }
+            feed();
+            let mut frame = src.clone();
+            let before = burner_report_flash_frames(&burner);
+            burner
+                .push(&state.nav_hud, &mut frame, t, (1280, 720))
+                .unwrap();
+            flash_at.push((t, burner_report_flash_frames(&burner) > before));
+            if step == 0 {
+                first_frame = Some(frame);
+            }
+        }
+        let report = burner.finish().unwrap();
+        assert_eq!(report.frames_written, 60);
+        assert_eq!(report.frames_with_hud, 60);
+        assert_eq!(
+            report.flashes,
+            vec![
+                "Đã khóa dẫn đường: Chest".to_owned(),
+                "Đã khóa dẫn đường: Chest".to_owned(),
+                "Đã bỏ khóa mục tiêu".to_owned(),
+            ]
+        );
+        // The second lock's flash starts at 1.5 s and lasts 2.8 s of session time (to 4.3 s); the
+        // unlock flash starts at 5.0 s.
+        let shown = |t: f64| {
+            flash_at
+                .iter()
+                .find(|(ft, _)| (ft - t).abs() < 1e-6)
+                .unwrap()
+                .1
+        };
+        assert!(!shown(0.4) && shown(0.5) && shown(4.2));
+        assert!(!shown(4.4) && !shown(4.9) && shown(5.0));
+
+        // The HUD is in the pixels: frame 0 has no flash but already differs from the source.
+        let first = first_frame.unwrap();
+        let changed = first
+            .data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|px| **px != [90, 60, 30])
+            .count();
+        assert!(changed > 2000, "no HUD drawn into the frame ({changed} px)");
+    }
+
+    fn burner_report_flash_frames(burner: &VideoBurner) -> usize {
+        burner.report().frames_with_flash
     }
 }

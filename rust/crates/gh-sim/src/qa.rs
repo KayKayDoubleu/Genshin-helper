@@ -2743,6 +2743,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                 verify_mmap_view: true,
                 render_out: None,
                 out_report: None,
+                video: None,
             };
             let replay_out =
                 worker_pool.install(|| run_replay_with_context(&replay_opts, None, Some(&ctx)))?;
@@ -3145,6 +3146,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                                         verify_mmap_view: true,
                                         render_out: None,
                                         out_report: None,
+                                        video: None,
                                     };
                                     let outcome = worker_pool.install(|| {
                                         run_replay_with_context(&replay_opts, None, Some(&ctx))

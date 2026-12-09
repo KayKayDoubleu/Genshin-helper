@@ -926,6 +926,7 @@ pub fn run_scenario_with_context_and_threads(
         verify_mmap_view: false,
         render_out: None,
         out_report: None,
+        video: None,
     };
     let out = run_replay_with_context(&opts, Some(&hook), ctx)?;
     let elapsed = t0.elapsed().as_secs_f64();

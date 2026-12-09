@@ -12,4 +12,5 @@ pub mod scenario;
 pub mod timeline;
 pub mod truth_oracle;
 pub mod verified_gt;
+pub mod video;
 pub mod web_bench;
