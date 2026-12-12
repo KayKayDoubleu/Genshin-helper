@@ -2611,8 +2611,10 @@ fn normalize_icon_bytes_for_cache(bytes: Vec<u8>) -> Option<Vec<u8>> {
     {
         return None;
     }
-    if bytes.len() > PIN_ICON_NORMALIZE_TRIGGER_BYTES
-        && (w > PIN_ICON_MAX_DIM || h > PIN_ICON_MAX_DIM)
+    let dim_oversized = w > PIN_ICON_MAX_DIM * 4 || h > PIN_ICON_MAX_DIM * 4;
+    if dim_oversized
+        || (bytes.len() > PIN_ICON_NORMALIZE_TRIGGER_BYTES
+            && (w > PIN_ICON_MAX_DIM || h > PIN_ICON_MAX_DIM))
     {
         let mut reader = ImageReader::new(std::io::Cursor::new(&bytes))
             .with_guessed_format()
@@ -2631,7 +2633,7 @@ fn normalize_icon_bytes_for_cache(bytes: Vec<u8>) -> Option<Vec<u8>> {
             let mut out = std::io::Cursor::new(Vec::new());
             if resized.write_to(&mut out, image::ImageFormat::Png).is_ok() {
                 let encoded = out.into_inner();
-                if is_valid_icon_bytes(&encoded) && encoded.len() < bytes.len() {
+                if is_valid_icon_bytes(&encoded) && (dim_oversized || encoded.len() < bytes.len()) {
                     return Some(encoded);
                 }
             }
@@ -4540,5 +4542,30 @@ mod tests {
         assert!(calls.load(AtomicOrdering::SeqCst) >= 6);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn normalize_icon_bytes_for_cache_resizes_oversized_dimensions_even_under_byte_trigger() {
+        // A solid-color 1200x1200 PNG compresses to ~5 KB (well under 64 KB), yet exceeds
+        // radar_map's 1024px icon decode ceiling if cached unresized.
+        let rgba = image::RgbaImage::from_pixel(1200, 1200, image::Rgba([220, 160, 60, 255]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = buf.into_inner();
+        assert!(
+            bytes.len() <= PIN_ICON_NORMALIZE_TRIGGER_BYTES,
+            "fixture must stay under the 64 KB byte trigger: {} bytes",
+            bytes.len()
+        );
+        let norm = normalize_icon_bytes_for_cache(bytes).expect("normalized icon");
+        let dec = image::load_from_memory(&norm).unwrap();
+        assert!(
+            dec.width() <= PIN_ICON_MAX_DIM && dec.height() <= PIN_ICON_MAX_DIM,
+            "oversized-dimension icon must be resized to <= {PIN_ICON_MAX_DIM}px, got {}x{}",
+            dec.width(),
+            dec.height()
+        );
     }
 }

@@ -512,6 +512,7 @@ async fn main() {
         radar_map: Mutex::new(None),
         radar_active: AtomicBool::new(false),
         radar_pins: Mutex::new(None),
+        radar_nearby_coverage: Mutex::new(None),
         radar_screen_offset: (0, 0),
         pin_icon_cache: PinIconCache::new(
             paths.cache_dir.join("lan_icons"),

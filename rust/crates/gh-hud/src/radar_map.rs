@@ -54,15 +54,16 @@ pub const RADAR_MIN_SIZE: (i32, i32) = (220, 200);
 pub const RADAR_MAX_SIZE: (i32, i32) = (960, 800);
 
 const MAX_TILE_LRU: usize = 32;
-const MAX_ICON_LRU: usize = 64;
+const MAX_ICON_LRU: usize = 512;
 const MAX_UG_LRU: usize = 4;
 const MAX_TILE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ICON_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_UG_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RADAR_IMAGE_DIM: u32 = 4096;
 const MAX_RADAR_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_RADAR_ICON_DIM: u32 = 1024;
+const MAX_RADAR_ICON_DIM: u32 = 2048;
 const MAX_RADAR_ICON_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
+const ICON_MISS_RETRY_AFTER: Duration = Duration::from_secs(5);
 const TELEPORT_SNAP_M: f64 = 45.0;
 const POS_SPRING_OMEGA: f64 = 13.5;
 const ROT_SMOOTH_RATE: f64 = 30.0;
@@ -601,7 +602,7 @@ struct DecodedAssetBank {
     pending_icons: HashSet<IconKey>,
     pending_ui: HashSet<MarkerUiKind>,
     pending_ug: HashSet<(i32, i32, i32)>,
-    icon_miss_gen: HashMap<IconKey, u64>,
+    icon_miss_gen: HashMap<IconKey, (u64, Instant)>,
     ui_miss_gen: HashMap<MarkerUiKind, u64>,
 }
 
@@ -891,7 +892,10 @@ impl RadarUiState {
         if self.sync_decode {
             let skip = {
                 let b = self.bank.lock().unwrap_or_else(|e| e.into_inner());
-                b.icons.contains(&key) || b.icon_miss_gen.get(&key).copied() == Some(icon_gen)
+                b.icons.contains(&key)
+                    || b.icon_miss_gen.get(&key).is_some_and(|&(g, at)| {
+                        g == icon_gen && at.elapsed() < ICON_MISS_RETRY_AFTER
+                    })
             };
             if !skip {
                 let raw_bytes = match &key {
@@ -907,7 +911,7 @@ impl RadarUiState {
                     b.icons.insert(key, pm);
                     self.sync_decoded_any.store(true, Ordering::Relaxed);
                 } else {
-                    b.icon_miss_gen.insert(key, icon_gen);
+                    b.icon_miss_gen.insert(key, (icon_gen, Instant::now()));
                 }
             }
             return;
@@ -916,7 +920,9 @@ impl RadarUiState {
             let mut b = self.bank.lock().unwrap_or_else(|e| e.into_inner());
             if b.icons.contains(&key)
                 || b.pending_icons.contains(&key)
-                || b.icon_miss_gen.get(&key).copied() == Some(icon_gen)
+                || b.icon_miss_gen.get(&key).is_some_and(|&(g, at)| {
+                    g == icon_gen && at.elapsed() < ICON_MISS_RETRY_AFTER
+                })
             {
                 false
             } else {
@@ -945,12 +951,17 @@ impl RadarUiState {
         let mut queue_keys: [Option<IconKey>; 2] = [None, None];
         let cached = {
             let mut b = self.bank.lock().unwrap_or_else(|e| e.into_inner());
+            let is_recent_miss = |b: &DecodedAssetBank, k: &IconKey| {
+                b.icon_miss_gen
+                    .get(k)
+                    .is_some_and(|&(g, at)| g == cur_icon_gen && at.elapsed() < ICON_MISS_RETRY_AFTER)
+            };
             let label_key = (label_id > 0).then_some(IconKey::Label(map_id, label_id));
             if let Some(ref lk) = label_key {
                 if let Some(pm) = b.icons.get(lk) {
                     return Some(pm);
                 }
-                if b.icon_miss_gen.get(lk).copied() != Some(cur_icon_gen) {
+                if !is_recent_miss(&b, lk) {
                     queue_keys[0] = Some(lk.clone());
                 }
             }
@@ -959,10 +970,8 @@ impl RadarUiState {
                 if let Some(pm) = b.icons.get(&uk) {
                     return Some(pm);
                 }
-                let label_missed = label_key
-                    .as_ref()
-                    .is_none_or(|lk| b.icon_miss_gen.get(lk).copied() == Some(cur_icon_gen));
-                if label_missed && b.icon_miss_gen.get(&uk).copied() != Some(cur_icon_gen) {
+                let label_missed = label_key.as_ref().is_none_or(|lk| is_recent_miss(&b, lk));
+                if label_missed && !is_recent_miss(&b, &uk) {
                     queue_keys[1] = Some(uk);
                 }
             }
@@ -1954,19 +1963,6 @@ impl RadarUiState {
                 opacity,
                 self.clip_mask.as_ref(),
             );
-            // Any pin whose category icon is still loading, unavailable, or lacks a label_id gets
-            // a crisp center dot inside the pin head so heads never appear blank.
-            if icon_pm.is_none()
-                && let Some(dot) = PathBuilder::from_circle(sx, sy - 19.85 * scale, 6.2 * scale)
-            {
-                let mut dp = Paint {
-                    anti_alias: true,
-                    ..Default::default()
-                };
-                let [r, g, b, _] = target_accent;
-                dp.set_color_rgba8(r, g, b, (240.0 * opacity).round() as u8);
-                pm.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), self.clip_mask.as_ref());
-            }
         }
 
         // 7a. Translucent route continuity thread over dense pin clusters while keeping icons readable.
@@ -2499,7 +2495,7 @@ impl RadarMapController {
                                 drop(b);
                                 let _ = host_dec.post_message(WM_APP_RADAR_ASSET_READY, 0, 0);
                             } else {
-                                b.icon_miss_gen.insert(key, req_gen);
+                                b.icon_miss_gen.insert(key, (req_gen, Instant::now()));
                             }
                         }
                         DecodeReq::UiSprite(kind, req_gen) => {
@@ -3166,7 +3162,8 @@ fn draw_hoyolab_marker(
         pm.stroke_path(&circle, &rim_p, &st, Transform::identity(), mask);
     }
 
-    // 3. Official circular-clipped category / waypoint icon dead-center inside pin head.
+    // 3. Official circular-clipped category / waypoint icon dead-center inside pin head
+    //    (or a crisp 4-point star/diamond fallback glyph when the icon is loading or unavailable).
     if let Some(icon) = icon_pm {
         let sz = 28.4 * u;
         draw_scaled_sprite(
@@ -3176,6 +3173,31 @@ fn draw_hoyolab_marker(
             opacity,
             mask,
         );
+    } else {
+        let r_outer = 7.4 * u;
+        let r_inner = 2.8 * u;
+        let mut pb = PathBuilder::new();
+        pb.move_to(sx, head_cy - r_outer);
+        pb.line_to(sx + r_inner, head_cy - r_inner);
+        pb.line_to(sx + r_outer, head_cy);
+        pb.line_to(sx + r_inner, head_cy + r_inner);
+        pb.line_to(sx, head_cy + r_outer);
+        pb.line_to(sx - r_inner, head_cy + r_inner);
+        pb.line_to(sx - r_outer, head_cy);
+        pb.line_to(sx - r_inner, head_cy - r_inner);
+        pb.close();
+        if let Some(star) = pb.finish() {
+            let mut gp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            if is_selected {
+                gp.set_color_rgba8(90, 240, 255, (240.0 * opacity).round() as u8);
+            } else {
+                gp.set_color_rgba8(245, 224, 175, (235.0 * opacity).round() as u8);
+            }
+            pm.fill_path(&star, &gp, FillRule::Winding, Transform::identity(), mask);
+        }
     }
 
     // 4. Official HoYoLAB bottom-right sub-badge (`icon_sign`: 1 = underground layered, 3 = waterhole).
@@ -4563,6 +4585,101 @@ mod tests {
             off.renderer.ui.smooth_wx,
             Some(far),
             "a teleport snaps instead of gliding"
+        );
+    }
+
+    #[test]
+    fn radar_icon_lru_oversized_decode_and_waypoint_fallback_prevent_blank_pins() {
+        // 1. Icon LRU must hold >64 distinct category icons without thrashing (user with many categories).
+        let assets: Arc<dyn RadarAssetSource> = Arc::new(MockRadarAssets::new());
+        let mut renderer = HeadlessRadarRenderer::new(assets);
+        let many_pins: Vec<RadarPin> = (1..=80)
+            .map(|lid| RadarPin {
+                id: format!("cat_{lid}"),
+                lat: (lid as f64 - 40.0) * 0.5,
+                lng: ((lid % 10) as f64 - 5.0) * 1.5,
+                label_id: lid,
+                icon_url: None,
+                floor_id: None,
+                marked: false,
+                is_underground: false,
+                icon_sign: 0,
+                z_level: 0,
+            })
+            .collect();
+        let scene = RadarScene {
+            game_rect: RectI32 {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            map_id: 2,
+            world_x: 0.0,
+            world_y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            body_heading: Some(0.0),
+            camera_heading: Some(0.0),
+            is_underground: false,
+            group_id: None,
+            floor_id: None,
+            floor_short: String::new(),
+            pins: Arc::new(many_pins),
+            excluded_ids: Arc::new(HashSet::new()),
+            target: None,
+            route_anchor: None,
+            route_legs: Arc::new(Vec::new()),
+            capture_visible: false,
+            edit_hint: String::new(),
+        };
+        let _ = renderer
+            .render_scene_rgba(&scene, 420, 300, RADAR_ZOOM_MAX, false)
+            .expect("render 80 distinct category icons");
+        {
+            let bank = renderer.ui.bank.lock().unwrap();
+            assert!(
+                bank.icons.entries.len() >= 80,
+                "icon LRU must retain >= 80 distinct category icons without eviction, got {}",
+                bank.icons.entries.len()
+            );
+        }
+
+        // 2. Oversized 1200x1200 icon PNG must still decode into a circular pixmap.
+        let big_rgba = RgbaImage::from_pixel(1200, 1200, Rgba([240, 180, 60, 255]));
+        let mut big_buf = Cursor::new(Vec::new());
+        big_rgba.write_to(&mut big_buf, ImageFormat::Png).unwrap();
+        assert!(
+            decode_circular_category_icon(&big_buf.into_inner()).is_some(),
+            "1200x1200 cached icon must decode instead of returning None (blank pin)"
+        );
+
+        // 3. draw_hoyolab_marker with icon_pm = None (e.g. waypoint whose icon hasn't loaded yet)
+        //    must still render a visible center glyph rather than a blank dark circle.
+        let mut pm_plain = Pixmap::new(64, 64).unwrap();
+        let empty_sprites = HashMap::new();
+        draw_hoyolab_marker(
+            &mut pm_plain,
+            32.0,
+            52.0,
+            1.0,
+            None,
+            &empty_sprites,
+            false,
+            false,
+            0,
+            0,
+            1.0,
+            None,
+        );
+        // Sample the center pixel of the pin head (32, 52 - 20 = 32):
+        // The blank dark placeholder fill is RGBA(44, 51, 66, 232); a fallback glyph must be brighter.
+        let idx = (32 * 64 + 32) * 4;
+        let center_px = &pm_plain.data()[idx..idx + 4];
+        let luma = (center_px[0] as u32 + center_px[1] as u32 + center_px[2] as u32) / 3;
+        assert!(
+            luma > 90,
+            "draw_hoyolab_marker(icon_pm=None) must draw a visible fallback glyph at pin head center, got rgba={center_px:?} (luma={luma})"
         );
     }
 }

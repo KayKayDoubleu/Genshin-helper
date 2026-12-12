@@ -639,6 +639,23 @@ impl TrackingPerfCounters {
     }
 }
 
+/// Fresh authoritative unmarked-pin coverage disc from the most recent `POST /nearby_pins`.
+/// Used to reconcile `radar_pins` when `/lan_pins` lags, is throttled/deduped, or carries
+/// stale `marked = 0` flags for pins already marked on the web map.
+#[derive(Debug, Clone)]
+pub struct RadarNearbyCoverage {
+    pub map_id: i32,
+    pub lat: f64,
+    pub lng: f64,
+    pub radius: f64,
+    pub live_ids: HashSet<String>,
+    pub received_at: Instant,
+}
+
+const RADAR_NEARBY_COVERAGE_INSIDE_FACTOR: f64 = 0.95;
+const RADAR_NEARBY_COVERAGE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const NEARBY_PINS_QUERY_LIMIT: usize = 40;
+
 pub struct AppState {
     pub paths: AppPaths,
     pub config_path: PathBuf,
@@ -671,6 +688,7 @@ pub struct AppState {
     pub radar_map: Mutex<Option<RadarMapController>>,
     pub radar_active: AtomicBool,
     pub radar_pins: Mutex<Option<(i32, Arc<Vec<RadarPin>>)>>,
+    pub radar_nearby_coverage: Mutex<Option<RadarNearbyCoverage>>,
     /// Screen offset passed to `RadarMapController::new_with_offset` (`(0, 0)` live;
     /// `OFFSCREEN_TEST_OFFSET` in tests and offline replay).
     pub radar_screen_offset: (i32, i32),
@@ -4224,6 +4242,80 @@ impl AppState {
         self.audio.play("info", false);
     }
 
+    /// Reconciles cached `radar_pins` against the authoritative unmarked-pin coverage disc from
+    /// `POST /nearby_pins` so pins already marked on HoYoLAB/providers disappear from the Radar
+    /// immediately even when `/lan_pins` lags, is throttled/deduped, or carries stale `marked = 0`.
+    pub fn reconcile_radar_pins_with_nearby(
+        &self,
+        map_id: i32,
+        lat: f64,
+        lng: f64,
+        coverage_radius: f64,
+        norm_pins: &[NavPin],
+    ) {
+        if !lat.is_finite()
+            || !lng.is_finite()
+            || !coverage_radius.is_finite()
+            || coverage_radius <= 0.0
+        {
+            return;
+        }
+        let mut effective_radius = coverage_radius;
+        if norm_pins.len() >= NEARBY_PINS_QUERY_LIMIT {
+            let max_dist = norm_pins
+                .iter()
+                .map(|p| (p.lat - lat).hypot(p.lng - lng))
+                .filter(|d| d.is_finite())
+                .fold(0.0_f64, f64::max);
+            if max_dist > 0.0 {
+                effective_radius = effective_radius.min(max_dist);
+            }
+        }
+        let inside_r = effective_radius * RADAR_NEARBY_COVERAGE_INSIDE_FACTOR;
+        let live_ids: HashSet<String> = norm_pins.iter().map(|p| p.id.clone()).collect();
+        {
+            let mut cov_guard = self
+                .radar_nearby_coverage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *cov_guard = Some(RadarNearbyCoverage {
+                map_id,
+                lat,
+                lng,
+                radius: effective_radius,
+                live_ids: live_ids.clone(),
+                received_at: Instant::now(),
+            });
+        }
+        if !self.radar_active.load(Ordering::Acquire) {
+            return;
+        }
+        let mut pins_guard = self.radar_pins.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((cached_map_id, pins_arc)) = pins_guard.as_mut() else {
+            return;
+        };
+        if *cached_map_id != map_id {
+            return;
+        }
+        let needs_update = pins_arc.iter().any(|p| {
+            let inside = (p.lat - lat).hypot(p.lng - lng) <= inside_r;
+            if !inside {
+                return false;
+            }
+            let is_live = live_ids.contains(&p.id);
+            (!p.marked && !is_live) || (p.marked && is_live)
+        });
+        if needs_update {
+            let mut updated = (**pins_arc).clone();
+            for p in &mut updated {
+                if (p.lat - lat).hypot(p.lng - lng) <= inside_r {
+                    p.marked = !live_ids.contains(&p.id);
+                }
+            }
+            *pins_arc = Arc::new(updated);
+        }
+    }
+
     pub fn on_lan_pins_received(&self, payload: &Value) {
         let radar_on = self.radar_active.load(Ordering::Acquire);
         let has_collected = {
@@ -4236,7 +4328,27 @@ impl AppState {
         if !radar_on && !has_collected {
             return;
         }
-        let (map_id, pins) = parse_radar_pins_payload(payload);
+        let (map_id, mut pins) = parse_radar_pins_payload(payload);
+        {
+            let cov_guard = self
+                .radar_nearby_coverage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cov) = *cov_guard
+                && cov.map_id == map_id
+                && cov.received_at.elapsed() <= RADAR_NEARBY_COVERAGE_TTL
+            {
+                let inside_r = cov.radius * RADAR_NEARBY_COVERAGE_INSIDE_FACTOR;
+                for p in &mut pins {
+                    if !p.marked
+                        && (p.lat - cov.lat).hypot(p.lng - cov.lng) <= inside_r
+                        && !cov.live_ids.contains(&p.id)
+                    {
+                        p.marked = true;
+                    }
+                }
+            }
+        }
         let any_unmarked = {
             let mut nav = self
                 .nav_controller
@@ -4664,6 +4776,7 @@ fn make_test_state_full(
         radar_map: Mutex::new(None),
         radar_active: AtomicBool::new(false),
         radar_pins: Mutex::new(None),
+        radar_nearby_coverage: Mutex::new(None),
         radar_screen_offset: gh_hud::layered::OFFSCREEN_TEST_OFFSET,
         pin_icon_cache: PinIconCache::new_offline(
             test_icons_dir,
@@ -4815,7 +4928,11 @@ pub(crate) fn build_radar_route_overlay(
     };
 
     let mut legs: Vec<RadarRouteLeg> = Vec::new();
-    let mut seen_ids: HashSet<&str> = filter_pins.iter().map(|p| p.id.as_str()).collect();
+    let mut seen_ids: HashSet<&str> = filter_pins
+        .iter()
+        .filter(|p| !p.marked)
+        .map(|p| p.id.as_str())
+        .collect();
     let mut extra_pins: Vec<RadarPin> = Vec::new();
     let mut step_counter = 0usize;
     let continuous_sections = doc.source.provider.eq_ignore_ascii_case("appsample");
