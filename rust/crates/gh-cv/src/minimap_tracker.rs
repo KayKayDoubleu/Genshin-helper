@@ -2099,6 +2099,10 @@ pub struct HybridMinimapTracker {
     prev_mm_gray_for_phase: Option<Array2<u8>>,
     prev_cone_excl_for_phase: Option<f64>,
     motion_fallback_frames: usize,
+    anchor_hold_streak: usize,
+    anchor_hold_moving_frames: usize,
+    unverified_since_ts: Option<f64>,
+    last_unverified_reprobe_ts: Option<f64>,
 
     annulus_masks: HashMap<usize, Array2<u8>>,
     sift_mm: SiftExtractor,
@@ -2250,6 +2254,10 @@ impl HybridMinimapTracker {
             prev_mm_gray_for_phase: None,
             prev_cone_excl_for_phase: None,
             motion_fallback_frames: 0,
+            anchor_hold_streak: 0,
+            anchor_hold_moving_frames: 0,
+            unverified_since_ts: None,
+            last_unverified_reprobe_ts: None,
             annulus_masks: HashMap::new(),
             sift_mm: SiftExtractor::new(300, 0.012, 15.0),
             sift_ref: SiftExtractor::new(950, 0.011, 15.0),
@@ -3103,6 +3111,21 @@ impl HybridMinimapTracker {
         })
     }
 
+    #[inline]
+    fn clear_unverified_hold(&mut self) {
+        self.anchor_hold_streak = 0;
+        self.anchor_hold_moving_frames = 0;
+        self.unverified_since_ts = None;
+        self.last_unverified_reprobe_ts = None;
+    }
+
+    #[inline]
+    fn is_holding_unverified_pose(&self) -> bool {
+        self.anchor_hold_streak > 0
+            || self.motion_fallback_frames > 0
+            || self.fsm.last_absolute_fix_timestamp.is_none()
+    }
+
     fn reset_layout_tracking_state(&mut self, frame_w: u32, frame_h: u32, is_gamepad: bool) {
         self.active_gamepad_hud = is_gamepad;
         self.hud_frame_size = Some((frame_w, frame_h, is_gamepad));
@@ -3116,6 +3139,7 @@ impl HybridMinimapTracker {
         self.paimon_hidden_live_since_ts = None;
         self.gate.reset_keyframe();
         self.clear_phase_keyframe();
+        self.clear_unverified_hold();
         self.cone_sector_ref = None;
         self.cone_sector_prev = None;
         self.cone_static_streak = 0;
@@ -3153,6 +3177,7 @@ impl HybridMinimapTracker {
             reloc.warmup_map_async(map_id);
         }
         self.motion_fallback_frames = 0;
+        self.clear_unverified_hold();
         self.clear_phase_keyframe();
         self.zoom_regime = ZoomRegime::OpenWorld;
         self.zoom_alt_streak = 0;
@@ -3305,6 +3330,7 @@ impl HybridMinimapTracker {
         self.cone_sector_prev = None;
         self.cone_static_streak = 0;
         self.pending_body_heading = None;
+        self.clear_unverified_hold();
         self.clear_phase_keyframe();
         self.gate.reset_keyframe();
         let method = if reason.contains("paimon") {
@@ -3348,6 +3374,7 @@ impl HybridMinimapTracker {
         self.cone_sector_prev = None;
         self.cone_static_streak = 0;
         self.pending_body_heading = None;
+        self.clear_unverified_hold();
         self.clear_phase_keyframe();
         self.gate.reset_keyframe();
         self.fsm.pause(ts)?;
@@ -3372,6 +3399,9 @@ impl HybridMinimapTracker {
         let (acc, _, reason) = self.fsm.update(&measurement, ts)?;
         if measurement.found && measurement.match_method != "motion" {
             self.motion_fallback_frames = 0;
+            if acc {
+                self.clear_unverified_hold();
+            }
         }
         Ok(self.build_pose(
             ts,
@@ -5459,6 +5489,7 @@ impl HybridMinimapTracker {
         half_ext: f64,
         ppu: f64,
         prewarped: &BTreeMap<i32, (Array2<u8>, Array2<u8>)>,
+        allow_chasm_annulus: bool,
     ) -> FloorScoreOutcome {
         let tpl_sz = mm_t.dim().0;
         let owned_fg_fa;
@@ -5494,15 +5525,20 @@ impl HybridMinimapTracker {
             (&owned_fg_fa.0, &owned_fg_fa.1)
         };
 
-        if !Self::alpha_passes_center_hit(fa.view(), ppu) {
+        let center_hit = Self::alpha_passes_center_hit(fa.view(), ppu);
+        if !center_hit && !allow_chasm_annulus {
             return FloorScoreOutcome::RejectedGeometry;
         }
 
         let mut base_in = vec![false; tpl_sz * tpl_sz];
         let mut cone_in = vec![false; tpl_sz * tpl_sz];
         let mut base_cnt = 0usize;
+        let mut base_ann_cnt = 0usize;
         let mut cone_cnt = 0usize;
         for (idx, &a_val) in fa.iter().enumerate() {
+            if base_ann[idx] {
+                base_ann_cnt += 1;
+            }
             if a_val >= 128 {
                 if base_ann[idx] {
                     base_in[idx] = true;
@@ -5514,7 +5550,7 @@ impl HybridMinimapTracker {
                 }
             }
         }
-        if base_cnt < 40 {
+        if base_cnt < 40 || (!center_hit && base_cnt * 5 < base_ann_cnt) {
             return FloorScoreOutcome::RejectedGeometry;
         }
         let use_cone_for_in = cone_cnt >= 40 && cone_cnt * 2 >= base_cnt;
@@ -5613,10 +5649,24 @@ impl HybridMinimapTracker {
             (in_zncc_raw, z_surf)
         };
 
-        let eligible_from_surface = full_zncc >= 0.35
-            && (in_zncc >= 0.25 || full_zncc >= 0.55)
-            && (in_zncc - surf_in_zncc) >= 0.15
-            && in_l1 <= 55.0;
+        // When gliding over a transparent gap/chasm in an underground overlay (e.g. Map 36
+        // Floor 221 floating cliffs), keep the floor scored ONLY if its opaque cliffs in the
+        // annulus strongly match the live minimap and clearly beat surface terrain; real cave
+        // exits onto surface fail this gate and drop to RejectedGeometry as before.
+        if !center_hit
+            && !(in_zncc >= 0.40 && in_l1 <= 35.0 && (in_zncc - surf_in_zncc) >= 0.15)
+        {
+            return FloorScoreOutcome::RejectedGeometry;
+        }
+
+        let eligible_from_surface = if center_hit {
+            full_zncc >= 0.35
+                && (in_zncc >= 0.25 || full_zncc >= 0.55)
+                && (in_zncc - surf_in_zncc) >= 0.15
+                && in_l1 <= 55.0
+        } else {
+            in_zncc >= 0.45 && in_l1 <= 30.0 && (in_zncc - surf_in_zncc) >= 0.20
+        };
         let score = 0.55 * full_zncc
             + 0.45 * in_zncc
             - 0.35 * (full_l1 / 100.0)
@@ -5709,6 +5759,7 @@ impl HybridMinimapTracker {
             half_ext,
             ppu,
             &empty_prewarped,
+            false,
         )
     }
 
@@ -5852,7 +5903,10 @@ impl HybridMinimapTracker {
             mm_gray
         };
 
-        let probe_spans: &[f64] = if self.span_confirmed {
+        let probe_spans: &[f64] = if self.span_confirmed
+            && !(self.fsm.is_underground
+                && (self.motion_fallback_frames >= 3 || self.anchor_hold_streak >= 3))
+        {
             &[self.confirmed_span_world]
         } else {
             &[self.config.city_span_world, self.config.open_world_span_world]
@@ -5943,6 +5997,8 @@ impl HybridMinimapTracker {
                 } else {
                     rec.floor_short.clone()
                 };
+                let is_cur_ug_floor =
+                    self.fsm.is_underground && self.fsm.floor_id == Some(rec.floor_id);
                 if let FloorScoreOutcome::Scored(ev) = self.score_ug_floor_composite(
                     mm_t.view(),
                     has_surf,
@@ -5959,8 +6015,9 @@ impl HybridMinimapTracker {
                     half_ext,
                     ppu,
                     &prewarped,
+                    is_cur_ug_floor,
                 ) {
-                    span_peak_zncc = span_peak_zncc.max(ev.full_zncc);
+                    span_peak_zncc = span_peak_zncc.max(ev.full_zncc.max(ev.in_zncc));
                     evals.push(ev);
                 }
             }
@@ -5982,9 +6039,26 @@ impl HybridMinimapTracker {
         let cur_score = cur_eval.map_or(-1.0, |e| e.score);
         let cur_missing_center = self.fsm.is_underground && cur_eval.is_none();
 
+        let ug_target_photo_ok = |ev: &FloorEval| -> bool {
+            ev.in_l1 <= 55.0
+                && (ev.full_zncc >= 0.30
+                    || (ev.in_zncc >= 0.50
+                        && ev.in_l1 <= 30.0
+                        && (ev.in_zncc - ev.surf_in_zncc) >= 0.25))
+        };
+
         let mut best_hyp: Option<&FloorEval> = None;
         for ev in &best_span_evals {
             if !self.fsm.is_underground && ev.is_ug && !ev.eligible_from_surface {
+                continue;
+            }
+            // Never let a non-matching opaque decoy underground floor (e.g. Map 36 B3) win a
+            // UG -> UG transition even when cur_missing_center is true.
+            if self.fsm.is_underground
+                && ev.is_ug
+                && ev.floor_id != self.fsm.floor_id
+                && !ug_target_photo_ok(ev)
+            {
                 continue;
             }
             if best_hyp.is_none_or(|b| ev.score > b.score) {
@@ -6010,14 +6084,12 @@ impl HybridMinimapTracker {
             self.direct_floor_streak = 0;
             return false;
         }
-        if winner.is_ug && self.fsm.is_underground {
-            // Switching between two underground floors must show real improvement over current.
-            let _ = (winner.surf_in_zncc, winner.in_zncc);
-            if winner.full_zncc < 0.30 && !cur_missing_center {
-                self.direct_floor_cand = None;
-                self.direct_floor_streak = 0;
-                return false;
-            }
+        if winner.is_ug && self.fsm.is_underground && !ug_target_photo_ok(winner) {
+            // Switching between two underground floors must always pass photometric match,
+            // even when cur_missing_center is true.
+            self.direct_floor_cand = None;
+            self.direct_floor_streak = 0;
+            return false;
         }
 
         let in_grace = self.is_within_map_m_grace(wx, wy, ts);
@@ -6053,8 +6125,12 @@ impl HybridMinimapTracker {
             return false;
         }
 
+        let was_ug = self.fsm.is_underground;
         self.fsm
             .set_floor(winner.is_ug, winner.floor_id, &winner.floor_name);
+        if winner.is_ug != was_ug {
+            self.span_confirmed = false;
+        }
         self.map_m_floor_grace_until_ts = None;
         self.direct_floor_cand = None;
         self.direct_floor_streak = 0;
@@ -6308,6 +6384,13 @@ impl HybridMinimapTracker {
                 (false, Array2::<u8>::zeros((tpl_sz, tpl_sz)), 0.0, -1.0)
             };
 
+            let ug_cand_photo_ok = |ev: &FloorEval| -> bool {
+                ev.in_l1 <= 55.0
+                    && (ev.full_zncc >= 0.30
+                        || (ev.in_zncc >= 0.50
+                            && ev.in_l1 <= 30.0
+                            && (ev.in_zncc - ev.surf_in_zncc) >= 0.25))
+            };
             let (allow, effective_in_grace) = if cur_is_ug && cand.is_ug {
                 match (cur_floor_id, cand.floor_id) {
                     (Some(cur_fid), Some(cand_fid)) => {
@@ -6327,6 +6410,7 @@ impl HybridMinimapTracker {
                             half_ext,
                             ppu,
                             &empty_prewarped,
+                            cand.ninl >= 8,
                         );
                         if matches!(cand_out, FloorScoreOutcome::RejectedGeometry) {
                             (false, cand_in_grace)
@@ -6347,13 +6431,14 @@ impl HybridMinimapTracker {
                                 half_ext,
                                 ppu,
                                 &empty_prewarped,
+                                true,
                             );
                             match (cur_out, cand_out) {
                                 (
                                     FloorScoreOutcome::Scored(cur_ev),
                                     FloorScoreOutcome::Scored(cand_ev),
                                 ) => (
-                                    cand_ev.full_zncc >= 0.30
+                                    ug_cand_photo_ok(&cand_ev)
                                         && cand_ev.score >= cur_ev.score + req_photo_margin,
                                     cand_in_grace,
                                 ),
@@ -6364,11 +6449,11 @@ impl HybridMinimapTracker {
                                 (
                                     FloorScoreOutcome::RejectedGeometry,
                                     FloorScoreOutcome::Scored(cand_ev),
-                                ) => (cand_ev.full_zncc >= 0.30, false),
+                                ) => (ug_cand_photo_ok(&cand_ev), false),
                                 (
                                     FloorScoreOutcome::Unavailable,
                                     FloorScoreOutcome::Scored(cand_ev),
-                                ) => (cand_ev.full_zncc >= 0.30, cand_in_grace),
+                                ) => (ug_cand_photo_ok(&cand_ev), cand_in_grace),
                                 (
                                     FloorScoreOutcome::RejectedGeometry,
                                     FloorScoreOutcome::Unavailable,
@@ -6401,6 +6486,7 @@ impl HybridMinimapTracker {
                         half_ext,
                         ppu,
                         &empty_prewarped,
+                        true,
                     );
                     match cur_out {
                         FloorScoreOutcome::Scored(cur_ev) if has_surf => (
@@ -6431,6 +6517,7 @@ impl HybridMinimapTracker {
                         half_ext,
                         ppu,
                         &empty_prewarped,
+                        cand.ninl >= 8,
                     );
                     match cand_out {
                         FloorScoreOutcome::RejectedGeometry => (false, cand_in_grace),
@@ -6496,6 +6583,7 @@ impl HybridMinimapTracker {
         self.direct_floor_cand = None;
         self.direct_floor_streak = 0;
         self.motion_fallback_frames = 0;
+        self.clear_unverified_hold();
         self.consecutive_sift_misses = 0;
         self.sift_interframe_budget = 0;
         self.just_resumed_from_pause = false;
@@ -6711,6 +6799,7 @@ impl HybridMinimapTracker {
         (best_wx, best_wy, best_corr, match_method, zoom_pending_switch)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn try_global_teyvat_relocate(
         &mut self,
@@ -6890,6 +6979,7 @@ impl HybridMinimapTracker {
         self.just_resumed_from_pause = false;
         self.resume_frames_left = 0;
         self.motion_fallback_frames = 0;
+        self.clear_unverified_hold();
         self.consecutive_sift_misses = 0;
         self.sift_interframe_budget = 0;
         self.pending_layer_key = None;
@@ -6934,6 +7024,129 @@ impl HybridMinimapTracker {
             true,
             p_score,
             gninl,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_anchor_hold(
+        &mut self,
+        map_id: i32,
+        anchor_x: f64,
+        anchor_y: f64,
+        is_ug: bool,
+        mm_gray: ArrayView2<'_, u8>,
+        mm_bgr_opt: Option<ArrayView3<'_, u8>>,
+        kp_m: &[KeyPoint],
+        des_m: &[[f32; 128]],
+        mm_sz: usize,
+        cone_excl: f64,
+        ts: f64,
+        p_score: f64,
+        is_stationary_reprobe: bool,
+        t_match_start: Instant,
+    ) -> CvResult<MinimapPose> {
+        self.anchor_hold_streak = self.anchor_hold_streak.saturating_add(1);
+        if !is_stationary_reprobe {
+            self.anchor_hold_moving_frames = self.anchor_hold_moving_frames.saturating_add(1);
+        }
+        let hold_since = *self.unverified_since_ts.get_or_insert(ts);
+
+        // Unlock potentially stale zoom span (e.g. city 180w left over from underground/city)
+        // after sustained hold so subsequent SIFT/Sobel/layer probes evaluate both regimes.
+        if self.anchor_hold_streak >= 3 {
+            self.span_confirmed = false;
+        }
+
+        // Periodically run direct composite floor verification while held underground so
+        // leaving a cave drops back to surface (G) even when SIFT/Sobel misses at the stale pose.
+        if is_ug
+            && self.anchor_hold_streak >= 3
+            && (self.anchor_hold_streak.is_multiple_of(3) || self.direct_floor_streak > 0)
+        {
+            let cone_opt = if self.minimap_mode == MinimapMode::LockDirection {
+                self.cone_mask_heading()
+            } else {
+                None
+            };
+            if self.verify_active_floor_composite_with_bgr(
+                mm_gray,
+                mm_bgr_opt,
+                map_id,
+                anchor_x,
+                anchor_y,
+                cone_opt,
+                ts,
+                false,
+            ) {
+                self.motion_fallback_frames = 0;
+                self.consecutive_sift_misses = 0;
+                self.clear_unverified_hold();
+                self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
+                return Ok(self.build_pose(
+                    ts,
+                    false,
+                    "layer_switch_composite",
+                    Some(format!("layer_switch_{}", self.fsm.floor_name)),
+                    true,
+                    p_score,
+                    0,
+                ));
+            }
+        }
+
+        // Try global relocation (throttled internally by global_next_allowed_ts) once held long
+        // enough to suspect a genuine position mismatch rather than a brief low-texture patch.
+        if self.anchor_hold_streak >= 4
+            && let Some(glob_pose) = self.try_global_relocate(
+                map_id,
+                mm_gray,
+                mm_bgr_opt,
+                Some(kp_m),
+                Some(des_m),
+                mm_sz,
+                ts,
+                p_score,
+                cone_excl,
+                t_match_start,
+            )
+        {
+            return Ok(glob_pose);
+        }
+
+        // Bounded hold: if minimap content keeps changing without any match for at least
+        // `lost_timeout_seconds`, drop any latched underground floor and transition to Lost
+        // instead of holding a stale low-confidence pose indefinitely.
+        if self.anchor_hold_moving_frames >= 8
+            && (ts - hold_since) >= self.config.lost_timeout_seconds
+        {
+            self.fsm.set_floor(false, None, "G");
+            self.manual_floor_lock = None;
+            self.span_confirmed = false;
+            self.clear_phase_keyframe();
+            self.clear_unverified_hold();
+            self.fsm.force_lost(ts)?;
+            self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
+            return Ok(self.build_pose(
+                ts,
+                false,
+                "anchor_hold_timeout",
+                Some("anchor_hold_timeout".to_owned()),
+                false,
+                p_score,
+                0,
+            ));
+        }
+
+        self.fsm.touch_stationary(ts)?;
+        self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
+        Ok(self.build_pose(
+            ts,
+            false,
+            "anchor_hold",
+            Some("low_texture_hold".to_owned()),
+            false,
+            p_score,
+            0,
         ))
     }
 
@@ -7482,7 +7695,22 @@ impl HybridMinimapTracker {
             }
         }
 
+        let is_stationary_reprobe = terrain_stationary
+            && !self.long_pause_pending
+            && self.fsm.state == TrackerState::Tracking
+            && self.fsm.x.is_some()
+            && self.is_holding_unverified_pose()
+            && (self.pending_layer_score > 0
+                || self.direct_floor_streak > 0
+                || self
+                    .last_unverified_reprobe_ts
+                    .is_none_or(|t0| (ts - t0) >= 0.40));
+        if is_stationary_reprobe {
+            self.last_unverified_reprobe_ts = Some(ts);
+        }
+
         if terrain_stationary
+            && !is_stationary_reprobe
             && !self.long_pause_pending
             && self.fsm.state == TrackerState::Tracking
             && self.fsm.x.is_some()
@@ -7530,6 +7758,7 @@ impl HybridMinimapTracker {
                         let _ = self.fsm.settle_position(wx, wy, sc.clamp(0.0, 1.0), ts);
                         self.last_zoom_tier = z_tier;
                         self.motion_fallback_frames = 0;
+                        self.clear_unverified_hold();
                         self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((wx, wy)));
                         let cam_for_kf = self.cone_mask_heading();
                         if let Some(bgr) = mm_bgr_opt {
@@ -7635,28 +7864,29 @@ impl HybridMinimapTracker {
                 };
                 let (acc, _, reason) = self.fsm.update(&meas, ts)?;
                 if acc {
+                    self.clear_unverified_hold();
                     self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((g_wx, g_wy)));
                 } else {
                     self.clear_phase_keyframe();
                 }
                 return Ok(self.build_pose(ts, false, "global", reason, acc, p_score, 0));
             }
-            if matches!(self.fsm.map_id, None | Some(2)) {
-                let mm_sz = mm_gray.dim().0.min(mm_gray.dim().1);
-                if let Some(cold_pose) = self.try_global_teyvat_relocate(
-                    mm_gray,
-                    mm_bgr_opt,
-                    None,
-                    None,
-                    mm_sz,
-                    ts,
-                    p_score,
-                    cone_excl,
-                    Instant::now(),
-                ) {
-                    self.matcher_calls += 1;
-                    return Ok(cold_pose);
-                }
+            let target_mid = self.fsm.map_id.unwrap_or(2);
+            let mm_sz = mm_gray.dim().0.min(mm_gray.dim().1);
+            if let Some(cold_pose) = self.try_global_relocate(
+                target_mid,
+                mm_gray,
+                mm_bgr_opt,
+                None,
+                None,
+                mm_sz,
+                ts,
+                p_score,
+                cone_excl,
+                Instant::now(),
+            ) {
+                self.matcher_calls += 1;
+                return Ok(cold_pose);
             }
             self.seed_phase_keyframe_lazy(mm_gray, cone_excl, None);
             let (_, _, reason) = self.fsm.update(
@@ -7806,6 +8036,7 @@ impl HybridMinimapTracker {
                     let (mut acc, _, reason) = self.fsm.update(&meas, ts)?;
                     if acc {
                         self.stationary_settled = false;
+                        self.clear_unverified_hold();
                         self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((wx, wy)));
                     } else {
                         self.clear_phase_keyframe();
@@ -7929,7 +8160,7 @@ impl HybridMinimapTracker {
             self.pending_layer_score = 0;
         } else if self.ug_provider.is_some()
             && self.config.enable_auto_layer
-            && Self::should_probe_candidate_layers_step5b(
+            && (Self::should_probe_candidate_layers_step5b(
                 sift_res.is_none(),
                 cur_ninl,
                 self.just_resumed_from_pause,
@@ -7938,7 +8169,9 @@ impl HybridMinimapTracker {
                 is_ug,
                 self.motion_fallback_frames,
                 self.layer_probe_tick,
-            )
+            ) || (sift_res.is_none()
+                && self.anchor_hold_streak >= 1
+                && self.layer_probe_tick.is_multiple_of(2)))
         {
             cell_cache_dirty = true;
             if let Some(layer_pose) = self.probe_candidate_layers(
@@ -7998,6 +8231,7 @@ impl HybridMinimapTracker {
             if (was_resumed && dist_from_anchor > 55.0 && ninl >= 7) || tier2_reacquire {
                 self.sift_interframe_budget = 0;
                 self.stationary_settled = true;
+                self.clear_unverified_hold();
                 let fname = self.fsm.floor_name.clone();
                 self.fsm
                     .set_anchor(map_id, wx, wy, ts, is_ug, floor_id, &fname)?;
@@ -8041,6 +8275,7 @@ impl HybridMinimapTracker {
             let (acc, _, reason) = self.fsm.update(&meas, ts)?;
             if acc {
                 self.stationary_settled = false;
+                self.clear_unverified_hold();
                 self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((wx, wy)));
             } else {
                 self.clear_phase_keyframe();
@@ -8284,6 +8519,7 @@ impl HybridMinimapTracker {
                 let (acc, _, reason) = self.fsm.update(&meas, ts)?;
                 if acc {
                     self.stationary_settled = false;
+                    self.clear_unverified_hold();
                     self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((wx, wy)));
                 } else {
                     self.clear_phase_keyframe();
@@ -8435,6 +8671,7 @@ impl HybridMinimapTracker {
             let (acc, _, reason) = self.fsm.update(&meas, ts)?;
             if acc {
                 self.stationary_settled = false;
+                self.clear_unverified_hold();
                 self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((wx, wy)));
             } else {
                 self.clear_phase_keyframe();
@@ -8544,6 +8781,7 @@ impl HybridMinimapTracker {
                 let (acc, _, reason) = self.fsm.update(&meas, ts)?;
                 if acc {
                     self.stationary_settled = false;
+                    self.clear_unverified_hold();
                     self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((l_wx, l_wy)));
                 } else {
                     self.clear_phase_keyframe();
@@ -8562,6 +8800,7 @@ impl HybridMinimapTracker {
                 )?;
                 if self.fsm.state == TrackerState::Lost {
                     self.clear_phase_keyframe();
+                    self.clear_unverified_hold();
                 } else {
                     self.seed_phase_keyframe_lazy(mm_gray, cone_excl, None);
                 }
@@ -8581,6 +8820,11 @@ impl HybridMinimapTracker {
         // 7. Bounded Dual-Space Keyframe phaseCorrelate fallback + Peak Veto
         if self.pending_layer_score > 0 && cur_ninl == 0 {
             self.clear_phase_keyframe();
+            self.anchor_hold_streak = self.anchor_hold_streak.saturating_add(1);
+            if !is_stationary_reprobe {
+                self.anchor_hold_moving_frames = self.anchor_hold_moving_frames.saturating_add(1);
+            }
+            self.unverified_since_ts.get_or_insert(ts);
             self.fsm.touch_stationary(ts)?;
             self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
             return Ok(self.build_pose(
@@ -8633,21 +8877,28 @@ impl HybridMinimapTracker {
             self.clear_phase_keyframe();
             self.prev_mm_gray_for_phase = Some(mm_gray.to_owned());
             self.prev_cone_excl_for_phase = Some(cone_excl);
-            self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
             if self.config.hold_on_phase_exhausted {
-                self.fsm.touch_stationary(ts)?;
-                return Ok(self.build_pose(
+                return self.handle_anchor_hold(
+                    map_id,
+                    anchor_x,
+                    anchor_y,
+                    is_ug,
+                    mm_gray,
+                    mm_bgr_opt,
+                    &kp_m,
+                    &des_m,
+                    mm_sz,
+                    cone_excl,
                     ts,
-                    false,
-                    "anchor_hold",
-                    Some("low_texture_hold".to_owned()),
-                    false,
                     p_score,
-                    0,
-                ));
+                    is_stationary_reprobe,
+                    t_match_start,
+                );
             }
             self.manual_floor_lock = None;
+            self.clear_unverified_hold();
             self.fsm.force_lost(ts)?;
+            self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
             return Ok(self.build_pose(
                 ts,
                 false,
@@ -8667,6 +8918,7 @@ impl HybridMinimapTracker {
         let reason: Option<String>;
         if let Some(est) = phase_res {
             self.motion_fallback_frames += 1;
+            self.unverified_since_ts.get_or_insert(ts);
             match_method = "motion".to_owned();
             let meas = PoseMeasurement {
                 found: true,
@@ -8688,6 +8940,39 @@ impl HybridMinimapTracker {
                 {
                     self.promote_phase_keyframe(cp, est.world_x, est.world_y);
                 }
+                let cone_opt = if self.minimap_mode == MinimapMode::LockDirection {
+                    self.cone_mask_heading()
+                } else {
+                    None
+                };
+                if is_ug
+                    && (self.motion_fallback_frames.is_multiple_of(3)
+                        || self.direct_floor_streak > 0)
+                    && self.verify_active_floor_composite_with_bgr(
+                        mm_gray,
+                        mm_bgr_opt,
+                        map_id,
+                        est.world_x,
+                        est.world_y,
+                        cone_opt,
+                        ts,
+                        false,
+                    )
+                {
+                    self.motion_fallback_frames = 0;
+                    self.consecutive_sift_misses = 0;
+                    self.clear_unverified_hold();
+                    self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
+                    return Ok(self.build_pose(
+                        ts,
+                        false,
+                        "layer_switch_composite",
+                        Some(format!("layer_switch_{}", self.fsm.floor_name)),
+                        true,
+                        p_score,
+                        0,
+                    ));
+                }
             }
             reason = rsn;
         } else {
@@ -8702,9 +8987,22 @@ impl HybridMinimapTracker {
                 && self.fsm.state == TrackerState::Tracking
                 && self.fsm.x.is_some()
             {
-                self.fsm.touch_stationary(ts)?;
-                match_method = "anchor_hold".to_owned();
-                reason = Some("low_texture_hold".to_owned());
+                return self.handle_anchor_hold(
+                    map_id,
+                    anchor_x,
+                    anchor_y,
+                    is_ug,
+                    mm_gray,
+                    mm_bgr_opt,
+                    &kp_m,
+                    &des_m,
+                    mm_sz,
+                    cone_excl,
+                    ts,
+                    p_score,
+                    is_stationary_reprobe,
+                    t_match_start,
+                );
             } else {
                 match_method = "none".to_owned();
                 (_, _, reason) = self.fsm.update(
@@ -8717,6 +9015,7 @@ impl HybridMinimapTracker {
                 )?;
                 if self.fsm.state == TrackerState::Lost {
                     self.clear_phase_keyframe();
+                    self.clear_unverified_hold();
                 }
             }
         }
@@ -13382,6 +13681,559 @@ mod tests {
         assert_ne!(
             pose3.match_method, "stationary_skip",
             "real 4px terrain displacement under low border coherence must break stationary_skip"
+        );
+    }
+
+    #[test]
+    fn verify_active_floor_composite_keeps_chasm_active_floor_and_rejects_opaque_decoy_floor() {
+        // Reproduces diag_20261210_142433 (Map 36 Floor 221 chasm vs opaque Floor 223 B3):
+        // Part A: Player glides over a transparent chasm (center alpha == 0) between two cliffs
+        //         of active Floor 221 while solid-opaque Floor 223 (B3) overlaps with dark void.
+        //         Tracker must stay on Floor 221 and NEVER switch to non-matching Floor 223 or G.
+        // Part B: Player actually leaves the underground floor onto bright surface terrain ->
+        //         tracker must cleanly drop back to Surface G.
+        let tmp = TempDirGuard::new("gh_mt_map36_chasm_floor");
+        let mut surf_raster = Array2::<u8>::from_elem((1024, 1024), 52);
+        // Surface around (1024, 1024) is mostly dark void (Map 36 sky void); add textured surface
+        // patch at (400, 400) for Part B cave-exit verification.
+        let surf_textured = build_textured_gray(256, 256, 0.21, 0.17, 0.4);
+        for y in 0..256 {
+            for x in 0..256 {
+                surf_raster[[72 + y, 72 + x]] = surf_textured[[y, x]];
+            }
+        }
+        let mut terrain = BTreeMap::new();
+        terrain.insert(
+            36,
+            Arc::new(TerrainRaster {
+                gray: surf_raster,
+                meta: [0.0, 0.0, -1.0, 0.0, 0.0],
+            }),
+        );
+        let cache = Arc::new(
+            LruTerrainTileCache::from_config(TileCacheConfig {
+                max_tiles: 16,
+                tile_size: 256,
+                npz_path: None,
+                use_default_npz: false,
+                disk_cache_dir: Some(tmp.0.join("tiles")),
+                terrain_data: terrain,
+                tile_provider: None,
+                async_fetch: false,
+            })
+            .unwrap(),
+        );
+
+        let mm_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "36": {
+                    "id": 36,
+                    "name": "Ancient Sacred Mountain",
+                    "point_groups": [{
+                        "id": 164,
+                        "map_id": 36,
+                        "name": "",
+                        "floors": [
+                            {
+                                "id": 221,
+                                "floor_name": "Dragons Residence",
+                                "floor_short": "B1",
+                                "index": 0,
+                                "overlay": {"url": "https://x/221.png", "l_x": 0.0, "l_y": 0.0, "r_x": 2048.0, "r_y": 2048.0}
+                            },
+                            {
+                                "id": 223,
+                                "floor_name": "Heart",
+                                "floor_short": "B3",
+                                "index": 1,
+                                "overlay": {"url": "https://x/223.png", "l_x": 0.0, "l_y": 0.0, "r_x": 2048.0, "r_y": 2048.0}
+                            }
+                        ]
+                    }]
+                }
+            }
+        }"#;
+        let db = Arc::new(MultimapDb::from_json_str(mm_json).unwrap());
+
+        // Floor 221: textured cliffs on left & right of x=1024 with a 44w-wide transparent chasm
+        // centered at x=1024 (alpha=0 at center, ~60% opaque in the 180w minimap annulus).
+        // Around (400, 400) for Part B, also transparent at center with opaque edge far out.
+        let pat_221 = build_textured_gray(512, 512, 0.27, 0.31, 0.9);
+        let png_221 = make_rgba_png_from_fn(512, 512, |x, y| {
+            let wx = (x as f64) * 4.0;
+            let in_chasm = (wx - 1024.0).abs() <= 22.0;
+            let in_part_b_outside = (wx - 400.0).abs() <= 35.0;
+            if in_chasm || in_part_b_outside {
+                [0, 0, 0, 0]
+            } else {
+                let v = pat_221[[y as usize, x as usize]];
+                [v, v, v, 255]
+            }
+        });
+        // Decoy Floor 223 (B3): solid opaque dark disk everywhere with weak unrelated ripples.
+        let png_223 = make_rgba_png_from_fn(512, 512, |x, y| {
+            let v = (42 + ((x * 3 + y * 7) % 10)) as u8;
+            [v, v, v, 255]
+        });
+
+        let mut overlays = HashMap::new();
+        overlays.insert((36, 164, 221), png_221);
+        overlays.insert((36, 164, 223), png_223);
+
+        let mut tracker = HybridMinimapTracker::new(cache, MinimapTrackerConfig::production_defaults())
+            .unwrap()
+            .with_multimap_db(db)
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays }));
+        tracker.span_confirmed = true;
+        tracker.confirmed_span_world = 180.0;
+
+        // Live minimap over the Floor 221 chasm at (1024, 1024): exact Floor 221 composite.
+        let (comp_221, _, _) =
+            tracker.extract_ug_composite_patch(36, 221, 1024.0, 1024.0, 90.0, 1.0);
+        let mm_chasm = comp_221.unwrap();
+
+        tracker
+            .fsm
+            .set_anchor(36, 1024.0, 1024.0, 1.0, true, Some(221), "B1")
+            .unwrap();
+        for k in 0..5 {
+            let switched = tracker.verify_active_floor_composite(
+                mm_chasm.view(),
+                36,
+                1024.0,
+                1024.0,
+                None,
+                1.2 + k as f64 * 0.2,
+                false,
+            );
+            assert!(
+                !switched,
+                "tick {k}: gliding over Floor 221 chasm must NOT switch to {:?} (ug={})",
+                tracker.fsm.floor_id,
+                tracker.fsm.is_underground
+            );
+        }
+        assert!(tracker.fsm.is_underground);
+        assert_eq!(tracker.fsm.floor_id, Some(221));
+
+        // Part B: Leaving underground onto textured surface at (400, 400) where live minimap shows
+        // real surface terrain (not Floor 221 or B3) -> must drop cleanly to Surface G.
+        let (surf_patch, _) = tracker
+            .tile_cache
+            .extract_local_patch(36, 400.0, 400.0, 90.0, 1.0);
+        let mm_surface = surf_patch.unwrap();
+        tracker
+            .fsm
+            .set_anchor(36, 400.0, 400.0, 5.0, true, Some(221), "B1")
+            .unwrap();
+        let mut dropped = false;
+        for k in 0..5 {
+            if tracker.verify_active_floor_composite(
+                mm_surface.view(),
+                36,
+                400.0,
+                400.0,
+                None,
+                5.2 + k as f64 * 0.2,
+                false,
+            ) {
+                dropped = true;
+                break;
+            }
+        }
+        assert!(dropped, "leaving underground onto surface terrain must drop floor to G");
+        assert!(!tracker.fsm.is_underground);
+        assert_eq!(tracker.fsm.floor_id, None);
+    }
+
+    #[test]
+    fn stationary_skip_reprobes_unverified_anchor_hold_and_recovers_floor_and_position() {
+        // Reproduces diag_20261210_142557:
+        // Tracker sits on a stale wrong pose on Surface G (98w off from true position on Floor 221)
+        // in anchor_hold (unverified pose), then the player stands completely still.
+        // Stationary fast-path must periodically re-probe while holding an unverified pose and
+        // recover Floor 221 + true position via probe_candidate_layers instead of staying frozen.
+        let tmp = TempDirGuard::new("gh_mt_map36_stationary_reprobe");
+        let surf_raster = Array2::<u8>::from_elem((1024, 1024), 48);
+        let mut terrain = BTreeMap::new();
+        terrain.insert(
+            36,
+            Arc::new(TerrainRaster {
+                gray: surf_raster,
+                meta: [0.0, 0.0, -1.0, 0.0, 0.0],
+            }),
+        );
+        let cache = Arc::new(
+            LruTerrainTileCache::from_config(TileCacheConfig {
+                max_tiles: 16,
+                tile_size: 256,
+                npz_path: None,
+                use_default_npz: false,
+                disk_cache_dir: Some(tmp.0.join("tiles")),
+                terrain_data: terrain,
+                tile_provider: None,
+                async_fetch: false,
+            })
+            .unwrap(),
+        );
+        let mm_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "36": {
+                    "id": 36,
+                    "name": "Ancient Sacred Mountain",
+                    "point_groups": [{
+                        "id": 164,
+                        "map_id": 36,
+                        "name": "",
+                        "floors": [{
+                            "id": 221,
+                            "floor_name": "Dragons Residence",
+                            "floor_short": "B1",
+                            "index": 0,
+                            "overlay": {"url": "https://x/221.png", "l_x": 600.0, "l_y": 600.0, "r_x": 1400.0, "r_y": 1400.0}
+                        }]
+                    }]
+                }
+            }
+        }"#;
+        let db = Arc::new(MultimapDb::from_json_str(mm_json).unwrap());
+
+        // Rich multi-scale SIFT-friendly texture on Floor 221 (800x800, 1 px/world unit).
+        let mut pat_221 = build_textured_gray(800, 800, 0.13, 0.17, 0.3);
+        for by in (20..780).step_by(28) {
+            for bx in (20..780).step_by(28) {
+                let h = ((bx * 73 + by * 151) ^ (bx * by)) % 97;
+                let rad = 3 + (h % 5);
+                let val = if h % 2 == 0 { 230u8 } else { 28u8 };
+                for dy in 0..rad {
+                    for dx in 0..rad {
+                        pat_221[[by + dy, bx + dx]] = val;
+                    }
+                }
+            }
+        }
+        let png_221 = make_rgba_png_from_fn(800, 800, |x, y| {
+            let v = pat_221[[y as usize, x as usize]];
+            [v, v, v, 255]
+        });
+        let mut overlays = HashMap::new();
+        overlays.insert((36, 164, 221), png_221);
+
+        let mut tracker = HybridMinimapTracker::new(cache, MinimapTrackerConfig::production_defaults())
+            .unwrap()
+            .with_multimap_db(db)
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays }));
+
+        // True player pose: (1068, 992) on Floor 221 at span=180w (98w east of wrong anchor (970, 1000)).
+        let (true_x, true_y) = (1068.0, 992.0);
+        let (wrong_x, wrong_y) = (970.0, 1000.0);
+        let (mm_true_patch, _, _) =
+            tracker.extract_ug_composite_patch(36, 221, true_x, true_y, 90.0, 1.0);
+        let mm_still = make_circular_minimap_from_gray(
+            resize_u8(mm_true_patch.unwrap().view(), 218, 218, Interpolation::Linear)
+                .unwrap()
+                .view(),
+        );
+
+        // Start anchored at wrong position on Surface G (after grace expires).
+        tracker
+            .set_manual_anchor(36, wrong_x, wrong_y, false, None, "G", false, Some(1.0))
+            .unwrap();
+
+        let mut last_pose = None;
+        for step_i in 0..18 {
+            let ts = 5.0 + step_i as f64 * 0.5;
+            let pose = tracker
+                .step_array3(Some(mm_still.view()), Some(ts), None)
+                .unwrap();
+            last_pose = Some(pose);
+            if tracker.fsm.is_underground && tracker.fsm.floor_id == Some(221) {
+                break;
+            }
+        }
+        let p = last_pose.unwrap();
+        assert!(
+            p.is_underground && p.floor_id == Some(221),
+            "stationary unverified anchor_hold must re-probe and recover Floor 221 (got ug={} fid={:?} method={} pos=({:?},{:?}))",
+            p.is_underground,
+            p.floor_id,
+            p.match_method,
+            p.world_x,
+            p.world_y
+        );
+        let err = (p.world_x.unwrap() - true_x).hypot(p.world_y.unwrap() - true_y);
+        assert!(
+            err < 12.0,
+            "recovered Floor 221 pose must match true position within 12w, got err={err:.2}w"
+        );
+    }
+
+    #[test]
+    fn sustained_anchor_hold_drops_latched_underground_and_times_out_on_changing_unmatchable_frames() {
+        // Part A: Leaving underground onto open-world (360w) surface while stuck in anchor_hold at
+        //         stale city span (180w) must unlock span_confirmed and drop floor back to G.
+        let tmp = TempDirGuard::new("gh_mt_sustained_hold_recover");
+        let surf_raster = build_textured_gray(1024, 1024, 0.19, 0.23, 0.7);
+        let mut terrain = BTreeMap::new();
+        terrain.insert(
+            36,
+            Arc::new(TerrainRaster {
+                gray: surf_raster.clone(),
+                meta: [0.0, 0.0, -1.0, 0.0, 0.0],
+            }),
+        );
+        let cache = Arc::new(
+            LruTerrainTileCache::from_config(TileCacheConfig {
+                max_tiles: 16,
+                tile_size: 256,
+                npz_path: None,
+                use_default_npz: false,
+                disk_cache_dir: Some(tmp.0.join("tiles")),
+                terrain_data: terrain,
+                tile_provider: None,
+                async_fetch: false,
+            })
+            .unwrap(),
+        );
+        let mm_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "36": {
+                    "id": 36,
+                    "name": "Ancient Sacred Mountain",
+                    "point_groups": [{
+                        "id": 164,
+                        "map_id": 36,
+                        "name": "",
+                        "floors": [{
+                            "id": 223,
+                            "floor_name": "Heart",
+                            "floor_short": "B3",
+                            "index": 0,
+                            "overlay": {"url": "https://x/223.png", "l_x": 600.0, "l_y": 600.0, "r_x": 1400.0, "r_y": 1400.0}
+                        }]
+                    }]
+                }
+            }
+        }"#;
+        let db = Arc::new(MultimapDb::from_json_str(mm_json).unwrap());
+        let png_223 = make_rgba_png_from_fn(400, 400, |x, y| {
+            let v = (40 + ((x * 5 + y * 3) % 8)) as u8;
+            [v, v, v, 255]
+        });
+        let mut overlays = HashMap::new();
+        overlays.insert((36, 164, 223), png_223);
+
+        let mut cfg = MinimapTrackerConfig::production_defaults();
+        cfg.sift_min_inliers = 999; // force Sobel + composite path (simulates sparse sky islands)
+        cfg.lost_timeout_seconds = 6.0;
+        let mut tracker = HybridMinimapTracker::new(Arc::clone(&cache), cfg.clone())
+            .unwrap()
+            .with_multimap_db(Arc::clone(&db))
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays: overlays.clone() }));
+
+        // Anchor underground on B3 with stale city span (180w), then feed open-world (360w) surface frames.
+        tracker
+            .set_manual_anchor(36, 1024.0, 1024.0, true, Some(223), "B3", false, Some(1.0))
+            .unwrap();
+        tracker.span_confirmed = true;
+        tracker.confirmed_span_world = 180.0;
+        tracker.zoom_regime = ZoomRegime::City;
+
+        let mut dropped_to_surface = false;
+        for step_i in 0..16 {
+            let ts = 5.0 + step_i as f64 * 0.25;
+            let wx = 1024.0 + step_i as f64 * 2.0;
+            let (sp, _) = tracker
+                .tile_cache
+                .extract_local_patch(36, wx, 1024.0, 180.0, 0.5);
+            let mm = make_circular_minimap_from_gray(
+                resize_u8(sp.unwrap().view(), 218, 218, Interpolation::Linear)
+                    .unwrap()
+                    .view(),
+            );
+            let pose = tracker
+                .step_array3(Some(mm.view()), Some(ts), None)
+                .unwrap();
+            if !pose.is_underground {
+                dropped_to_surface = true;
+                break;
+            }
+        }
+        assert!(
+            dropped_to_surface,
+            "leaving underground onto open-world (360w) surface while latched on B3 at city span must drop to G"
+        );
+
+        // Part B: Continuously changing unmatchable frames must NOT stay in Tracking anchor_hold
+        //         indefinitely past lost_timeout_seconds; short holds (< lost_timeout_seconds) still hold.
+        let mut tracker_b = HybridMinimapTracker::new(cache, cfg)
+            .unwrap()
+            .with_multimap_db(db)
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays }));
+        tracker_b
+            .set_manual_anchor(36, 1024.0, 1024.0, true, Some(223), "B3", false, Some(1.0))
+            .unwrap();
+
+        // Feed distinct changing noise frames that never match any terrain (and defeat phaseCorrelate).
+        let mut held_short = false;
+        let mut became_lost = false;
+        for step_i in 0..45 {
+            let ts = 5.0 + step_i as f64 * 0.25; // spans 0..11s > lost_timeout_seconds (6.0s)
+            let phase_shift = step_i as f64 * 1.73;
+            let unmatchable = build_textured_gray(218, 218, 0.41 + 0.03 * (step_i % 5) as f64, 0.37, phase_shift);
+            let mm = make_circular_minimap_from_gray(unmatchable.view());
+            let pose = tracker_b
+                .step_array3(Some(mm.view()), Some(ts), None)
+                .unwrap();
+            if step_i == 6 {
+                // At 1.5s (< 6.0s timeout), short hold must remain Tracking.
+                held_short = pose.state == TrackerState::Tracking;
+            }
+            if pose.state == TrackerState::Lost {
+                became_lost = true;
+                break;
+            }
+        }
+        assert!(held_short, "short low-texture anchor_hold (< lost_timeout_seconds) must still hold Tracking");
+        assert!(
+            became_lost,
+            "sustained anchor_hold past lost_timeout_seconds on changing unmatchable frames must transition to Lost (got state={:?} ug={})",
+            tracker_b.fsm.state,
+            tracker_b.fsm.is_underground
+        );
+        assert!(
+            !tracker_b.fsm.is_underground && tracker_b.fsm.floor_id.is_none(),
+            "expiring to Lost from stale anchor_hold must clear latched underground floor"
+        );
+    }
+
+    #[test]
+    fn probe_candidate_layers_recovers_chasm_underground_floor_from_wrong_opaque_floor() {
+        // Reproduces recovery from diag_20261210_142433 frame_08..17 when already mis-latched on
+        // opaque decoy B3 (223) while gliding over Floor 221's transparent chasm (center alpha == 0).
+        let tmp = TempDirGuard::new("gh_mt_map36_recover_chasm");
+        let surf_raster = Array2::<u8>::from_elem((1024, 1024), 48);
+        let mut terrain = BTreeMap::new();
+        terrain.insert(
+            36,
+            Arc::new(TerrainRaster {
+                gray: surf_raster,
+                meta: [0.0, 0.0, -1.0, 0.0, 0.0],
+            }),
+        );
+        let cache = Arc::new(
+            LruTerrainTileCache::from_config(TileCacheConfig {
+                max_tiles: 16,
+                tile_size: 256,
+                npz_path: None,
+                use_default_npz: false,
+                disk_cache_dir: Some(tmp.0.join("tiles")),
+                terrain_data: terrain,
+                tile_provider: None,
+                async_fetch: false,
+            })
+            .unwrap(),
+        );
+        let mm_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "36": {
+                    "id": 36,
+                    "name": "Ancient Sacred Mountain",
+                    "point_groups": [{
+                        "id": 164,
+                        "map_id": 36,
+                        "name": "",
+                        "floors": [
+                            {
+                                "id": 221,
+                                "floor_name": "Dragons Residence",
+                                "floor_short": "B1",
+                                "index": 0,
+                                "overlay": {"url": "https://x/221.png", "l_x": 600.0, "l_y": 600.0, "r_x": 1400.0, "r_y": 1400.0}
+                            },
+                            {
+                                "id": 223,
+                                "floor_name": "Heart",
+                                "floor_short": "B3",
+                                "index": 1,
+                                "overlay": {"url": "https://x/223.png", "l_x": 600.0, "l_y": 600.0, "r_x": 1400.0, "r_y": 1400.0}
+                            }
+                        ]
+                    }]
+                }
+            }
+        }"#;
+        let db = Arc::new(MultimapDb::from_json_str(mm_json).unwrap());
+
+        let mut pat_221 = build_textured_gray(800, 800, 0.13, 0.17, 0.3);
+        for by in (20..780).step_by(24) {
+            for bx in (20..780).step_by(24) {
+                let h = ((bx * 67 + by * 139) ^ (bx * by)) % 89;
+                let rad = 3 + (h % 5);
+                let val = if h % 2 == 0 { 228u8 } else { 30u8 };
+                for dy in 0..rad {
+                    for dx in 0..rad {
+                        pat_221[[by + dy, bx + dx]] = val;
+                    }
+                }
+            }
+        }
+        // Chasm strip around world x=1000 (image x=400, ±18w transparent).
+        let png_221 = make_rgba_png_from_fn(800, 800, |x, y| {
+            let dx = (x as isize - 400).abs();
+            if dx <= 18 {
+                [0, 0, 0, 0]
+            } else {
+                let v = pat_221[[y as usize, x as usize]];
+                [v, v, v, 255]
+            }
+        });
+        let png_223 = make_rgba_png_from_fn(800, 800, |x, y| {
+            let v = (42 + ((x * 3 + y * 5) % 8)) as u8;
+            [v, v, v, 255]
+        });
+
+        let mut overlays = HashMap::new();
+        overlays.insert((36, 164, 221), png_221);
+        overlays.insert((36, 164, 223), png_223);
+
+        let mut tracker = HybridMinimapTracker::new(cache, MinimapTrackerConfig::production_defaults())
+            .unwrap()
+            .with_multimap_db(db)
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays }));
+
+        // Start mis-latched on B3 (223) near (1025, 1000) while gliding over Floor 221's chasm at (1000, 1000).
+        tracker
+            .set_manual_anchor(36, 1025.0, 1000.0, true, Some(223), "B3", false, Some(1.0))
+            .unwrap();
+        let (comp_221, _, _) =
+            tracker.extract_ug_composite_patch(36, 221, 1000.0, 1000.0, 90.0, 1.0);
+        let mm_chasm = make_circular_minimap_from_gray(
+            resize_u8(comp_221.unwrap().view(), 218, 218, Interpolation::Linear)
+                .unwrap()
+                .view(),
+        );
+
+        let mut recovered = false;
+        for step_i in 0..12 {
+            let ts = 5.0 + step_i as f64 * 0.5;
+            let pose = tracker
+                .step_array3(Some(mm_chasm.view()), Some(ts), None)
+                .unwrap();
+            if pose.is_underground && pose.floor_id == Some(221) {
+                recovered = true;
+                break;
+            }
+        }
+        assert!(
+            recovered,
+            "tracker mis-latched on B3 over Floor 221 chasm must recover Floor 221 via probe_candidate_layers (got ug={} fid={:?})",
+            tracker.fsm.is_underground,
+            tracker.fsm.floor_id
         );
     }
 }
