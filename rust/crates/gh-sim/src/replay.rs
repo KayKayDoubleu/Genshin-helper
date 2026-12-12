@@ -817,6 +817,7 @@ fn build_offline_replay_state(
         radar_map: Mutex::new(None),
         radar_active: AtomicBool::new(false),
         radar_pins: Mutex::new(None),
+        radar_nearby_coverage: Mutex::new(None),
         radar_screen_offset: gh_hud::layered::OFFSCREEN_TEST_OFFSET,
         pin_icon_cache: PinIconCache::new_offline(
             paths.cache_dir.join("lan_icons"),

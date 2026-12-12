@@ -639,22 +639,23 @@ impl ServerCallbacks for AppServerCallbacks {
         }
 
         let filter_changed = json_truthy(req.get("filter_changed"), false);
-        let coverage = if filter_changed {
-            None
-        } else {
-            match (
-                json_f64(req.get("lat")),
-                json_f64(req.get("lng")),
-                json_f64(req.get("coverage_radius")),
-            ) {
-                (Some(lat), Some(lng), Some(rad))
-                    if lat.is_finite() && lng.is_finite() && rad.is_finite() && rad > 0.0 =>
-                {
-                    Some((lat, lng, rad))
-                }
-                _ => None,
+        let raw_coverage = match (
+            json_f64(req.get("lat")),
+            json_f64(req.get("lng")),
+            json_f64(req.get("coverage_radius")),
+        ) {
+            (Some(lat), Some(lng), Some(rad))
+                if lat.is_finite() && lng.is_finite() && rad.is_finite() && rad > 0.0 =>
+            {
+                Some((lat, lng, rad))
             }
+            _ => None,
         };
+        if let Some((lat, lng, rad)) = raw_coverage {
+            self.state
+                .reconcile_radar_pins_with_nearby(map_id, lat, lng, rad, &norm_pins);
+        }
+        let coverage = if filter_changed { None } else { raw_coverage };
 
         let count = norm_pins.len();
         let any_unmarked = {
@@ -3138,6 +3139,120 @@ mod tests {
             .unwrap();
         assert!(dry.get("exe_path").is_none());
         assert!(dry.get("cmd").is_none());
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn nearby_pins_coverage_hides_stale_marked_radar_pins_and_survives_stale_lan_pins() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gh_app_cb_radar_marked_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let state = make_test_state(&tmp_root);
+        state.radar_active.store(true, Ordering::Release);
+        let cb = AppServerCallbacks::new(Arc::clone(&state));
+
+        // 1. /lan_pins delivers 3 pins with marked=0 (two inside coverage, one far outside).
+        let stale_lan_payload = json!({
+            "map_id": 2,
+            "pins": [
+                ["72829", 5157.875, -9818.625, 17, null, 0, 0, 0, 0, 0, -1],
+                ["72828", 5180.0, -9790.0, 17, null, 0, 0, 0, 0, 0, -1],
+                ["99001", 4500.0, -9783.3, 17, null, 0, 0, 0, 0, 0, -1]
+            ]
+        });
+        cb.on_lan_pins(&stale_lan_payload);
+
+        // 2. /nearby_pins reports only "72828" is uncollected inside radius 260 around (5226.8, -9783.3).
+        //    "72829" (~77 units away) is absent => already marked on HoYoLAB.
+        cb.on_nearby_pins(&json!({
+            "map_id": 2,
+            "lat": 5226.8,
+            "lng": -9783.3,
+            "coverage_radius": 260.0,
+            "filter_changed": false,
+            "pins": [
+                {
+                    "id": "72828",
+                    "name": "Common Chest",
+                    "lat": 5180.0,
+                    "lng": -9790.0,
+                    "map_id": 2,
+                    "label_id": 17
+                }
+            ]
+        }))
+        .unwrap();
+
+        let is_marked = |id: &str| {
+            let guard = state.radar_pins.lock().unwrap();
+            let (_, pins) = guard.as_ref().expect("radar_pins cached");
+            pins.iter().find(|p| p.id == id).expect("pin present").marked
+        };
+        assert!(
+            is_marked("72829"),
+            "pin absent from authoritative /nearby_pins coverage must be marked hidden on Radar"
+        );
+        assert!(
+            !is_marked("72828"),
+            "pin present in /nearby_pins must remain visible on Radar"
+        );
+        assert!(
+            !is_marked("99001"),
+            "pin outside /nearby_pins coverage must remain untouched on Radar"
+        );
+
+        // 3. A stale /lan_pins arriving right after with marked=0 must not resurrect "72829".
+        cb.on_lan_pins(&stale_lan_payload);
+        assert!(
+            is_marked("72829"),
+            "stale /lan_pins must not resurrect a pin already excluded by fresh /nearby_pins coverage"
+        );
+        assert!(!is_marked("72828"));
+        assert!(!is_marked("99001"));
+
+        // 4. When "72829" is unmarked on web and returns in /nearby_pins, Radar restores it immediately.
+        cb.on_nearby_pins(&json!({
+            "map_id": 2,
+            "lat": 5226.8,
+            "lng": -9783.3,
+            "coverage_radius": 260.0,
+            "filter_changed": false,
+            "pins": [
+                {
+                    "id": "72829",
+                    "name": "Common Chest",
+                    "lat": 5157.875,
+                    "lng": -9818.625,
+                    "map_id": 2,
+                    "label_id": 17
+                },
+                {
+                    "id": "72828",
+                    "name": "Common Chest",
+                    "lat": 5180.0,
+                    "lng": -9790.0,
+                    "map_id": 2,
+                    "label_id": 17
+                }
+            ]
+        }))
+        .unwrap();
+        assert!(
+            !is_marked("72829"),
+            "unmarked pin returning in /nearby_pins must immediately reappear on Radar"
+        );
 
         state.nav_hud.close();
         state.hud_toast.close();
