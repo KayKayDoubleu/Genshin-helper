@@ -281,10 +281,15 @@ pub fn is_floor_mismatch(
     player_floor_id: Option<&str>,
     player_is_underground: bool,
 ) -> bool {
+    let t_floor = norm_floor_id(target.floor_id.as_deref());
     if target.is_underground != player_is_underground {
+        // Layerless underground pin (underground badge with no floor_id) has no separate
+        // in-game floor layer, so it counts as same floor for a surface player.
+        if !player_is_underground && target.is_underground && t_floor.is_none() {
+            return false;
+        }
         return true;
     }
-    let t_floor = norm_floor_id(target.floor_id.as_deref());
     let p_floor = norm_floor_id(player_floor_id);
     if let (Some(tf), Some(pf)) = (t_floor, p_floor)
         && tf != pf
@@ -4846,6 +4851,45 @@ mod tests {
         .unwrap();
         assert_eq!(na.floor_id, None);
         assert!(na.is_underground);
+    }
+
+    #[test]
+    fn is_floor_mismatch_treats_layerless_ug_pin_as_surface_same_floor() {
+        let mut layerless_ug = make_pin("84128", "Layerless Cave Pin", 582.0, 224.0);
+        layerless_ug.map_id = 36;
+        layerless_ug.is_underground = true;
+        layerless_ug.floor_id = None;
+
+        let mut blank_fid_ug = layerless_ug.clone();
+        blank_fid_ug.floor_id = Some("  ".to_owned());
+
+        let mut layered_ug = layerless_ug.clone();
+        layered_ug.floor_id = Some("221".to_owned());
+
+        let mut surface_pin = make_pin("sf36", "Surface Pin", 580.0, 220.0);
+        surface_pin.map_id = 36;
+
+        let surface_space = SpaceKey::new(36, None, false);
+        let ug_space_221 = SpaceKey::new(36, Some("221"), true);
+        let ug_space_349 = SpaceKey::new(36, Some("349"), true);
+
+        // Layerless UG pin counts as same floor for a surface player.
+        assert!(!is_floor_mismatch(&layerless_ug, None, false));
+        assert!(!is_floor_mismatch(&blank_fid_ug, None, false));
+        assert!(is_same_floor_for_space(&layerless_ug, &surface_space));
+
+        // Existing mismatch cases remain mismatches.
+        assert!(is_floor_mismatch(&layered_ug, None, false));
+        assert!(!is_same_floor_for_space(&layered_ug, &surface_space));
+        assert!(is_floor_mismatch(&surface_pin, Some("221"), true));
+        assert!(!is_same_floor_for_space(&surface_pin, &ug_space_221));
+        assert!(is_floor_mismatch(&layered_ug, Some("349"), true));
+        assert!(!is_same_floor_for_space(&layered_ug, &ug_space_349));
+
+        // Existing matching cases remain matches.
+        assert!(!is_floor_mismatch(&surface_pin, None, false));
+        assert!(!is_floor_mismatch(&layered_ug, Some("221"), true));
+        assert!(!is_floor_mismatch(&layerless_ug, Some("221"), true));
     }
 
     #[test]

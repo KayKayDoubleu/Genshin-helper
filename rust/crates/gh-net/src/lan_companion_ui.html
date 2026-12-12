@@ -1115,7 +1115,7 @@
         }
         const wpFid = wp.point_group && wp.point_group.floor_id ? String(wp.point_group.floor_id) : null;
         const wpIsUg = Boolean((wp.z_level && wp.z_level !== 0) || (wp.icon_sign && wp.icon_sign !== 0) || wpFid);
-        const sameFloor = (!playerUg && !wpIsUg) || (playerUg && wpIsUg && (!wpFid || activeFloorIds.size === 0 || activeFloorIds.has(wpFid)));
+        const sameFloor = (!playerUg && (!wpIsUg || !wpFid)) ||(playerUg && wpIsUg && (!wpFid || activeFloorIds.size === 0 || activeFloorIds.has(wpFid)));
         const effSign = wp.icon_sign ? Number(wp.icon_sign) : (wpIsUg && !wp.z_level ? 1 : 0);
         const wpIco = getIconImg(currentMapId, wp.label_id);
         drawHoyolabMarker(hdCtx, wx, wy, wpScale, wpIco, {
@@ -1159,7 +1159,7 @@
       const isSel = Boolean(selectedPin && selectedPin.id === p.id);
       const isTgt = Boolean(state.target_pin && String(state.target_pin.id || '') === p.id);
       if (isTgt) targetRendered = true;
-      const sameFloor = (!playerUg && !p.isUg) || (playerUg && p.isUg && (!p.floorId || activeFloorIds.size === 0 || activeFloorIds.has(p.floorId)));
+      const sameFloor = (!playerUg && (!p.isUg || !p.floorId)) ||(playerUg && p.isUg && (!p.floorId || activeFloorIds.size === 0 || activeFloorIds.has(p.floorId)));
       visiblePinDraws.push({ p, px, py, isSel, isTgt, sameFloor, prio: (isSel || isTgt ? 4 : 0) + (p.isRouteStop ? 2 : 0) + (sameFloor ? 2 : 0) + (p.marked ? 0 : 1) });
     }
     visiblePinDraws.sort((a, b) => a.prio - b.prio);

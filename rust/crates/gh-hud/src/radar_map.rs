@@ -1815,7 +1815,9 @@ impl RadarUiState {
 
                 let wp_fid = wp.point_group.as_ref().and_then(|pg| pg.floor_id).filter(|&f| f != 0);
                 let wp_is_ug = wp.z_level != 0 || wp.icon_sign != 0 || wp_fid.is_some();
-                let wp_same_floor = if !scene.is_underground && !wp_is_ug {
+                // A layerless underground waypoint (cave badge, no floor) has no separate layer to
+                // be on, so a surface player sees it at full strength, like `is_pin_same_floor`.
+                let wp_same_floor = if !scene.is_underground && (!wp_is_ug || wp_fid.is_none()) {
                     true
                 } else if scene.is_underground != wp_is_ug {
                     false
@@ -2987,11 +2989,14 @@ fn is_pin_same_floor(pin: &RadarPin, player_ug: bool, player_fid: Option<&str>) 
     if !player_ug && !pin.is_underground {
         return true;
     }
+    let pin_fid = pin.floor_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if player_ug != pin.is_underground {
-        return false;
+        // Layerless underground pin (underground badge with no floor_id) has no separate
+        // in-game floor layer, so it counts as same floor for a surface player.
+        return !player_ug && pin.is_underground && pin_fid.is_none();
     }
-    match (player_fid, pin.floor_id.as_deref()) {
-        (Some(pf), Some(tf)) if !pf.is_empty() && !tf.is_empty() => pf == tf,
+    match (player_fid.map(str::trim).filter(|s| !s.is_empty()), pin_fid) {
+        (Some(pf), Some(tf)) => pf == tf,
         _ => true,
     }
 }
@@ -3975,6 +3980,39 @@ mod tests {
         assert!(is_pin_same_floor(&pins[1], true, Some("349")));
         assert!(!is_pin_same_floor(&pins[2], true, Some("349")));
         assert!(!is_pin_same_floor(&pins[3], true, Some("349")));
+    }
+
+    #[test]
+    fn is_pin_same_floor_treats_layerless_ug_pin_as_surface_same_floor() {
+        let mk = |is_underground: bool, floor_id: Option<&str>| RadarPin {
+            id: "p1".to_owned(),
+            lat: 582.0,
+            lng: 224.0,
+            label_id: 1,
+            floor_id: floor_id.map(str::to_owned),
+            marked: false,
+            icon_url: None,
+            is_underground,
+            icon_sign: if is_underground { 1 } else { 0 },
+            z_level: 0,
+        };
+        let layerless_ug = mk(true, None);
+        let blank_fid_ug = mk(true, Some("  "));
+        let layered_ug = mk(true, Some("221"));
+        let surface_pin = mk(false, None);
+
+        // Layerless UG pin counts as same floor for a surface player (and keeps its UG badge).
+        assert!(layerless_ug.is_underground && layerless_ug.icon_sign == 1);
+        assert!(is_pin_same_floor(&layerless_ug, false, None));
+        assert!(is_pin_same_floor(&blank_fid_ug, false, None));
+
+        // All other cases remain unchanged.
+        assert!(!is_pin_same_floor(&layered_ug, false, None));
+        assert!(!is_pin_same_floor(&surface_pin, true, Some("221")));
+        assert!(is_pin_same_floor(&surface_pin, false, None));
+        assert!(is_pin_same_floor(&layered_ug, true, Some("221")));
+        assert!(!is_pin_same_floor(&layered_ug, true, Some("349")));
+        assert!(is_pin_same_floor(&layerless_ug, true, Some("221")));
     }
 
     #[test]
