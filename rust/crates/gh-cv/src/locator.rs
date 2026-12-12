@@ -6382,9 +6382,81 @@ impl MapLocator {
         lng: f64,
         margin: f64,
     ) -> Option<(String, String)> {
-        self.db
-            .infer_unique_underground_floor(map_id, lat, lng, margin)
-            .map(|(fid, lbl)| (fid.to_string(), lbl))
+        if !lat.is_finite() || !lng.is_finite() {
+            return None;
+        }
+        let meta = self.db.map(map_id)?;
+        let pad = if margin.is_finite() {
+            margin.max(0.0)
+        } else {
+            0.0
+        };
+        const MASK_PAD_PX: isize = 4;
+
+        let mut matches: std::collections::BTreeMap<i32, String> = std::collections::BTreeMap::new();
+        for grp in &meta.point_groups {
+            for (f_idx, fl) in grp.floors.iter().enumerate() {
+                if fl.id == 0 {
+                    continue;
+                }
+                let Some(ov) = &fl.overlay else {
+                    continue;
+                };
+                if ov.url.trim().is_empty() {
+                    continue;
+                }
+                let (min_lng, max_lng, min_lat, max_lat) = ov.bounds();
+                if !((min_lng - pad) <= lng
+                    && lng <= (max_lng + pad)
+                    && (min_lat - pad) <= lat
+                    && lat <= (max_lat + pad))
+                {
+                    continue;
+                }
+
+                let mask_key = format!("{map_id}_{}_{}", grp.id, fl.id);
+                if let Some(al) = self.shared.cave_masks.get(&mask_key) {
+                    let span_x = ov.r_x - ov.l_x;
+                    let span_y = ov.r_y - ov.l_y;
+                    if span_x == 0.0 || span_y == 0.0 {
+                        continue;
+                    }
+                    let (mh, mw) = al.dim();
+                    if mh == 0 || mw == 0 {
+                        continue;
+                    }
+                    let u_p = ((lng - ov.l_x) / span_x * mw as f64).round_ties_even() as isize;
+                    let v_p = ((lat - ov.l_y) / span_y * mh as f64).round_ties_even() as isize;
+                    if u_p < -MASK_PAD_PX
+                        || u_p >= mw as isize + MASK_PAD_PX
+                        || v_p < -MASK_PAD_PX
+                        || v_p >= mh as isize + MASK_PAD_PX
+                    {
+                        continue;
+                    }
+                    let py0 = (v_p - MASK_PAD_PX).max(0) as usize;
+                    let py1 = (v_p + MASK_PAD_PX + 1).min(mh as isize) as usize;
+                    let px0 = (u_p - MASK_PAD_PX).max(0) as usize;
+                    let px1 = (u_p + MASK_PAD_PX + 1).min(mw as isize) as usize;
+                    if py1 <= py0 || px1 <= px0 || !al.any_nonzero_in_rect(py0, py1, px0, px1) {
+                        continue;
+                    }
+                }
+
+                matches
+                    .entry(fl.id)
+                    .or_insert_with(|| fl.short_label_at(f_idx));
+            }
+        }
+
+        if matches.len() == 1 {
+            matches
+                .into_iter()
+                .next()
+                .map(|(fid, lbl)| (fid.to_string(), lbl))
+        } else {
+            None
+        }
     }
 }
 
@@ -8814,6 +8886,107 @@ mod tests {
         assert_eq!(
             loc.infer_unique_underground_floor(2, 0.0, 0.0, 15.0),
             None
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn infer_unique_underground_floor_respects_cave_mask_nonzero_area() {
+        let base = std::env::temp_dir().join(format!(
+            "gh_cv_infer_mask_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mm_path = base.join("multimap.json");
+        std::fs::write(
+            &mm_path,
+            r#"{
+                "maps": {
+                    "36": {
+                        "id": 36,
+                        "name": "Sacred Mountain",
+                        "point_groups": [
+                            {
+                                "id": 164,
+                                "map_id": 36,
+                                "name": "Wide BBox Group",
+                                "floors": [
+                                    {
+                                        "id": 221,
+                                        "floor_name": "B1",
+                                        "floor_short": "b1",
+                                        "index": 0,
+                                        "overlay": {"url": "https://x/221.png", "l_x": -943.0, "l_y": -740.0, "r_x": 864.0, "r_y": 629.0}
+                                    }
+                                ]
+                            },
+                            {
+                                "id": 200,
+                                "map_id": 36,
+                                "name": "No-Mask Group",
+                                "floors": [
+                                    {
+                                        "id": 300,
+                                        "floor_name": "B1",
+                                        "floor_short": "b1",
+                                        "index": 0,
+                                        "overlay": {"url": "https://x/300.png", "l_x": 1000.0, "l_y": 1000.0, "r_x": 1200.0, "r_y": 1200.0}
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        // Mask for 36_164_221 is 100x100 with nonzero pixels only in x in 10..30, y in 10..30.
+        // World (lng = 224, lat = 582) maps to u ~ 65, v ~ 97 -> empty area inside bbox.
+        // World (lng = -580, lat = -466) maps to u ~ 20, v ~ 20 -> nonzero area inside bbox.
+        let cm_path = base.join("cave_masks.npz");
+        let mut mask = vec![0u8; 100 * 100];
+        for y in 10..30usize {
+            for x in 10..30usize {
+                mask[y * 100 + x] = 255;
+            }
+        }
+        let mut npz = NpzArchive::new();
+        npz.arrays.insert(
+            "36_164_221".to_owned(),
+            NpyArray::from_u8(vec![100, 100], mask).unwrap(),
+        );
+        npz.write_file_atomic(&cm_path).unwrap();
+
+        let loc = MapLocator::with_paths(
+            LocatorPaths {
+                db_path: Some(mm_path),
+                terrain_npz_path: Some(base.join("absent_t.npz")),
+                cave_masks_npz_path: Some(cm_path),
+                ui_anchors_npz_path: Some(base.join("absent_u.npz")),
+                legacy_underground_db_path: Some(base.join("absent_ug.json")),
+            },
+            None,
+        );
+
+        // Inside floor 221 bbox, but cave mask is empty here -> None.
+        assert_eq!(
+            loc.infer_unique_underground_floor(36, 582.0, 224.0, 15.0),
+            None
+        );
+        // Inside floor 221 bbox and cave mask is nonzero here -> Some("221", "B1").
+        assert_eq!(
+            loc.infer_unique_underground_floor(36, -466.0, -580.0, 15.0),
+            Some(("221".to_owned(), "B1".to_owned()))
+        );
+        // Floor 300 has no cave mask -> keeps bbox fallback.
+        assert_eq!(
+            loc.infer_unique_underground_floor(36, 1100.0, 1100.0, 15.0),
+            Some(("300".to_owned(), "B1".to_owned()))
         );
 
         let _ = std::fs::remove_dir_all(&base);
