@@ -41,6 +41,15 @@ pub fn is_xinput_raw_device_path(device_path: &str) -> bool {
     upper.contains("&IG_") || upper.contains("#IG_")
 }
 
+/// Check whether a Windows RawInput HID device path belongs to Bluetooth Classic or BLE HID.
+pub fn is_bluetooth_raw_device_path(device_path: &str) -> bool {
+    let upper = device_path.to_ascii_uppercase();
+    upper.contains("BTHENUM")
+        || upper.contains("BTHLEDEVICE")
+        || upper.contains("00001124-0000-1000-8000-00805F9B34FB")
+        || upper.contains("00001812-0000-1000-8000-00805F9B34FB")
+}
+
 /// Format VID:PID non-PII diagnostic identifier.
 pub fn format_vid_pid(vid: u16, pid: u16) -> String {
     format!("{vid:04X}:{pid:04X}")
@@ -186,12 +195,22 @@ fn decode_sony_common(
         mask |= GamepadButton::Touchpad.bit();
     }
 
-    let lt = f32::from(lt_byte) / 255.0;
-    let rt = f32::from(rt_byte) / 255.0;
-    if lt >= trigger_threshold || (btn2 & 0x04) != 0 {
+    // Match SDL3: only fall back to the digital L2/R2 click bit when analog travel is 0
+    // (digital-only clone pads), so analog pads still honor trigger_threshold and hysteresis.
+    let lt = if lt_byte == 0 && (btn2 & 0x04) != 0 {
+        1.0
+    } else {
+        f32::from(lt_byte) / 255.0
+    };
+    let rt = if rt_byte == 0 && (btn2 & 0x08) != 0 {
+        1.0
+    } else {
+        f32::from(rt_byte) / 255.0
+    };
+    if lt >= trigger_threshold {
         mask |= GamepadButton::Lt.bit();
     }
-    if rt >= trigger_threshold || (btn2 & 0x08) != 0 {
+    if rt >= trigger_threshold {
         mask |= GamepadButton::Rt.bit();
     }
 
@@ -203,32 +222,16 @@ fn decode_sony_common(
     }
 }
 
-/// Decode Sony DualSense USB (`0x01` 64B), Bluetooth Extended (`0x31` 78B), or BT Simple (`0x01` 10B).
-pub fn decode_dualsense_report(report: &[u8], trigger_threshold: f32) -> Option<DecodedGamepadState> {
+/// Decode Sony DualSense USB (`0x01` 64B), Bluetooth Extended (`0x31` 78B), or BT Simple (`0x01` 10B / 78B Windows-padded).
+pub fn decode_dualsense_report_with_transport(
+    report: &[u8],
+    is_bluetooth: bool,
+    trigger_threshold: f32,
+) -> Option<DecodedGamepadState> {
     if report.is_empty() {
         return None;
     }
     match report[0] {
-        // USB full report (64 bytes): LT at 5, RT at 6, btn1 at 8, btn2 at 9, btn3 at 10.
-        0x01 if report.len() >= 64 => Some(decode_sony_common(
-            report[8],
-            report[9],
-            report[10],
-            report[5],
-            report[6],
-            trigger_threshold,
-            "dualsense_usb_01",
-        )),
-        // Bluetooth simple fallback before extended mode activation (10+ bytes).
-        0x01 if report.len() >= 10 => Some(decode_sony_common(
-            report[5],
-            report[6],
-            report[7],
-            report[8],
-            report[9],
-            trigger_threshold,
-            "dualsense_bt_01",
-        )),
         // Bluetooth extended report (78 bytes): offset +1 from USB due to BT flags/seq header.
         0x31 if report.len() >= 78 => Some(decode_sony_common(
             report[9],
@@ -239,8 +242,36 @@ pub fn decode_dualsense_report(report: &[u8], trigger_threshold: f32) -> Option<
             trigger_threshold,
             "dualsense_bt_31",
         )),
+        // Bluetooth simple report (10 bytes, zero-padded to 78B by Windows hidclass.sys).
+        // Must take precedence over USB 0x01 because 78 >= 64 (matches SDL3 SDL_hidapi_ps5.c).
+        0x01 if (is_bluetooth || report.len() < 64 || report.len() >= 78) && report.len() >= 10 => {
+            Some(decode_sony_common(
+                report[5],
+                report[6],
+                report[7],
+                report[8],
+                report[9],
+                trigger_threshold,
+                "dualsense_bt_01",
+            ))
+        }
+        // USB full report (64 bytes): LT at 5, RT at 6, btn1 at 8, btn2 at 9, btn3 at 10.
+        0x01 if report.len() >= 64 => Some(decode_sony_common(
+            report[8],
+            report[9],
+            report[10],
+            report[5],
+            report[6],
+            trigger_threshold,
+            "dualsense_usb_01",
+        )),
         _ => None,
     }
+}
+
+/// Decode Sony DualSense USB (`0x01` 64B), Bluetooth Extended (`0x31` 78B), or BT Simple (`0x01` 10B / 78B).
+pub fn decode_dualsense_report(report: &[u8], trigger_threshold: f32) -> Option<DecodedGamepadState> {
+    decode_dualsense_report_with_transport(report, false, trigger_threshold)
 }
 
 /// Decode Sony DualShock 4 USB / BT Simple (`0x01`) or BT Extended (`0x11`).
@@ -420,16 +451,17 @@ pub fn decode_switch_pro_report(report: &[u8]) -> Option<DecodedGamepadState> {
     }
 }
 
-/// Decode a raw HID packet by VID:PID fast-path when known, returning `None`
+/// Decode a raw HID packet by VID:PID fast-path with transport hint, returning `None`
 /// if generic `HidP` + `SDL_GameControllerDB` extraction should be used instead.
-pub fn decode_known_hid_report(
+pub fn decode_known_hid_report_with_transport(
     vid: u16,
     pid: u16,
     report: &[u8],
+    is_bluetooth: bool,
     trigger_threshold: f32,
 ) -> Option<DecodedGamepadState> {
     if is_sony_dualsense(vid, pid) {
-        return decode_dualsense_report(report, trigger_threshold);
+        return decode_dualsense_report_with_transport(report, is_bluetooth, trigger_threshold);
     }
     if is_sony_ds4(vid, pid) {
         return decode_ds4_report(report, trigger_threshold);
@@ -438,6 +470,17 @@ pub fn decode_known_hid_report(
         return decode_switch_pro_report(report);
     }
     None
+}
+
+/// Decode a raw HID packet by VID:PID fast-path when known, returning `None`
+/// if generic `HidP` + `SDL_GameControllerDB` extraction should be used instead.
+pub fn decode_known_hid_report(
+    vid: u16,
+    pid: u16,
+    report: &[u8],
+    trigger_threshold: f32,
+) -> Option<DecodedGamepadState> {
+    decode_known_hid_report_with_transport(vid, pid, report, false, trigger_threshold)
 }
 
 /// Windows `HidP_*` parsed descriptor cache for generic HID controllers backed by `SDL_GameControllerDB`.
@@ -1009,5 +1052,125 @@ mod tests {
             should_ignore_raw_hid_device(0x1234, 0x5678, None, Some(&valid_desc), &db, &kb_ids),
             None
         );
+    }
+
+    #[test]
+    fn dualsense_bt_01_78b_windows_padded_decodes_simple_layout_without_phantom_buttons() {
+        let mut rpt = [0u8; 78];
+        rpt[0] = 0x01;
+        rpt[1] = 0x80;
+        rpt[2] = 0x80;
+        rpt[3] = 0x80;
+        rpt[4] = 0x80;
+        rpt[5] = 0x08; // neutral D-pad, no face buttons
+
+        for is_bt in [false, true] {
+            let dec =
+                decode_known_hid_report_with_transport(VID_SONY, PID_DUALSENSE, &rpt, is_bt, 0.50)
+                    .unwrap();
+            assert_eq!(dec.protocol, "dualsense_bt_01");
+            assert_eq!(dec.button_mask, 0);
+        }
+
+        // Sweep L2 (report[8]) and R2 (report[9]) through bytes that previously triggered phantom buttons.
+        let trigger_only_bits = GamepadButton::Lt.bit() | GamepadButton::Rt.bit();
+        for val in [0x00u8, 0x41, 0x42, 0x50, 0x82, 0x90, 0xC0, 0xFF] {
+            let mut sweep = rpt;
+            sweep[8] = val;
+            sweep[9] = val;
+            let dec =
+                decode_known_hid_report_with_transport(VID_SONY, PID_DUALSENSE, &sweep, true, 0.50)
+                    .unwrap();
+            assert_eq!(dec.protocol, "dualsense_bt_01");
+            assert_eq!(
+                dec.button_mask & !trigger_only_bits,
+                0,
+                "analog triggers at {val:#04x} must never emit non-trigger bits"
+            );
+            if f32::from(val) / 255.0 >= 0.50 {
+                assert_eq!(dec.button_mask, trigger_only_bits);
+            } else {
+                assert_eq!(dec.button_mask, 0);
+            }
+        }
+
+        // Real buttons in BT Simple 0x01 layout: Square (0x10) + R3 (0x80) + Touchpad (0x02).
+        let mut btn_rpt = rpt;
+        btn_rpt[5] = 0x18;
+        btn_rpt[6] = 0x80;
+        btn_rpt[7] = 0x02;
+        let dec_btns =
+            decode_known_hid_report_with_transport(VID_SONY, PID_DUALSENSE, &btn_rpt, true, 0.50)
+                .unwrap();
+        assert_eq!(dec_btns.protocol, "dualsense_bt_01");
+        assert_eq!(
+            dec_btns.button_mask,
+            GamepadButton::West.bit() | GamepadButton::R3.bit() | GamepadButton::Touchpad.bit()
+        );
+
+        // DualSense Edge 78B BT 0x01 and 64B report with explicit is_bluetooth=true also decode as dualsense_bt_01.
+        let edge_dec = decode_known_hid_report(VID_SONY, PID_DUALSENSE_EDGE, &btn_rpt, 0.50).unwrap();
+        assert_eq!(edge_dec.protocol, "dualsense_bt_01");
+        assert_eq!(edge_dec.button_mask, dec_btns.button_mask);
+
+        let dec_64_bt = decode_known_hid_report_with_transport(
+            VID_SONY,
+            PID_DUALSENSE,
+            &btn_rpt[..64],
+            true,
+            0.50,
+        )
+        .unwrap();
+        assert_eq!(dec_64_bt.protocol, "dualsense_bt_01");
+        assert_eq!(dec_64_bt.button_mask, dec_btns.button_mask);
+    }
+
+    #[test]
+    fn is_bluetooth_raw_device_path_detects_bt_classic_and_ble_paths() {
+        assert!(is_bluetooth_raw_device_path(
+            r"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#8&1234abcd&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        ));
+        assert!(is_bluetooth_raw_device_path(
+            r"\\?\BTHENUM#{00001124-0000-1000-8000-00805f9b34fb}_LOCALMFG&0002#7&1234&0&AABBCCDDEEFF_C00000000"
+        ));
+        assert!(is_bluetooth_raw_device_path(
+            r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02054c_PID&0ce6#0"
+        ));
+        assert!(is_bluetooth_raw_device_path(
+            r"\\?\BTHLEDEVICE\{00001812-0000-1000-8000-00805f9b34fb}_Dev#0"
+        ));
+        assert!(!is_bluetooth_raw_device_path(
+            r"\\?\HID#VID_054C&PID_0CE6&MI_03#7&1234abcd&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        ));
+        assert!(!is_bluetooth_raw_device_path(
+            r"\\?\HID#VID_054C&PID_09CC#1&0"
+        ));
+    }
+
+    #[test]
+    fn sony_trigger_threshold_respects_analog_travel_and_digital_clone_fallback() {
+        // Partial analog L2 pull (38/255 ~= 0.149) with Sony's early digital bit 0x04 must stay below 0.50 threshold.
+        let mut partial = [0u8; 64];
+        partial[0] = 0x01;
+        partial[5] = 38;
+        partial[8] = 0x08;
+        partial[9] = 0x04;
+        let dec_partial = decode_known_hid_report(VID_SONY, PID_DUALSENSE, &partial, 0.50).unwrap();
+        assert_eq!(dec_partial.button_mask & GamepadButton::Lt.bit(), 0);
+        assert!((dec_partial.lt - (38.0 / 255.0)).abs() < 0.001);
+
+        // Full analog L2 pull (180/255 ~= 0.706) crosses 0.50 threshold.
+        let mut full = partial;
+        full[5] = 180;
+        let dec_full = decode_known_hid_report(VID_SONY, PID_DUALSENSE, &full, 0.50).unwrap();
+        assert_ne!(dec_full.button_mask & GamepadButton::Lt.bit(), 0);
+
+        // Digital-only pad (lt_byte == 0 while digital bit 0x04 is set) falls back to 1.0 and sets Lt.
+        let mut digital_only = partial;
+        digital_only[5] = 0;
+        let dec_digital =
+            decode_known_hid_report(VID_SONY, PID_DUALSENSE, &digital_only, 0.50).unwrap();
+        assert!((dec_digital.lt - 1.0).abs() < f32::EPSILON);
+        assert_ne!(dec_digital.button_mask & GamepadButton::Lt.bit(), 0);
     }
 }

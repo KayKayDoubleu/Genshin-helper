@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::gamepad_db::GamepadDb;
 use crate::gamepad_hid::{
-    GenericHidDescriptor, decode_known_hid_report, format_vid_pid, infer_glyph_family,
+    GenericHidDescriptor, decode_known_hid_report_with_transport, format_vid_pid,
+    infer_glyph_family, is_bluetooth_raw_device_path, is_sony_ds4, is_sony_dualsense,
     is_xinput_raw_device_path, parse_vid_pid_from_raw_device_path, should_ignore_raw_hid_device,
 };
 
@@ -727,6 +728,7 @@ struct RawHidDeviceEntry {
     pid: u16,
     vid_pid: String,
     glyph: GamepadGlyphStyle,
+    is_bluetooth: bool,
     device_path: Option<String>,
     report_len: usize,
     generic_desc: Option<GenericHidDescriptor>,
@@ -785,7 +787,7 @@ impl OverlappedHidReader {
                 hEvent: event,
                 ..Default::default()
             }),
-            buf: vec![0u8; report_len.clamp(64, 512)].into_boxed_slice(),
+            buf: vec![0u8; report_len.clamp(64, 1024)].into_boxed_slice(),
             pending: false,
         };
         // Pre-arm initial overlapped read so MsgWaitForMultipleObjects wakes on first packet.
@@ -1196,6 +1198,7 @@ impl GamepadManager {
         pid: u16,
         vid_pid: &str,
         glyph: GamepadGlyphStyle,
+        is_bluetooth: bool,
         generic_desc: Option<&GenericHidDescriptor>,
         db: &GamepadDb,
         report: &[u8],
@@ -1208,11 +1211,13 @@ impl GamepadManager {
             .lock()
             .map(|c| c.config().trigger_threshold)
             .unwrap_or(0.45);
-        let decoded = decode_known_hid_report(vid, pid, report, threshold).or_else(|| {
-            generic_desc.and_then(|d| {
-                d.decode_with_db(vid, pid, report, db, threshold, scratch_report)
-            })
-        });
+        let decoded =
+            decode_known_hid_report_with_transport(vid, pid, report, is_bluetooth, threshold)
+                .or_else(|| {
+                    generic_desc.and_then(|d| {
+                        d.decode_with_db(vid, pid, report, db, threshold, scratch_report)
+                    })
+                });
         if let Some(st) = decoded {
             let mut prev_count = 0usize;
             let mut new_count = 0usize;
@@ -1449,6 +1454,7 @@ impl GamepadManager {
                                                             dev.pid,
                                                             &dev.vid_pid,
                                                             dev.glyph,
+                                                            dev.is_bluetooth,
                                                             dev.generic_desc.as_ref(),
                                                             &db,
                                                             report,
@@ -1498,6 +1504,7 @@ impl GamepadManager {
                     let pid = dev.pid;
                     let vid_pid = dev.vid_pid.clone();
                     let glyph = dev.glyph;
+                    let is_bluetooth = dev.is_bluetooth;
                     let generic_desc = dev.generic_desc.clone();
                     let Some(reader) = dev.reader.as_mut() else {
                         continue;
@@ -1509,6 +1516,7 @@ impl GamepadManager {
                             pid,
                             &vid_pid,
                             glyph,
+                            is_bluetooth,
                             generic_desc.as_ref(),
                             &db,
                             report,
@@ -1794,16 +1802,27 @@ fn inspect_raw_hid_device(
         return None;
     }
 
+    let is_bluetooth = device_path
+        .as_deref()
+        .is_some_and(is_bluetooth_raw_device_path);
+    let default_report_len =
+        if is_bluetooth && (is_sony_dualsense(vid, pid) || is_sony_ds4(vid, pid)) {
+            78
+        } else {
+            64
+        };
     let report_len = generic_desc
         .as_ref()
         .map(|d| d.input_report_len())
-        .unwrap_or(64);
+        .filter(|&n| n > 0)
+        .unwrap_or(default_report_len);
 
     Some(RawHidDeviceEntry {
         vid,
         pid,
         vid_pid: format_vid_pid(vid, pid),
         glyph: infer_glyph_family(vid, pid),
+        is_bluetooth,
         device_path,
         report_len,
         generic_desc,
@@ -2200,6 +2219,7 @@ mod tests {
                 pid: 0x0CE6,
                 vid_pid: "054C:0CE6".to_string(),
                 glyph: GamepadGlyphStyle::PlayStation,
+                is_bluetooth: false,
                 device_path: None,
                 report_len: 64,
                 generic_desc: None,
@@ -2216,5 +2236,91 @@ mod tests {
 
         sync_raw_hid_readers(&mut map, false);
         assert!(!map[&1].reader_open_attempted);
+    }
+
+    #[test]
+    fn dualsense_bt_78b_r2_pull_never_fires_default_chords_and_real_chords_work() {
+        use crate::gamepad_hid::{PID_DUALSENSE, VID_SONY, decode_known_hid_report_with_transport};
+
+        let cfg = GamepadConfig {
+            enabled: true,
+            bindings: gh_core::gamepad::safe_default_gamepad_bindings(),
+            ..GamepadConfig::default()
+        };
+        let mut core = GamepadEngineCore::new(cfg);
+
+        let mut base = [0u8; 78];
+        base[0] = 0x01;
+        base[1] = 0x80;
+        base[2] = 0x80;
+        base[3] = 0x80;
+        base[4] = 0x80;
+        base[5] = 0x08; // neutral D-pad
+
+        let mut now_ms = 1000u64;
+        let mut feed = |rpt: &[u8], dt_ms: u64| -> Vec<String> {
+            let st = decode_known_hid_report_with_transport(
+                VID_SONY,
+                PID_DUALSENSE,
+                rpt,
+                true,
+                0.50,
+            )
+            .expect("decoded dualsense report");
+            now_ms += dt_ms;
+            core.update_device(
+                DeviceKey::RawHid(42),
+                GamepadBackend::RawInputHid,
+                "054C:0CE6",
+                None,
+                st.protocol,
+                GamepadGlyphStyle::PlayStation,
+                st.button_mask,
+                st.lt,
+                st.rt,
+                now_ms,
+                true,
+            )
+        };
+
+        // Ramp R2 and L2 across 0..=255 -> must NEVER trigger nav_toggle/radar_toggle/sync/switch/etc.
+        for v in 0u8..=255 {
+            let mut rpt = base;
+            rpt[8] = v;
+            rpt[9] = v;
+            assert!(
+                feed(&rpt, 20).is_empty(),
+                "trigger ramp value {v:#04x} unexpectedly fired actions"
+            );
+        }
+        assert!(feed(&base, 20).is_empty());
+
+        // Real BT Simple 0x01 chords fire accurately.
+        let mut l3_l1 = base;
+        l3_l1[6] = 0x41; // L3 | L1
+        assert_eq!(feed(&l3_l1, 200), vec!["nav_toggle".to_string()]);
+        assert!(feed(&base, 20).is_empty());
+
+        let mut l3_r1 = base;
+        l3_r1[6] = 0x42; // L3 | R1
+        assert_eq!(feed(&l3_r1, 200), vec!["radar_toggle".to_string()]);
+        assert!(feed(&base, 20).is_empty());
+
+        let mut r3_square = base;
+        r3_square[5] = 0x18; // Square + neutral D-pad
+        r3_square[6] = 0x80; // R3
+        assert_eq!(feed(&r3_square, 200), vec!["nav_mark".to_string()]);
+        assert!(feed(&base, 20).is_empty());
+
+        // Mid-session switch to BT Extended 0x31 keeps working cleanly.
+        let mut bt31 = [0u8; 78];
+        bt31[0] = 0x31;
+        bt31[1] = 0x80;
+        bt31[2] = 0x80;
+        bt31[3] = 0x80;
+        bt31[4] = 0x80;
+        bt31[9] = 0x18; // Square + neutral D-pad
+        bt31[10] = 0x80; // R3
+        assert_eq!(feed(&bt31, 200), vec!["nav_mark".to_string()]);
     }
 }
