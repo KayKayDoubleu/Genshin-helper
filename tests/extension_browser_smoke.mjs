@@ -645,6 +645,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 80));
       const pane = typeof ctx.map.getPane === 'function' ? ctx.map.getPane('ghTargetPane') : null;
       const wrap = document.querySelector('.gh-target-reticle-wrap');
+      const lockIconAuto = wrap ? wrap.querySelector('.gh-target-reticle-lock') : null;
       const autoOk = Boolean(
         pane &&
         pane.style.zIndex === '680' &&
@@ -653,6 +654,8 @@ async function main() {
         wrap.classList.contains('is-auto') &&
         wrap.getAttribute('data-target-id') === '12345' &&
         wrap.querySelectorAll('.gh-reticle-corner').length === 4 &&
+        lockIconAuto &&
+        getComputedStyle(lockIconAuto).display === 'none' &&
         b.getActiveTarget()?.mode === 'auto'
       );
 
@@ -663,10 +666,13 @@ async function main() {
       });
       await new Promise((r) => setTimeout(r, 80));
       const wrapLock = document.querySelector('.gh-target-reticle-wrap');
+      const lockIconLocked = wrapLock ? wrapLock.querySelector('.gh-target-reticle-lock') : null;
       const lockOk = Boolean(
         wrapLock &&
         wrapLock.classList.contains('is-locked') &&
         wrapLock.getAttribute('data-target-id') === '67890' &&
+        lockIconLocked &&
+        getComputedStyle(lockIconLocked).display === 'flex' &&
         b.getActiveTarget()?.mode === 'locked'
       );
 
@@ -678,9 +684,12 @@ async function main() {
       });
       await new Promise((r) => setTimeout(r, 80));
       const wrapRoute = document.querySelector('.gh-target-reticle-wrap');
+      const lockIconRoute = wrapRoute ? wrapRoute.querySelector('.gh-target-reticle-lock') : null;
       const routeOk = Boolean(
         wrapRoute &&
         wrapRoute.classList.contains('is-route') &&
+        lockIconRoute &&
+        getComputedStyle(lockIconRoute).display === 'none' &&
         wrapRoute.style.getPropertyValue('--gh-reticle-accent').trim() === '#fde047'
       );
 

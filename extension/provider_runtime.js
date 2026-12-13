@@ -1505,6 +1505,20 @@
       .gh-target-reticle-wrap.is-route .gh-reticle-corner {
         fill: var(--gh-reticle-accent, #FCD34D);
       }
+      .gh-target-reticle-lock {
+        position: absolute; left: 50%; top: -6px; width: 15px; height: 15px;
+        transform: translateX(-50%); border-radius: 50%;
+        background: rgba(20, 24, 34, 0.96); border: 1.5px solid #FCD34D;
+        box-shadow: 0 1px 4px rgba(10, 14, 24, 0.85);
+        display: none; align-items: center; justify-content: center;
+        pointer-events: none; z-index: 2;
+      }
+      .gh-target-reticle-wrap.is-locked .gh-target-reticle-lock {
+        display: flex;
+      }
+      .gh-target-reticle-lock svg {
+        width: 9px; height: 9px; display: block;
+      }
       @keyframes ghTargetReticlePulse {
         0%, 100% { transform: scale(1); }
         50% { transform: scale(1.08); }
@@ -2527,6 +2541,14 @@
     }
   }
 
+  const TARGET_RETICLE_LOCK_SVG =
+    '<svg viewBox="0 0 16 16" fill="none">' +
+      '<path d="M5.2 7.2V5.3a2.8 2.8 0 0 1 5.6 0v1.9" stroke="#FCD34D" stroke-width="1.9" stroke-linecap="round"/>' +
+      '<rect x="3.2" y="7.1" width="9.6" height="6.8" rx="1.7" fill="#FCD34D"/>' +
+      '<circle cx="8" cy="10.1" r="1.15" fill="#141822"/>' +
+      '<path d="M8 10.6v1.9" stroke="#141822" stroke-width="1.15" stroke-linecap="round"/>' +
+    '</svg>';
+
   function buildTargetReticleHtml() {
     const paths = TARGET_RETICLE_CORNER_PATHS
       .map((d) => `<path class="gh-reticle-corner" d="${d}"/>`)
@@ -2535,6 +2557,7 @@
       '<div class="gh-target-reticle-wrap is-auto">' +
         '<div class="gh-target-reticle-halo"></div>' +
         `<svg class="gh-target-reticle-svg" viewBox="0 0 60 60" aria-hidden="true">${paths}</svg>` +
+        `<div class="gh-target-reticle-lock" aria-hidden="true">${TARGET_RETICLE_LOCK_SVG}</div>` +
       '</div>'
     );
   }
@@ -2557,6 +2580,42 @@
       svg.appendChild(p);
     }
     wrap.appendChild(svg);
+
+    const lockEl = document.createElement('div');
+    lockEl.className = 'gh-target-reticle-lock';
+    lockEl.setAttribute('aria-hidden', 'true');
+    const lockSvg = document.createElementNS(SVG_NS, 'svg');
+    lockSvg.setAttribute('viewBox', '0 0 16 16');
+    lockSvg.setAttribute('fill', 'none');
+    const shackle = document.createElementNS(SVG_NS, 'path');
+    shackle.setAttribute('d', 'M5.2 7.2V5.3a2.8 2.8 0 0 1 5.6 0v1.9');
+    shackle.setAttribute('stroke', '#FCD34D');
+    shackle.setAttribute('stroke-width', '1.9');
+    shackle.setAttribute('stroke-linecap', 'round');
+    lockSvg.appendChild(shackle);
+    const body = document.createElementNS(SVG_NS, 'rect');
+    body.setAttribute('x', '3.2');
+    body.setAttribute('y', '7.1');
+    body.setAttribute('width', '9.6');
+    body.setAttribute('height', '6.8');
+    body.setAttribute('rx', '1.7');
+    body.setAttribute('fill', '#FCD34D');
+    lockSvg.appendChild(body);
+    const hole = document.createElementNS(SVG_NS, 'circle');
+    hole.setAttribute('cx', '8');
+    hole.setAttribute('cy', '10.1');
+    hole.setAttribute('r', '1.15');
+    hole.setAttribute('fill', '#141822');
+    lockSvg.appendChild(hole);
+    const slot = document.createElementNS(SVG_NS, 'path');
+    slot.setAttribute('d', 'M8 10.6v1.9');
+    slot.setAttribute('stroke', '#141822');
+    slot.setAttribute('stroke-width', '1.15');
+    slot.setAttribute('stroke-linecap', 'round');
+    lockSvg.appendChild(slot);
+    lockEl.appendChild(lockSvg);
+    wrap.appendChild(lockEl);
+
     return wrap;
   }
 

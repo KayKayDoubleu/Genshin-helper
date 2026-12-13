@@ -18,7 +18,10 @@ use crate::layered::{
     LayeredHandler, LayeredWindowConfig, LayeredWindowCtx, LayeredWindowHost, join_with_timeout,
     query_monitor_bounds,
 };
-use crate::nav_hud::{HoverFadeController, HudOffscreenFrame, wrap_deg_signed};
+use crate::nav_hud::{
+    HoverFadeController, HudOffscreenFrame, LOCKED_TARGET_DARK, LOCKED_TARGET_GOLD,
+    draw_padlock_glyph, wrap_deg_signed,
+};
 use cosmic_text::{Ellipsize, Wrap};
 use gh_core::config::{
     DEFAULT_RADAR_ZOOM, RADAR_OPACITY_MAX, RADAR_OPACITY_MIN, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN,
@@ -1778,8 +1781,15 @@ impl RadarUiState {
         let mut target_rendered = false;
         let mut anchor_rendered = false;
         if let Some(mdata) = maps_db.map(scene.map_id) {
-            let mut deferred_wps: Vec<(&gh_core::multimap::WaypointEntry, f32, f32, bool, [u8; 4])> =
-                Vec::new();
+            struct DeferredWaypoint<'a> {
+                wp: &'a gh_core::multimap::WaypointEntry,
+                sx: f32,
+                sy: f32,
+                is_locked: bool,
+                draw_beacon: bool,
+                accent: [u8; 4],
+            }
+            let mut deferred_wps: Vec<DeferredWaypoint<'_>> = Vec::new();
             for wp in &mdata.waypoints {
                 if !wp.is_primary || wp.label_id <= 0 {
                     continue;
@@ -1802,14 +1812,30 @@ impl RadarUiState {
                     anchor_rendered = true;
                 }
                 if hit_target || hit_anchor {
-                    let accent = scene
-                        .target
-                        .as_ref()
-                        .filter(|_| hit_target)
-                        .and_then(|t| t.accent)
-                        .or_else(|| scene.route_anchor.as_ref().and_then(|a| a.accent))
-                        .unwrap_or(DEFAULT_RADAR_ROUTE_COLOR);
-                    deferred_wps.push((wp, sx, sy, true, accent));
+                    let wp_is_locked =
+                        hit_target && scene.target.as_ref().is_some_and(|t| t.is_locked);
+                    let wp_is_route_stop =
+                        hit_target && scene.target.as_ref().is_some_and(|t| t.is_route_stop);
+                    let draw_beacon = hit_anchor || wp_is_locked || wp_is_route_stop;
+                    let accent = if wp_is_locked && !hit_anchor && !wp_is_route_stop {
+                        LOCKED_TARGET_GOLD
+                    } else {
+                        scene
+                            .target
+                            .as_ref()
+                            .filter(|_| hit_target)
+                            .and_then(|t| t.accent)
+                            .or_else(|| scene.route_anchor.as_ref().and_then(|a| a.accent))
+                            .unwrap_or(DEFAULT_RADAR_ROUTE_COLOR)
+                    };
+                    deferred_wps.push(DeferredWaypoint {
+                        wp,
+                        sx,
+                        sy,
+                        is_locked: wp_is_locked,
+                        draw_beacon,
+                        accent,
+                    });
                     continue;
                 }
 
@@ -1851,7 +1877,8 @@ impl RadarUiState {
                     self.clip_mask.as_ref(),
                 );
             }
-            for (wp, sx, sy, _, accent) in deferred_wps {
+            for dw in deferred_wps {
+                let wp = dw.wp;
                 let wp_fid = wp.point_group.as_ref().and_then(|pg| pg.floor_id).filter(|&f| f != 0);
                 let wp_is_ug = wp.z_level != 0 || wp.icon_sign != 0 || wp_fid.is_some();
                 let wp_icon = self.resolve_pin_icon(scene.map_id, wp.label_id, None, cur_icon_gen);
@@ -1863,23 +1890,25 @@ impl RadarUiState {
                     0
                 };
                 let hi_scale = RADAR_WAYPOINT_SCALE * 1.24;
-                draw_target_beacon_ring(
-                    &mut pm,
-                    sx,
-                    sy - 19.85 * hi_scale,
-                    16.5,
-                    accent,
-                    self.clip_mask.as_ref(),
-                );
+                if dw.draw_beacon {
+                    draw_target_beacon_ring(
+                        &mut pm,
+                        dw.sx,
+                        dw.sy - 19.85 * hi_scale,
+                        16.5,
+                        dw.accent,
+                        self.clip_mask.as_ref(),
+                    );
+                }
                 draw_hoyolab_marker(
                     &mut pm,
-                    sx,
-                    sy,
+                    dw.sx,
+                    dw.sy,
                     hi_scale,
                     wp_icon.as_deref(),
                     &ui_sprites,
                     true,
-                    true,
+                    dw.is_locked,
                     eff_sign,
                     wp.z_level,
                     1.0,
@@ -1917,11 +1946,10 @@ impl RadarUiState {
         visible_pins.sort_by_key(|(_, _, _, same_floor, is_target)| (*is_target as u8) * 2 + (*same_floor as u8));
 
         for (pin, sx, sy, same_floor, is_target) in visible_pins {
-            let is_locked = is_target
-                && scene
-                    .target
-                    .as_ref()
-                    .is_some_and(|t| t.is_locked || t.is_route_stop);
+            let is_user_locked = is_target
+                && scene.target.as_ref().is_some_and(|t| t.is_locked);
+            let is_route_stop = is_target
+                && scene.target.as_ref().is_some_and(|t| t.is_route_stop);
             let icon_pm = self.resolve_pin_icon(
                 scene.map_id,
                 pin.label_id,
@@ -1941,13 +1969,22 @@ impl RadarUiState {
             } else {
                 RADAR_PIN_SCALE
             };
-            if is_target && scene.target.as_ref().is_some_and(|t| t.is_route_stop) {
+            if is_route_stop {
                 draw_target_beacon_ring(
                     &mut pm,
                     sx,
                     sy - 19.85 * scale,
                     17.5,
                     target_accent,
+                    self.clip_mask.as_ref(),
+                );
+            } else if is_user_locked {
+                draw_target_beacon_ring(
+                    &mut pm,
+                    sx,
+                    sy - 19.85 * scale,
+                    17.5,
+                    LOCKED_TARGET_GOLD,
                     self.clip_mask.as_ref(),
                 );
             }
@@ -1959,7 +1996,7 @@ impl RadarUiState {
                 icon_pm.as_deref(),
                 &ui_sprites,
                 is_target,
-                is_locked,
+                is_user_locked,
                 eff_sign,
                 pin.z_level,
                 opacity,
@@ -3090,6 +3127,106 @@ fn draw_scaled_sprite(
 /// official `ciLayer._drawImage` assets, bottom-tip anchor `(sx, sy)`, and layer stack:
 /// `SelectedFrame` -> `BgNormal/BgSelected` -> circular category icon -> `UndergroundMark` /
 /// `WaterholeMark` (`icon_sign`) -> `ZLevelUpper/Middle/Lower` (`z_level`).
+/// Draws the 4 Amber-Gold corner brackets around a locked pin head, mirroring Web Map's
+/// `.gh-target-reticle-wrap.is-locked` geometry (`viewBox 0 0 60 60`).
+fn draw_locked_corner_reticle(
+    pm: &mut Pixmap,
+    sx: f32,
+    head_cy: f32,
+    u: f32,
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
+    let half = 21.5 * u;
+    let map_x = |vx: f32| sx + (vx - 30.0) / 30.0 * half;
+    let map_y = |vy: f32| head_cy + (vy - 30.0) / 30.0 * half;
+
+    let mut fill_p = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    fill_p.set_color_rgba8(252, 211, 77, (255.0 * opacity).round() as u8);
+
+    let mut stroke_p = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    stroke_p.set_color_rgba8(20, 24, 34, (235.0 * opacity).round() as u8);
+    let st = Stroke {
+        width: (2.4 * u).max(1.6),
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+
+    let corners: [[(f32, f32); 7]; 4] = [
+        // Top-Left: M 3 17 L 3 5.5 Q 3 3 5.5 3 L 17 3 Q 6 6 3 17 Z
+        [(3.0, 17.0), (3.0, 5.5), (3.0, 3.0), (5.5, 3.0), (17.0, 3.0), (6.0, 6.0), (3.0, 17.0)],
+        // Top-Right: M 43 3 L 54.5 3 Q 57 3 57 5.5 L 57 17 Q 54 6 43 3 Z
+        [(43.0, 3.0), (54.5, 3.0), (57.0, 3.0), (57.0, 5.5), (57.0, 17.0), (54.0, 6.0), (43.0, 3.0)],
+        // Bottom-Right: M 57 43 L 57 54.5 Q 57 57 54.5 57 L 43 57 Q 54 54 57 43 Z
+        [(57.0, 43.0), (57.0, 54.5), (57.0, 57.0), (54.5, 57.0), (43.0, 57.0), (54.0, 54.0), (57.0, 43.0)],
+        // Bottom-Left: M 17 57 L 5.5 57 Q 3 57 3 54.5 L 3 43 Q 6 54 17 57 Z
+        [(17.0, 57.0), (5.5, 57.0), (3.0, 57.0), (3.0, 54.5), (3.0, 43.0), (6.0, 54.0), (17.0, 57.0)],
+    ];
+
+    for c in corners {
+        let mut pb = PathBuilder::new();
+        pb.move_to(map_x(c[0].0), map_y(c[0].1));
+        pb.line_to(map_x(c[1].0), map_y(c[1].1));
+        pb.quad_to(map_x(c[2].0), map_y(c[2].1), map_x(c[3].0), map_y(c[3].1));
+        pb.line_to(map_x(c[4].0), map_y(c[4].1));
+        pb.quad_to(map_x(c[5].0), map_y(c[5].1), map_x(c[6].0), map_y(c[6].1));
+        pb.close();
+        if let Some(path) = pb.finish() {
+            pm.stroke_path(&path, &stroke_p, &st, Transform::identity(), mask);
+            pm.fill_path(&path, &fill_p, FillRule::Winding, Transform::identity(), mask);
+        }
+    }
+}
+
+/// Draws a top-center padlock crown badge in the gap between the TL and TR corner wedges.
+fn draw_locked_crown_badge(
+    pm: &mut Pixmap,
+    sx: f32,
+    head_cy: f32,
+    u: f32,
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
+    let badge_cy = head_cy - 17.5 * u;
+    let badge_r = (6.6 * u).max(5.2);
+    let a_bg = (245.0 * opacity).round() as u8;
+    let a_fg = (255.0 * opacity).round() as u8;
+    if let Some(circle) = PathBuilder::from_circle(sx, badge_cy, badge_r) {
+        let mut bg_p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        bg_p.set_color_rgba8(20, 24, 34, a_bg);
+        pm.fill_path(&circle, &bg_p, FillRule::Winding, Transform::identity(), mask);
+
+        let mut rim_p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        rim_p.set_color_rgba8(252, 211, 77, a_fg);
+        let st = Stroke {
+            width: (1.4 * u).max(1.1),
+            ..Stroke::default()
+        };
+        pm.stroke_path(&circle, &rim_p, &st, Transform::identity(), mask);
+    }
+    draw_padlock_glyph(
+        pm,
+        sx,
+        badge_cy,
+        (badge_r * 1.42).max(7.6),
+        [252, 211, 77, a_fg],
+        LOCKED_TARGET_DARK,
+        mask,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_hoyolab_marker(
     pm: &mut Pixmap,
@@ -3107,17 +3244,19 @@ fn draw_hoyolab_marker(
 ) {
     let head_cy = sy - 19.85 * u;
 
-    // 1. Official HoYoLAB selected corner brackets (+ subtle locked-target gold accent).
+    // 1. Selected frame: Amber-Gold halo when locked (reticle + crown added after pin layers),
+    //    or official HoYoLAB white corner brackets when unlocked (auto-closest).
     if is_selected {
-        if is_locked && let Some(ring) = PathBuilder::from_circle(sx, head_cy, 19.5 * u) {
-            let mut p = Paint {
-                anti_alias: true,
-                ..Default::default()
-            };
-            p.set_color_rgba8(251, 191, 36, 78);
-            pm.fill_path(&ring, &p, FillRule::Winding, Transform::identity(), mask);
-        }
-        if let Some(frame) = ui_sprites.get(&MarkerUiKind::SelectedFrame) {
+        if is_locked {
+            if let Some(ring) = PathBuilder::from_circle(sx, head_cy, 20.5 * u) {
+                let mut p = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                p.set_color_rgba8(251, 191, 36, (105.0 * opacity).round() as u8);
+                pm.fill_path(&ring, &p, FillRule::Winding, Transform::identity(), mask);
+            }
+        } else if let Some(frame) = ui_sprites.get(&MarkerUiKind::SelectedFrame) {
             draw_scaled_sprite(
                 pm,
                 frame,
@@ -3155,7 +3294,9 @@ fn draw_hoyolab_marker(
             anti_alias: true,
             ..Default::default()
         };
-        if is_selected {
+        if is_selected && is_locked {
+            rim_p.set_color_rgba8(252, 211, 77, (245.0 * opacity).round() as u8);
+        } else if is_selected {
             rim_p.set_color_rgba8(90, 240, 255, (235.0 * opacity).round() as u8);
         } else {
             rim_p.set_color_rgba8(204, 184, 140, (225.0 * opacity).round() as u8);
@@ -3196,7 +3337,9 @@ fn draw_hoyolab_marker(
                 anti_alias: true,
                 ..Default::default()
             };
-            if is_selected {
+            if is_selected && is_locked {
+                gp.set_color_rgba8(252, 211, 77, (245.0 * opacity).round() as u8);
+            } else if is_selected {
                 gp.set_color_rgba8(90, 240, 255, (240.0 * opacity).round() as u8);
             } else {
                 gp.set_color_rgba8(245, 224, 175, (235.0 * opacity).round() as u8);
@@ -3248,6 +3391,12 @@ fn draw_hoyolab_marker(
             opacity,
             mask,
         );
+    }
+
+    // 6. Locked target distinction: Amber-Gold 4-corner reticle + top padlock crown badge.
+    if is_selected && is_locked {
+        draw_locked_corner_reticle(pm, sx, head_cy, u, opacity, mask);
+        draw_locked_crown_badge(pm, sx, head_cy, u, opacity, mask);
     }
 }
 
@@ -4718,6 +4867,225 @@ mod tests {
         assert!(
             luma > 90,
             "draw_hoyolab_marker(icon_pm=None) must draw a visible fallback glyph at pin head center, got rgba={center_px:?} (luma={luma})"
+        );
+    }
+
+    #[test]
+    fn locked_marker_is_visually_distinct_from_unlocked_closest_marker() {
+        let is_vivid_gold = |px: &[u8]| px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200;
+        let count_gold = |data: &[u8], w: i32, h: i32, x0: i32, x1: i32, y0: i32, y1: i32| -> usize {
+            let mut hits = 0usize;
+            for y in y0.max(0)..y1.min(h) {
+                for x in x0.max(0)..x1.min(w) {
+                    let i = ((y * w + x) * 4) as usize;
+                    if is_vivid_gold(&data[i..i + 4]) {
+                        hits += 1;
+                    }
+                }
+            }
+            hits
+        };
+
+        let mk_circular = |rgba: [u8; 4]| {
+            let mut buf = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(48, 48, Rgba(rgba)))
+                .write_to(&mut buf, ImageFormat::Png)
+                .unwrap();
+            decode_circular_category_icon(&buf.into_inner()).expect("decode circular icon")
+        };
+
+        // 1. Direct `draw_hoyolab_marker` comparison using non-gold sprites/icons so gold pixels
+        //    strictly trace the new locked-target reticle and padlock crown.
+        let cyan_ico = mk_circular([56, 189, 248, 255]);
+        let slate_sprite = mk_circular([44, 51, 66, 255]);
+        let white_sprite = mk_circular([244, 239, 232, 255]);
+        let mut sprites = HashMap::new();
+        for &kind in MarkerUiKind::ALL {
+            sprites.insert(kind, Arc::clone(&slate_sprite));
+        }
+        sprites.insert(MarkerUiKind::SelectedFrame, Arc::clone(&white_sprite));
+
+        let (sx, sy, u) = (48.0f32, 68.0f32, 1.0f32);
+        let head_cy = sy - 19.85 * u;
+
+        let mut pm_auto = Pixmap::new(96, 96).unwrap();
+        draw_hoyolab_marker(
+            &mut pm_auto,
+            sx,
+            sy,
+            u,
+            Some(&cyan_ico),
+            &sprites,
+            true,
+            false,
+            0,
+            0,
+            1.0,
+            None,
+        );
+
+        let mut pm_locked = Pixmap::new(96, 96).unwrap();
+        draw_hoyolab_marker(
+            &mut pm_locked,
+            sx,
+            sy,
+            u,
+            Some(&cyan_ico),
+            &sprites,
+            true,
+            true,
+            0,
+            0,
+            1.0,
+            None,
+        );
+
+        assert_ne!(pm_auto.data(), pm_locked.data());
+
+        let crown_cy = (head_cy - 17.5 * u).round() as i32;
+        let auto_crown_gold = count_gold(pm_auto.data(), 96, 96, 40, 56, crown_cy - 8, crown_cy + 8);
+        let locked_crown_gold =
+            count_gold(pm_locked.data(), 96, 96, 40, 56, crown_cy - 8, crown_cy + 8);
+        assert_eq!(
+            auto_crown_gold, 0,
+            "unlocked marker must have 0 gold pixels in crown region"
+        );
+        assert!(
+            locked_crown_gold >= 20,
+            "locked marker must draw gold padlock crown badge (got {locked_crown_gold})"
+        );
+
+        let tl_x = (sx - 21.5 * u).floor() as i32;
+        let tl_y = (head_cy - 21.5 * u).floor() as i32;
+        let locked_tl_corner_gold = count_gold(pm_locked.data(), 96, 96, tl_x, tl_x + 12, tl_y, tl_y + 12);
+        assert!(
+            locked_tl_corner_gold >= 10,
+            "locked marker must draw gold top-left corner reticle (got {locked_tl_corner_gold})"
+        );
+
+        // 2. End-to-end `HeadlessRadarRenderer::render_scene` with `is_route_stop = false`
+        struct BluePinAssets {
+            base: MockRadarAssets,
+            blue_icon_png: Vec<u8>,
+        }
+        impl RadarAssetSource for BluePinAssets {
+            fn maps_db(&self) -> Arc<MultimapDb> {
+                self.base.maps_db()
+            }
+            fn tile_generation(&self) -> u64 {
+                self.base.tile_generation()
+            }
+            fn icon_generation(&self) -> u64 {
+                self.base.icon_generation()
+            }
+            fn get_color_tile_bytes(&self, m: i32, z: i32, tx: i32, ty: i32) -> Option<Vec<u8>> {
+                self.base.get_color_tile_bytes(m, z, tx, ty)
+            }
+            fn prefetch_color_tiles_async(&self, _m: i32, _tiles: &[(i32, i32, i32)]) {}
+            fn get_ug_overlay_bytes(&self, m: i32, g: i32, f: i32) -> Option<Vec<u8>> {
+                self.base.get_ug_overlay_bytes(m, g, f)
+            }
+            fn get_icon_bytes_or_request(&self, _m: i32, _lid: i32) -> Option<Vec<u8>> {
+                Some(self.blue_icon_png.clone())
+            }
+            fn get_icon_url_bytes_or_request(&self, _url: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_marker_ui_asset_or_request(&self, _key: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let mut blue_buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(32, 32, Rgba([60, 140, 220, 255])))
+            .write_to(&mut blue_buf, ImageFormat::Png)
+            .unwrap();
+        let assets: Arc<dyn RadarAssetSource> = Arc::new(BluePinAssets {
+            base: MockRadarAssets::new(),
+            blue_icon_png: blue_buf.into_inner(),
+        });
+        let mut renderer = HeadlessRadarRenderer::new(assets);
+        let pin = RadarPin {
+            id: "777".to_owned(),
+            lat: -45.0,
+            lng: 120.0,
+            label_id: 17,
+            icon_url: None,
+            floor_id: None,
+            marked: false,
+            is_underground: false,
+            icon_sign: 0,
+            z_level: 0,
+        };
+        let make_scene = |locked: bool| RadarScene {
+            game_rect: RectI32 {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            map_id: 2,
+            world_x: 100.0,
+            world_y: -50.0,
+            vx: 0.0,
+            vy: 0.0,
+            body_heading: Some(0.0),
+            camera_heading: Some(0.0),
+            is_underground: false,
+            group_id: None,
+            floor_id: None,
+            floor_short: String::new(),
+            pins: Arc::new(vec![pin.clone()]),
+            excluded_ids: Arc::new(HashSet::new()),
+            target: Some(RadarTargetHint {
+                id: "777".to_owned(),
+                lat: -45.0,
+                lng: 120.0,
+                is_locked: locked,
+                is_underground: false,
+                floor_id: None,
+                is_route_stop: false,
+                accent: None,
+            }),
+            route_anchor: None,
+            route_legs: Arc::new(Vec::new()),
+            capture_visible: false,
+            edit_hint: String::new(),
+        };
+
+        let (w, h, rgba_auto) = renderer
+            .render_scene_rgba(&make_scene(false), 320, 240, 0.0, false)
+            .expect("render auto scene");
+        let rgba_auto = rgba_auto.to_vec();
+        let (w2, h2, rgba_locked) = renderer
+            .render_scene_rgba(&make_scene(true), 320, 240, 0.0, false)
+            .expect("render locked scene");
+        assert_eq!((w, h), (w2, h2));
+        assert_ne!(rgba_auto, rgba_locked);
+
+        let (tx, ty) = world_to_radar_px(
+            pin.lng,
+            pin.lat,
+            100.0,
+            -50.0,
+            DEFAULT_RADAR_ZOOM,
+            w as f32 * 0.5,
+            h as f32 * 0.5,
+        );
+        let box_x0 = (tx - 26.0).floor() as i32;
+        let box_x1 = (tx + 26.0).ceil() as i32;
+        let box_y0 = (ty - 46.0).floor() as i32;
+        let box_y1 = (ty + 6.0).ceil() as i32;
+        let scene_auto_gold = count_gold(&rgba_auto, w as i32, h as i32, box_x0, box_x1, box_y0, box_y1);
+        let scene_locked_gold =
+            count_gold(rgba_locked, w as i32, h as i32, box_x0, box_x1, box_y0, box_y1);
+        assert_eq!(
+            scene_auto_gold, 0,
+            "unlocked target in RadarScene should have 0 vivid gold pixels (got {scene_auto_gold})"
+        );
+        assert!(
+            scene_locked_gold >= 30,
+            "locked target in RadarScene must draw vivid gold halo/reticle/padlock (got {scene_locked_gold})"
         );
     }
 }

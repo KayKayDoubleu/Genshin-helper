@@ -1517,6 +1517,7 @@ async function main() {
       );
       const pane = h.map.getPane('ghTargetPane');
       const wrap1 = pane ? pane.querySelector('.gh-target-reticle-wrap') : null;
+      const lockIcon1 = wrap1 ? wrap1.querySelector('.gh-target-reticle-lock') : null;
       const autoOk = Boolean(
         pane &&
         pane.style.zIndex === '680' &&
@@ -1525,6 +1526,8 @@ async function main() {
         wrap1.classList.contains('is-auto') &&
         wrap1.getAttribute('data-target-id') === 'appsample:301' &&
         wrap1.querySelectorAll('.gh-reticle-corner').length === 4 &&
+        lockIcon1 &&
+        getComputedStyle(lockIcon1).display === 'none' &&
         window.__GH_BRIDGE__.getActiveTarget()?.mode === 'auto'
       );
 
@@ -1538,10 +1541,13 @@ async function main() {
         { label: 'AppSample locked target reticle for appsample:302' }
       );
       const wrap2 = pane ? pane.querySelector('.gh-target-reticle-wrap') : null;
+      const lockIcon2 = wrap2 ? wrap2.querySelector('.gh-target-reticle-lock') : null;
       const lockOk = Boolean(
         wrap2 &&
         wrap2.classList.contains('is-locked') &&
         wrap2.getAttribute('data-target-id') === 'appsample:302' &&
+        lockIcon2 &&
+        getComputedStyle(lockIcon2).display === 'flex' &&
         window.__GH_BRIDGE__.getActiveTarget()?.mode === 'locked'
       );
 
@@ -1557,9 +1563,12 @@ async function main() {
         { label: 'AppSample route target reticle' }
       );
       const wrap3 = pane ? pane.querySelector('.gh-target-reticle-wrap') : null;
+      const lockIcon3 = wrap3 ? wrap3.querySelector('.gh-target-reticle-lock') : null;
       const routeOk = Boolean(
         wrap3 &&
         wrap3.classList.contains('is-route') &&
+        lockIcon3 &&
+        getComputedStyle(lockIcon3).display === 'none' &&
         wrap3.style.getPropertyValue('--gh-reticle-accent').trim() === '#fde047'
       );
 
@@ -2622,6 +2631,7 @@ async function main() {
       const domEl = document.getElementById('gh-target-reticle-dom');
       const wrap = domEl ? domEl.querySelector('.gh-target-reticle-wrap') : null;
       const tfBefore = domEl ? domEl.style.transform : '';
+      const lockIconAuto = wrap ? wrap.querySelector('.gh-target-reticle-lock') : null;
       const autoOk = Boolean(
         pane &&
         pane.style.zIndex === '680' &&
@@ -2630,7 +2640,9 @@ async function main() {
         wrap &&
         wrap.classList.contains('is-auto') &&
         wrap.getAttribute('data-target-id') === 'kongying:1288' &&
-        wrap.querySelectorAll('.gh-reticle-corner').length === 4
+        wrap.querySelectorAll('.gh-reticle-corner').length === 4 &&
+        lockIconAuto &&
+        getComputedStyle(lockIconAuto).display === 'none'
       );
 
       // Map pan repositions DOM reticle via 'move' listener
@@ -2653,7 +2665,13 @@ async function main() {
         { label: 'Kongying locked target reticle' }
       );
       const wrapLock = document.querySelector('#gh-target-reticle-dom .gh-target-reticle-wrap');
-      const lockOk = Boolean(wrapLock && wrapLock.classList.contains('is-locked'));
+      const lockIconLocked = wrapLock ? wrapLock.querySelector('.gh-target-reticle-lock') : null;
+      const lockOk = Boolean(
+        wrapLock &&
+        wrapLock.classList.contains('is-locked') &&
+        lockIconLocked &&
+        getComputedStyle(lockIconLocked).display === 'flex'
+      );
 
       window.__ghSendServerEvent({ type: 'TARGET_LOCK_UPDATED', locked_target: null });
       window.__ghSendServerEvent({
@@ -2666,9 +2684,12 @@ async function main() {
         { label: 'Kongying route target reticle' }
       );
       const wrapRoute = document.querySelector('#gh-target-reticle-dom .gh-target-reticle-wrap');
+      const lockIconRoute = wrapRoute ? wrapRoute.querySelector('.gh-target-reticle-lock') : null;
       const routeOk = Boolean(
         wrapRoute &&
         wrapRoute.classList.contains('is-route') &&
+        lockIconRoute &&
+        getComputedStyle(lockIconRoute).display === 'none' &&
         wrapRoute.style.getPropertyValue('--gh-reticle-accent').trim() === '#38bdf8'
       );
 

@@ -25,7 +25,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_skia::{
-    FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
+    FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
     PixmapMut, PixmapPaint, PremultipliedColorU8, Stroke, Transform,
 };
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
@@ -87,6 +87,8 @@ const GLASS_BG: [u8; 4] = [26, 30, 40, 242];
 const DIAL_BG: [u8; 4] = [20, 24, 34, 246];
 const AMBER_RING: [u8; 4] = [232, 168, 56, 242];
 const SPOT_BORDER: [u8; 4] = [211, 188, 142, 130];
+pub(crate) const LOCKED_TARGET_GOLD: [u8; 4] = [252, 211, 77, 255];
+pub(crate) const LOCKED_TARGET_DARK: [u8; 4] = [20, 24, 34, 255];
 
 // ---------------------------------------------------------------------------
 // Enums & Palettes
@@ -757,6 +759,87 @@ fn build_polygon_path(pts: &[(f32, f32)]) -> Option<Path> {
 fn build_circle_stroke_path(cx: f32, cy: f32, outer_r: f32, stroke_w: f32) -> Option<Path> {
     let r = (outer_r - stroke_w * 0.5).max(0.5);
     PathBuilder::from_circle(cx, cy, r)
+}
+
+/// Renders a crisp vector padlock glyph centered at `(cx, cy)` within a square of `size`.
+pub(crate) fn draw_padlock_glyph(
+    pm: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: [u8; 4],
+    keyhole_color: [u8; 4],
+    mask: Option<&Mask>,
+) {
+    if !size.is_finite() || size <= 0.0 || !cx.is_finite() || !cy.is_finite() {
+        return;
+    }
+    let r_shackle = size * 0.24;
+    let shackle_cy = cy - size * 0.16;
+    let body_top = cy - size * 0.04;
+    let mut shackle_pb = PathBuilder::new();
+    shackle_pb.move_to(cx - r_shackle, body_top + size * 0.05);
+    shackle_pb.line_to(cx - r_shackle, shackle_cy);
+    shackle_pb.cubic_to(
+        cx - r_shackle,
+        shackle_cy - r_shackle * 1.33,
+        cx + r_shackle,
+        shackle_cy - r_shackle * 1.33,
+        cx + r_shackle,
+        shackle_cy,
+    );
+    shackle_pb.line_to(cx + r_shackle, body_top + size * 0.05);
+    if let Some(shackle_path) = shackle_pb.finish() {
+        let st = Stroke {
+            width: (size * 0.145).max(1.3),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(
+            &shackle_path,
+            &make_paint(color),
+            &st,
+            Transform::identity(),
+            mask,
+        );
+    }
+
+    let body_w = size * 0.78;
+    let body_h = size * 0.54;
+    if let Some(body_path) = build_rounded_rect_path(
+        cx - body_w * 0.5,
+        body_top,
+        body_w,
+        body_h,
+        (size * 0.14).max(1.2),
+    ) {
+        pm.fill_path(
+            &body_path,
+            &make_paint(color),
+            FillRule::Winding,
+            Transform::identity(),
+            mask,
+        );
+    }
+
+    let kh_cy = body_top + body_h * 0.43;
+    let kh_r = (size * 0.095).max(0.95);
+    let kh_paint = make_paint(keyhole_color);
+    if let Some(dot) = PathBuilder::from_circle(cx, kh_cy, kh_r) {
+        pm.fill_path(&dot, &kh_paint, FillRule::Winding, Transform::identity(), mask);
+    }
+    let mut slot_pb = PathBuilder::new();
+    slot_pb.move_to(cx, kh_cy);
+    slot_pb.line_to(cx, body_top + body_h * 0.78);
+    if let Some(slot_path) = slot_pb.finish() {
+        let st = Stroke {
+            width: (size * 0.085).max(0.9),
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&slot_path, &kh_paint, &st, Transform::identity(), mask);
+    }
 }
 
 fn rgba_image_to_premultiplied_pixmap_into(img: &RgbaImage, dst_pm: &mut Pixmap) -> bool {
@@ -1801,6 +1884,7 @@ struct CardKey {
     thumb_token: Option<(bool, u64)>,
     spot_desc: String,
     palette: HudPalette,
+    target_locked: bool,
     show_guide: bool,
     guide_placeholder: String,
     guide_footer: String,
@@ -2794,6 +2878,7 @@ impl NavHudRenderer {
         subtitle_text: &str,
         floor_tag: &str,
         palette: HudPalette,
+        target_locked: bool,
         expanded: bool,
         scale: f32,
         hold_progress: f32,
@@ -2857,8 +2942,20 @@ impl NavHudRenderer {
             tag_h = ((18.0 * s).round() as i32).max(th + tag_pad_y * 2);
         }
 
-        let avail_title_w = ((110.0 * s).round() as i32)
-            .max(max_text_w - if !floor_tag.is_empty() { tag_w + gap_tag } else { 0 });
+        let lock_sz = (13.0 * s).round();
+        let lock_w = (12.0 * s).round() as i32;
+        let lock_gap = (5.0 * s).round() as i32;
+        let lock_reserve = if target_locked { lock_w + lock_gap } else { 0 };
+
+        let avail_title_w = ((110.0 * s).round() as i32).max(
+            max_text_w
+                - lock_reserve
+                - if !floor_tag.is_empty() {
+                    tag_w + gap_tag
+                } else {
+                    0
+                },
+        );
         self.text_shape_calls += 1;
         let clean_title = self
             .fonts
@@ -2907,7 +3004,8 @@ impl NavHudRenderer {
             (0, 0, Default::default(), 0)
         };
 
-        let top_row_w = title_w
+        let top_row_w = lock_reserve
+            + title_w
             + if !floor_tag.is_empty() {
                 gap_tag + tag_w
             } else {
@@ -3070,7 +3168,23 @@ impl NavHudRenderer {
         } else {
             (14.0 * s).round()
         };
-        let border_w = (1.5 * s).max(1.0);
+        let highlight_locked_pill =
+            target_locked && !matches!(palette, HudPalette::Warning | HudPalette::Edit);
+        let border_w = if highlight_locked_pill {
+            (1.9 * s).max(1.3)
+        } else {
+            (1.5 * s).max(1.0)
+        };
+        let pill_border_color = if highlight_locked_pill {
+            [252, 211, 77, 245]
+        } else {
+            pal.border
+        };
+        let pill_inner_color = if highlight_locked_pill {
+            [252, 211, 77, 96]
+        } else {
+            [211, 188, 142, 46]
+        };
         if let Some(pill_path) = build_rounded_rect_path(
             0.75,
             0.75,
@@ -3087,7 +3201,7 @@ impl NavHudRenderer {
             );
             pixmap.stroke_path(
                 &pill_path,
-                &make_paint(pal.border),
+                &make_paint(pill_border_color),
                 &Stroke {
                     width: border_w,
                     ..Default::default()
@@ -3104,7 +3218,7 @@ impl NavHudRenderer {
             ) {
                 pixmap.stroke_path(
                     &inner_pill,
-                    &make_paint([211, 188, 142, 46]),
+                    &make_paint(pill_inner_color),
                     &Stroke {
                         width: (0.9 * s).max(0.7),
                         ..Default::default()
@@ -3163,7 +3277,7 @@ impl NavHudRenderer {
         // Floor tag pill
         let text_x = pad_x + badge_px + gap_badge;
         let text_top = (pill_h - text_block_h) / 2;
-        let tag_x = text_x + title_w + gap_tag;
+        let tag_x = text_x + lock_reserve + title_w + gap_tag;
         let tag_y = text_top + ((title_h.max(tag_h) - tag_h) / 2).max(0);
         if !floor_tag.is_empty()
             && let Some(tag_path) = build_rounded_rect_path(
@@ -3343,14 +3457,26 @@ impl NavHudRenderer {
             }
         }
 
+        let title_y = text_top + ((title_h.max(tag_h) - title_h) / 2).max(0);
+        if target_locked {
+            draw_padlock_glyph(
+                &mut pixmap,
+                text_x as f32 + lock_w as f32 * 0.5,
+                title_y as f32 + title_h as f32 * 0.5,
+                lock_sz,
+                LOCKED_TARGET_GOLD,
+                LOCKED_TARGET_DARK,
+                None,
+            );
+        }
+
         // Pill text overlay (drawn last on Layer 1)
         let mut pm_mut = pixmap.as_mut();
-        let title_y = text_top + ((title_h.max(tag_h) - title_h) / 2).max(0);
         if !clean_title.is_empty() {
             self.fonts.draw_text(
                 &mut pm_mut,
                 &clean_title,
-                text_x as f32,
+                (text_x + lock_reserve) as f32,
                 title_y as f32 - title_metrics.visual_top_offset,
                 None,
                 TextAlign::Left,
@@ -3494,6 +3620,7 @@ impl NavHudRenderer {
         let target = guidance.target.as_ref();
         let has_target =
             target.is_some() && !matches!(guidance.state, NavState::Lost | NavState::Idle);
+        let target_locked = guidance.is_single_pin_locked && !opts.edit_mode && has_target;
         let show_guide = opts.guide_open && has_target;
         let show_spot = guidance.show_spot_card && target.is_some() && !show_guide;
 
@@ -3614,6 +3741,7 @@ impl NavHudRenderer {
             thumb_token,
             spot_desc: spot_desc_eff.clone(),
             palette,
+            target_locked,
             show_guide,
             guide_placeholder: guide_placeholder.clone(),
             guide_footer: guide_footer.clone(),
@@ -3638,6 +3766,7 @@ impl NavHudRenderer {
                     &subtitle_text,
                     &floor_tag,
                     palette,
+                    target_locked,
                     expanded,
                     scale_f,
                     hold_q as f32 / 20.0,
@@ -7978,5 +8107,87 @@ mod tests {
             new_offscreen().render(offscreen_inputs(None), 1.0, (1920, 1080)),
             None
         );
+    }
+
+    #[test]
+    fn single_pin_locked_renders_gold_padlock_and_busts_card_cache() {
+        let mut renderer = NavHudRenderer::new();
+        let is_vivid_gold = |px: &[u8]| px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200;
+
+        let count_gold = |pm: &Pixmap, x0: i32, x1: i32, y0: i32, y1: i32| -> usize {
+            let w = pm.width() as i32;
+            let h = pm.height() as i32;
+            let data = pm.data();
+            let mut hits = 0usize;
+            for y in y0.max(0)..y1.min(h) {
+                for x in x0.max(0)..x1.min(w) {
+                    let i = ((y * w + x) * 4) as usize;
+                    if is_vivid_gold(&data[i..i + 4]) {
+                        hits += 1;
+                    }
+                }
+            }
+            hits
+        };
+
+        let make_guidance = |state: NavState, dist_m: f64, locked: bool| -> NavGuidance {
+            let mut g = tracking_to("404", 25.0);
+            g.state = state;
+            g.distance_m = dist_m;
+            g.target_distance_m = Some(dist_m);
+            g.is_single_pin_locked = locked;
+            g
+        };
+
+        let opts = NavRenderOptions {
+            lang: Some("en"),
+            scale: 1.0,
+            ..Default::default()
+        };
+
+        for (state, dist_m) in [
+            (NavState::Tracking, 45.0),  // Compact
+            (NavState::Tracking, 12.0),  // Expanded
+            (NavState::Arrived, 3.0),    // Arrived (Success palette)
+        ] {
+            let g_auto = make_guidance(state, dist_m, false);
+            let pm_auto = renderer.render(&g_auto, &opts).expect("render auto");
+
+            // Locked toggles on the same pin -> must bust card cache and render gold border + padlock.
+            let g_locked = make_guidance(state, dist_m, true);
+            let pm_locked = renderer.render(&g_locked, &opts).expect("render locked");
+            assert!(
+                !renderer.last_meta().card_cache_hit,
+                "toggling is_single_pin_locked false -> true must bust card cache (state={state:?}, dist={dist_m})"
+            );
+
+            // Unlocking back reuses the cached unlocked card and matches bit-for-bit.
+            let pm_auto_again = renderer.render(&g_auto, &opts).expect("render auto again");
+            assert!(
+                renderer.last_meta().card_cache_hit,
+                "unlocking back should hit cached unlocked card"
+            );
+            assert_eq!(pm_auto.data(), pm_auto_again.data());
+
+            // Inline padlock box (`text_x = 10 + 36 + 10 = 56`, `lock_w = 12`).
+            let padlock_gold_auto = count_gold(&pm_auto, 56, 68, 4, pm_auto.height() as i32 - 4);
+            let padlock_gold_locked = count_gold(&pm_locked, 56, 68, 4, pm_locked.height() as i32 - 4);
+            assert_eq!(
+                padlock_gold_auto, 0,
+                "unlocked target must not draw gold padlock (state={state:?}, dist={dist_m})"
+            );
+            assert!(
+                padlock_gold_locked >= 12,
+                "locked target must draw vivid gold padlock inside text_x..text_x+lock_w (got {padlock_gold_locked})"
+            );
+
+            // Pill top border highlight (`y in 0..=3`, centered horizontally).
+            let cx = pm_locked.width() as i32 / 2;
+            let border_gold_locked = count_gold(&pm_locked, cx - 20, cx + 20, 0, 4);
+            assert!(
+                border_gold_locked >= 15,
+                "locked target must highlight pill top border in vivid gold (got {border_gold_locked})"
+            );
+        }
     }
 }

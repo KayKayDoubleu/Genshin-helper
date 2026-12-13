@@ -538,10 +538,101 @@
     ctx.restore();
   }
 
+  function drawLockedCornerReticle(ctx, sx, headCy, u) {
+    const half = 21.5 * u;
+    const mapX = (vx) => sx + (vx - 30) / 30 * half;
+    const mapY = (vy) => headCy + (vy - 30) / 30 * half;
+    const corners = [
+      [[3, 17], [3, 5.5], [3, 3], [5.5, 3], [17, 3], [6, 6], [3, 17]],
+      [[43, 3], [54.5, 3], [57, 3], [57, 5.5], [57, 17], [54, 6], [43, 3]],
+      [[57, 43], [57, 54.5], [57, 57], [54.5, 57], [43, 57], [54, 54], [57, 43]],
+      [[17, 57], [5.5, 57], [3, 57], [3, 54.5], [3, 43], [6, 54], [17, 57]]
+    ];
+    ctx.save();
+    ctx.strokeStyle = '#141822';
+    ctx.lineWidth = Math.max(1.6, 2.4 * u);
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = '#fcd34d';
+    for (const c of corners) {
+      ctx.beginPath();
+      ctx.moveTo(mapX(c[0][0]), mapY(c[0][1]));
+      ctx.lineTo(mapX(c[1][0]), mapY(c[1][1]));
+      ctx.quadraticCurveTo(mapX(c[2][0]), mapY(c[2][1]), mapX(c[3][0]), mapY(c[3][1]));
+      ctx.lineTo(mapX(c[4][0]), mapY(c[4][1]));
+      ctx.quadraticCurveTo(mapX(c[5][0]), mapY(c[5][1]), mapX(c[6][0]), mapY(c[6][1]));
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawLockedCrownBadge(ctx, sx, headCy, u) {
+    const badgeCy = headCy - 17.5 * u;
+    const badgeR = Math.max(5.2, 6.6 * u);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sx, badgeCy, badgeR, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(20, 24, 34, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.1, 1.4 * u);
+    ctx.strokeStyle = '#fcd34d';
+    ctx.stroke();
+
+    const sz = Math.max(7.6, badgeR * 1.42);
+    const rSh = sz * 0.24;
+    const shCy = badgeCy - sz * 0.16;
+    const bodyTop = badgeCy - sz * 0.04;
+    ctx.beginPath();
+    ctx.moveTo(sx - rSh, bodyTop + sz * 0.05);
+    ctx.lineTo(sx - rSh, shCy);
+    ctx.bezierCurveTo(sx - rSh, shCy - rSh * 1.33, sx + rSh, shCy - rSh * 1.33, sx + rSh, shCy);
+    ctx.lineTo(sx + rSh, bodyTop + sz * 0.05);
+    ctx.strokeStyle = '#fcd34d';
+    ctx.lineWidth = Math.max(1.3, sz * 0.145);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    const bw = sz * 0.78;
+    const bh = sz * 0.54;
+    const bx = sx - bw * 0.5;
+    const by = bodyTop;
+    const br = Math.min(Math.max(1.2, sz * 0.14), bw * 0.5, bh * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(bx + br, by);
+    ctx.lineTo(bx + bw - br, by);
+    ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + br);
+    ctx.lineTo(bx + bw, by + bh - br);
+    ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - br, by + bh);
+    ctx.lineTo(bx + br, by + bh);
+    ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - br);
+    ctx.lineTo(bx, by + br);
+    ctx.quadraticCurveTo(bx, by, bx + br, by);
+    ctx.closePath();
+    ctx.fillStyle = '#fcd34d';
+    ctx.fill();
+
+    const khCy = bodyTop + bh * 0.43;
+    ctx.beginPath();
+    ctx.arc(sx, khCy, Math.max(0.95, sz * 0.095), 0, Math.PI * 2);
+    ctx.fillStyle = '#141822';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(sx, khCy);
+    ctx.lineTo(sx, bodyTop + bh * 0.78);
+    ctx.strokeStyle = '#141822';
+    ctx.lineWidth = Math.max(0.9, sz * 0.085);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Exact HoYoLAB Interactive Map `ciLayer._drawImage` marker renderer using official CDN sprites.
   function drawHoyolabMarker(ctx, sx, sy, u, iconImg, opts) {
     const isSel = Boolean(opts && opts.selected);
     const isTgt = Boolean(opts && opts.target);
+    const isLocked = Boolean(opts && opts.locked);
     const iconSign = Number((opts && opts.iconSign) || 0) || 0;
     const zLevel = Number((opts && opts.zLevel) || 0) || 0;
     const opacity = (opts && typeof opts.opacity === 'number') ? opts.opacity : 1;
@@ -550,8 +641,13 @@
     ctx.save();
     ctx.globalAlpha = opacity;
 
-    // 1. Official selected corner brackets (+ subtle pulse halo for active target)
-    if (isSel || isTgt) {
+    // 1. Official selected corner brackets (+ Amber-Gold halo when locked)
+    if (isLocked) {
+      ctx.beginPath();
+      ctx.arc(sx, headCy, 20.5 * u, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.42)';
+      ctx.fill();
+    } else if (isSel || isTgt) {
       const selFrame = markerUiAssets.get('marker_selected_frame');
       if (selFrame) {
         ctx.drawImage(selFrame, sx - 19 * u, headCy - 19 * u, 38 * u, 38 * u);
@@ -569,7 +665,7 @@
       ctx.fillStyle = 'rgba(44, 51, 66, 0.92)';
       ctx.fill();
       ctx.lineWidth = Math.max(1.3, 2.2 * u);
-      ctx.strokeStyle = (isSel || isTgt) ? '#5af0ff' : '#ccb88c';
+      ctx.strokeStyle = isLocked ? '#fcd34d' : ((isSel || isTgt) ? '#5af0ff' : '#ccb88c');
       ctx.stroke();
     }
 
@@ -607,6 +703,12 @@
       if (zImg) {
         ctx.drawImage(zImg, sx - 19 * u, sy - 35 * u, 9 * u, 25 * u);
       }
+    }
+
+    // 6. Locked target distinction: Amber-Gold 4-corner reticle + top padlock crown badge
+    if (isLocked) {
+      drawLockedCornerReticle(ctx, sx, headCy, u);
+      drawLockedCrownBadge(ctx, sx, headCy, u);
     }
 
     ctx.restore();
@@ -1110,7 +1212,7 @@
         if (hitTarget) targetRendered = true;
         if (hitAnchor) anchorRendered = true;
         if (hitTarget || hitAnchor) {
-          deferredWps.push({ wp, wx, wy });
+          deferredWps.push({ wp, wx, wy, hitTarget, hitAnchor });
           continue;
         }
         const wpFid = wp.point_group && wp.point_group.floor_id ? String(wp.point_group.floor_id) : null;
@@ -1126,16 +1228,18 @@
           opacity: sameFloor ? 0.96 : 0.42
         });
       }
-      for (const { wp, wx, wy } of deferredWps) {
+      for (const { wp, wx, wy, hitTarget, hitAnchor } of deferredWps) {
         const wpFid = wp.point_group && wp.point_group.floor_id ? String(wp.point_group.floor_id) : null;
         const wpIsUg = Boolean((wp.z_level && wp.z_level !== 0) || (wp.icon_sign && wp.icon_sign !== 0) || wpFid);
         const effSign = wp.icon_sign ? Number(wp.icon_sign) : (wpIsUg && !wp.z_level ? 1 : 0);
         const wpIco = getIconImg(currentMapId, wp.label_id);
         const hiScale = wpScale * 1.24;
-        drawTargetBeaconRing(hdCtx, wx, wy - 19.85 * hiScale, 17, routeAccent);
+        const wpLocked = Boolean(hitTarget && state.target_locked);
+        drawTargetBeaconRing(hdCtx, wx, wy - 19.85 * hiScale, 17, (wpLocked && !hitAnchor) ? '#fcd34d' : routeAccent);
         drawHoyolabMarker(hdCtx, wx, wy, hiScale, wpIco, {
           selected: true,
           target: true,
+          locked: wpLocked,
           iconSign: effSign,
           zLevel: Number(wp.z_level || 0),
           opacity: 1.0
@@ -1171,14 +1275,16 @@
       const effSign = p.iconSign ? Number(p.iconSign) : (p.isUg && !p.zLevel ? 1 : 0);
       const u = (isSel || isTgt) ? (pinScaleBase * 1.18) : pinScaleBase;
       const opacity = p.marked ? 0.34 : ((sameFloor || isSel || isTgt) ? 1.0 : 0.44);
+      const isLocked = Boolean(isTgt && state.target_locked);
 
       if (isTgt) {
-        drawTargetBeaconRing(hdCtx, px, py - 19.85 * u, 17.5 * (u / pinScaleBase), p.isRouteStop ? routeAccent : '#38bdf8');
+        drawTargetBeaconRing(hdCtx, px, py - 19.85 * u, 17.5 * (u / pinScaleBase), p.isRouteStop ? routeAccent : (isLocked ? '#fcd34d' : '#38bdf8'));
       }
 
       drawHoyolabMarker(hdCtx, px, py, u, ico, {
         selected: isSel,
         target: isTgt,
+        locked: isLocked,
         iconSign: effSign,
         zLevel: Number(p.zLevel || 0),
         opacity,
@@ -1193,7 +1299,7 @@
     }
     if (!targetRendered && state.target_pin && state.target_pin.lat != null && state.target_pin.lng != null) {
       const [tx, ty] = worldToScreen(Number(state.target_pin.lat), Number(state.target_pin.lng), w, h);
-      drawTargetBeaconRing(hdCtx, tx, ty, 15.5, routeAccent);
+      drawTargetBeaconRing(hdCtx, tx, ty, 15.5, state.target_locked ? '#fcd34d' : routeAccent);
     }
 
     // 6. Player FOV + Unified Symmetrical Tinh Tú (Star Dart) Arrow
