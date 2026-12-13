@@ -9,7 +9,7 @@ body:
         ### 📖 Already Built? Check the Illustrated Guide first
         [Overview](https://tuanminh26596.github.io/Genshin-helper/?lang=en) · [HUD & Live Radar](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) · [Underground](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-underground) · [Routes](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-routes) · [Cross-Map Sync](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-crossmap) · [All 14 Hotkeys & Gamepad](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hotkeys) · [LAN Mobile Map](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-lan-mobile)
 
-        - **Drag / Resize Radar & Mini-HUD:** press **`Alt+F7`**, drag or resize edges/corners, press **`Alt+F7`** again to save.
+        - **Drag / Resize Radar & Mini-HUD:** press **`Alt+F3`**, drag or resize edges/corners, press **`Alt+F3`** again to save.
         - **Toggle / Zoom Radar:** press **``Alt+` ``** to show/hide · hover & scroll **mouse wheel** to zoom (`+2.8`).
         - **Photo Guide Cards & Rebinding:** **`Alt+H`** / **`Alt+N`** for tips · **`Alt+X`** toggle HUD · customize keyboard/gamepad in **Popup → Hotkeys**.
         - **Underground Lock, Routes & 6-Way Sync:** **`Shift + Right-Click`** on Web Map to lock `B1/B2` · **Popup → Tools** for Routes, 6-Way Sync (HoYoLAB / AppSample / Kongying), and LAN Companion.

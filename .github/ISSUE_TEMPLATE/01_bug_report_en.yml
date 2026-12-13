@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         ### 📖 Check the Illustrated Guide first
-        [Illustrated Encyclopedia](https://tuanminh26596.github.io/Genshin-helper/?lang=en) · [Setup & Permissions](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-install) · [HUD & Live Radar (`Alt+F7` / ``Alt+` ``)](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) · [How to capture `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-bug-report) · [Discord `#support-and-bugs`](https://discord.gg/DdA4qyvqH3)
+        [Illustrated Encyclopedia](https://tuanminh26596.github.io/Genshin-helper/?lang=en) · [Setup & Permissions](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-install) · [HUD & Live Radar (`Alt+F3` / ``Alt+` ``)](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) · [How to capture `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-bug-report) · [Discord `#support-and-bugs`](https://discord.gg/DdA4qyvqH3)
 
         > **Quick checks:** Run Genshin in **Borderless Windowed** or **Windowed** mode (not Exclusive Fullscreen; Windows HDR 10-bit is supported). For position drift or wrong cave floor, **stand still in-game** and press **`Alt+F12`** before Alt+Tabbing.
 
@@ -16,7 +16,7 @@ body:
     attributes:
       label: "Genshin-Helper Version"
       description: "Version shown in the Extension Popup or Setup installer (and Setup EXE vs. source build)."
-      placeholder: "e.g. v5.9.0 (Setup EXE)"
+      placeholder: "e.g. v5.9.1 (Setup EXE)"
     validations:
       required: true
 

@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         ### 📖 Xem Trang Bách Khoa trước khi báo lỗi
-        [Trang Bách Khoa](https://tuanminh26596.github.io/Genshin-helper/?lang=vi) · [Cài đặt & Quyền](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-install) · [HUD & Live Radar (`Alt+F7` / ``Alt+` ``)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-hud-radar) · [Cách lấy gói `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-bug-report) · [Discord `#support-and-bugs`](https://discord.gg/DdA4qyvqH3)
+        [Trang Bách Khoa](https://tuanminh26596.github.io/Genshin-helper/?lang=vi) · [Cài đặt & Quyền](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-install) · [HUD & Live Radar (`Alt+F3` / ``Alt+` ``)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-hud-radar) · [Cách lấy gói `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-bug-report) · [Discord `#support-and-bugs`](https://discord.gg/DdA4qyvqH3)
 
         > **Kiểm tra nhanh:** Để game ở chế độ **Không viền (Borderless)** hoặc **Cửa sổ (Windowed)** (không dùng Toàn màn hình độc quyền; hỗ trợ Windows HDR 10-bit). Khi vừa lệch vị trí hoặc sai tầng ngầm, **đứng yên trong game** và nhấn **`Alt+F12`** ngay trước khi Alt+Tab ra ngoài.
 
@@ -16,7 +16,7 @@ body:
     attributes:
       label: "Phiên bản Genshin-Helper"
       description: "Phiên bản hiển thị trong Extension Popup hoặc bộ cài Setup (ghi rõ bản cài Setup EXE hay build từ mã nguồn)."
-      placeholder: "VD: v5.9.0 (Setup EXE)"
+      placeholder: "VD: v5.9.1 (Setup EXE)"
     validations:
       required: true
 

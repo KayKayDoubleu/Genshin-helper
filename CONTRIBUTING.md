@@ -17,7 +17,7 @@ cd Genshin-helper
 Copy-Item config.example.json config.json
 ```
 
-### 7-Crate Workspace Layout (`rust/crates/`)
+### 8-Crate Workspace Layout (`rust/crates/`: 7 Production + Dev-Only `gh-sim`)
 - `gh-core` (Tier 0 leaf): config, paths, atomic I/O, `.npy`/`.npz`, i18n (`assets/locales/*.json`), `ui_layout`, `multimap`, `assets`, `nav_controller`, `tsp_route`, `map_bridge`, `protocol`, `traits`
 - `gh-win32` (Tier 1): GDI `SRCCOPY` capture, `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hotkeys, conflict advisor, game settings, WinRT OCR, tray, audio, window switcher, locale/mutex
 - `gh-net` (Tier 1): Sync Server (`127.0.0.1:8765`), LAN Companion (`0.0.0.0:8766`), HoYoLAB sync, HD tiles/overlays, Pin Guide fetcher
@@ -25,6 +25,7 @@ Copy-Item config.example.json config.json
 - `gh-hud` (Tier 2): `WS_EX_LAYERED` HUD, `%WINDIR%\Fonts` (`cosmic-text` + `tiny-skia`), `NavHudRenderer`, toast, diagnostic annotation
 - `gh-host`: standalone `GenshinHelperHost.exe` Chrome Native Messaging binary
 - `gh-app`: `GenshinHelper.exe` main application binary
+- `gh-sim`: dev-only offline replay, frame-fixture, and QA simulation harness (`--profile cv-bench`; excluded from release installer)
 
 ### Build Cache & Dataset Hydration
 - Keep build artifacts out of `rust/target/` (`0` bytes in `rust/target/`). Configure `CARGO_TARGET_DIR` via root `/.cargo/config.toml` (gitignored, e.g. `C:\CargoTarget\Genshin-Helper`).
@@ -58,7 +59,14 @@ cargo run --manifest-path rust/Cargo.toml --release -p gh-app -- --sync-data
 
 ## 3. Required Pre-PR Checks
 
-Run all checks locally before opening a Pull Request:
+Use the unified check runner (auto-selects checks by changed paths, or `-Tier full` before merge):
+
+```powershell
+pwsh -NoProfile -File scripts/check.ps1          # auto by changed paths
+pwsh -NoProfile -File scripts/check.ps1 -Tier full
+```
+
+Individual gates can also be run directly:
 
 ```powershell
 # 1. Fast Gate (Clippy + Workspace Unit/Integration Tests)

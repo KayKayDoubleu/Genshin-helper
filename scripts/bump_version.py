@@ -169,6 +169,12 @@ def _build_targets() -> tuple[TargetRule, ...]:
             label="extension/README.md title",
         ),
         TargetRule(
+            "extension/README.md",
+            re.compile(r"(GenshinHelper-Firefox-v)(?P<ver>\d+\.\d+\.\d+)(\.xpi)"),
+            2,
+            label="extension/README.md Firefox .xpi filename",
+        ),
+        TargetRule(
             "PRODUCT.md",
             re.compile(r"(\*\*Genshin Helper\*\* \(`v)(?P<ver>\d+\.\d+\.\d+)(`\))"),
             1,
