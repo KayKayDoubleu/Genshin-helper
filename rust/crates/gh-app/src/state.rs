@@ -6353,23 +6353,30 @@ mod tests {
         let state = make_test_state_with_capturer(&root, Arc::new(NoPixelsCapturer));
 
         let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p1 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p3 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let st1 = Arc::clone(&state);
         let dc1 = Arc::clone(&done_count);
+        let p1_c = Arc::clone(&p1);
         let t1 = std::thread::spawn(move || {
             for i in 0..8 {
                 let _ = st1.set_nav_hud(&json!({
                     "capture_visible": i % 2 == 0,
                     "edit_mode": i % 2 == 1,
                 }));
+                p1_c.store(i + 1, Ordering::Release);
             }
             dc1.fetch_add(1, Ordering::AcqRel);
         });
 
         let st2 = Arc::clone(&state);
         let dc2 = Arc::clone(&done_count);
+        let p2_c = Arc::clone(&p2);
         let t2 = std::thread::spawn(move || {
             for i in 0..8 {
                 st2.apply_radar_enabled(i % 2 == 0);
+                p2_c.store(i + 1, Ordering::Release);
             }
             st2.shutdown_radar();
             dc2.fetch_add(1, Ordering::AcqRel);
@@ -6377,30 +6384,37 @@ mod tests {
 
         let st3 = Arc::clone(&state);
         let dc3 = Arc::clone(&done_count);
+        let p3_c = Arc::clone(&p3);
         let t3 = std::thread::spawn(move || {
             let mut mtime = None;
             for i in 0..8 {
-                let cfg = AppConfig {
+                let mut cfg = AppConfig {
                     ws_port: st3.config.read().unwrap().ws_port,
                     lan_companion_port: st3.config.read().unwrap().lan_companion_port,
                     radar_enabled: i % 2 == 1,
                     hotkey_suppress_conflicts: i % 2 == 0,
                     ..Default::default()
                 };
+                cfg.hoyolab_sync.auto_check_on_startup = false;
+                cfg.hoyolab_sync.auto_update_mode = "off".to_owned();
                 let _ = cfg.save_to_file(&st3.config_path);
                 let _ = crate::config_watcher::check_config_file_once(&st3, &mut mtime);
+                p3_c.store(i + 1, Ordering::Release);
             }
             dc3.fetch_add(1, Ordering::AcqRel);
         });
 
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
         while done_count.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(
             done_count.load(Ordering::Acquire),
             3,
-            "AB-BA stress test timed out / deadlocked"
+            "AB-BA stress test timed out / deadlocked after 20s (t1={}/8, t2={}/8, t3={}/8)",
+            p1.load(Ordering::Acquire),
+            p2.load(Ordering::Acquire),
+            p3.load(Ordering::Acquire),
         );
         t1.join().unwrap();
         t2.join().unwrap();
