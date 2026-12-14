@@ -105,7 +105,7 @@ cargo nextest run --manifest-path rust/Cargo.toml --workspace --profile cv-heavy
 
 - **Discuss Large Changes First:** Before writing large PRs (~400+ lines), adding new crates, or introducing new OS/platform support, open an Issue to align on scope and design. Prefer splitting big features into smaller, focused PRs. Any PR adding a new platform must include CI coverage for that platform while keeping existing Windows checks passing.
 - **AI-Assisted PRs (Disclosure & Ownership):** AI tools and coding agents are welcome **only when** the author:
-  1. **Discloses AI assistance** honestly in the PR template.
+  1. **Discloses AI assistance transparently** in the PR template — stating the **AI tool/agent**, the **exact model(s)**, and the **reasoning effort** (if configurable, e.g., low/medium/high, or default). Naming only the IDE/agent tool without the underlying model is not sufficient, as model tier and reasoning effort help maintainers calibrate review depth and maintenance risk on large PRs.
   2. **Owns every line:** has personally read, understood, and tested the diff, and can explain the design and respond to review feedback.
   3. **Verifies honestly:** never checks off tests that were not run (clearly note checks skipped due to host OS).
   4. **Stays strictly in scope:** avoids unrelated reformatting, lint suppressions, or out-of-scope edits; changes to high-risk areas (`gh-cv/`, `gh-win32/`, `gh-app/src/updater.rs`, `extension/manifest.json`) must include clear rationale and deterministic regression coverage.

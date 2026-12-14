@@ -9,7 +9,10 @@ Closes #(issue)
 ## Scope & AI Assistance
 
 - [ ] **Strictly Scoped:** Every changed line relates directly to this PR (no unrelated edits; large features / new platforms were discussed in an Issue first and include CI coverage for any new platform).
-- [ ] **AI Disclosure & Ownership:** _State "None" or name the AI tool/model used:_ `None` — I have personally read, understood, and verified every change in this PR and take full responsibility for it.
+- [ ] **AI Disclosure & Ownership:**
+  - **AI Tool / Agent:** _(`None`, or e.g. `Claude Code`, `Cursor`, `Antigravity`, `Codex`)_ `None`
+  - **Exact Model(s) & Reasoning Effort:** _(`N/A`, or exact model + effort if configurable, e.g. `Claude Opus (high)`, `GPT-5.x (medium)`, or `default` — naming only the tool/IDE is not sufficient for AI-assisted PRs)_ `N/A`
+  - I have personally read, understood, and verified every change in this PR and take full responsibility for it.
 
 ## Safety, Privacy & License Checklist
 
