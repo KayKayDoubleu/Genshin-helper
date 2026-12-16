@@ -8,20 +8,22 @@ const LOCALE_NAME_MAX_LENGTH: usize = 85;
 
 /// Primary language ID constants from `winnt.h`.
 const LANG_ENGLISH: u16 = 0x09;
+const LANG_JAPANESE: u16 = 0x11;
 const LANG_VIETNAMESE: u16 = 0x2A;
 
 /// Maps a Win32 `LANGID` (low 10-bit primary language ID) to a canonical BCP-47 tag
-/// supported by Genshin Helper (`"vi-VN"`, `"en-US"`), or `""` for other languages.
+/// supported by Genshin Helper (`"vi-VN"`, `"en-US"`, `"ja-JP"`), or `""` for other languages.
 pub fn lang_id_to_tag(lang_id: u16) -> &'static str {
     match lang_id & 0x03FF {
         LANG_VIETNAMESE => "vi-VN",
         LANG_ENGLISH => "en-US",
+        LANG_JAPANESE => "ja-JP",
         _ => "",
     }
 }
 
 /// Queries the active Windows user locale (`GetUserDefaultLocaleName`), falling back to
-/// `GetUserDefaultUILanguage` (`0x2A -> "vi-VN"`, `0x09 -> "en-US"`), matching
+/// `GetUserDefaultUILanguage` (`0x2A -> "vi-VN"`, `0x09 -> "en-US"`, `0x11 -> "ja-JP"`), matching
 /// `src/i18n.py::_detect_windows_locale_name`.
 pub fn detect_windows_locale_name() -> Option<String> {
     let mut buf = [0u16; LOCALE_NAME_MAX_LENGTH];
@@ -68,7 +70,7 @@ impl LocaleProvider for Win32LocaleProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gh_core::i18n::{normalize_lang_code, resolve_language};
+    use gh_core::i18n::{SUPPORTED_LANGUAGES, normalize_lang_code, resolve_language};
 
     struct MockLocale(&'static str);
 
@@ -86,7 +88,9 @@ mod tests {
         assert_eq!(lang_id_to_tag(0x0809), "en-US");
         assert_eq!(lang_id_to_tag(0x0009), "en-US");
         assert_eq!(lang_id_to_tag(0x040C), "");
-        assert_eq!(lang_id_to_tag(0x0411), "");
+        assert_eq!(lang_id_to_tag(0x0411), "ja-JP");
+        assert_eq!(lang_id_to_tag(0x0011), "ja-JP");
+        assert_eq!(lang_id_to_tag(0x0407), "");
         assert_eq!(lang_id_to_tag(0x0000), "");
     }
 
@@ -98,24 +102,29 @@ mod tests {
         assert!(!tag.is_empty(), "expected non-empty Windows locale tag");
 
         let resolved = resolve_language(Some("auto"), Some(&provider));
-        assert!(resolved == "vi" || resolved == "en");
+        assert!(SUPPORTED_LANGUAGES.contains(&resolved));
 
         assert_eq!(resolve_language(Some("vi"), Some(&provider)), "vi");
         assert_eq!(resolve_language(Some("en"), Some(&provider)), "en");
+        assert_eq!(resolve_language(Some("ja"), Some(&provider)), "ja");
     }
 
     #[test]
     fn resolve_language_respects_priority_and_fallbacks() {
         let vi_prov = MockLocale("vi-VN");
         let en_prov = MockLocale("en-US");
+        let ja_prov = MockLocale("ja-JP");
         let fr_prov = MockLocale("fr-FR");
         let empty_prov = MockLocale("");
 
         assert_eq!(resolve_language(Some("vi"), Some(&en_prov)), "vi");
         assert_eq!(resolve_language(Some("en"), Some(&vi_prov)), "en");
+        assert_eq!(resolve_language(Some("ja"), Some(&en_prov)), "ja");
         assert_eq!(resolve_language(Some("auto"), Some(&vi_prov)), "vi");
+        assert_eq!(resolve_language(Some("auto"), Some(&ja_prov)), "ja");
         assert_eq!(resolve_language(Some(""), Some(&vi_prov)), "vi");
         assert_eq!(resolve_language(None, Some(&en_prov)), "en");
+        assert_eq!(resolve_language(None, Some(&ja_prov)), "ja");
         assert_eq!(normalize_lang_code(Some("fr-FR")), None);
 
         // Unknown OS locale falls back to env or default "en"

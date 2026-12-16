@@ -4,10 +4,11 @@
 
 use crate::atomic_io;
 use crate::multimap::{MultimapDb, WaypointEntry};
+use crate::tsp_route::{MAX_TSP_PINS, TspCoordInput, TspId, TspPinInput, TspPlanOptions, plan_route};
 use crate::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -230,7 +231,10 @@ impl RouteDocument {
 
     pub fn suggested_filename(&self) -> String {
         let slug = sanitize_route_filename(&self.title);
-        format!("{slug}.ghroute.json")
+        let map_str = self.map_id.to_string();
+        let pid = self.source.path_id.as_deref().unwrap_or("");
+        let hash = fnv1a32_parts(&[&self.title, &map_str, &self.source.provider, pid]);
+        format!("{slug}-{hash:08x}.ghroute.json")
     }
 
     pub fn to_json_string_pretty(&self) -> CoreResult<String> {
@@ -472,7 +476,7 @@ impl RouteAdapter for HoYoLabRouteAdapter {
     }
 }
 
-/// Auto-detects route payload format (`.ghroute.json` v1 or HoYoLAB `get_share_map_spots`).
+/// Auto-detects route payload format (`.ghroute.json` v1, BetterGI pathing JSON, or HoYoLAB `get_share_map_spots`).
 pub fn parse_route_auto(raw: &Value, db: Option<&MultimapDb>) -> CoreResult<RouteDocument> {
     let gh_candidate = raw
         .get("document")
@@ -484,6 +488,12 @@ pub fn parse_route_auto(raw: &Value, db: Option<&MultimapDb>) -> CoreResult<Rout
         .is_some_and(|f| f.trim() == ROUTE_FORMAT)
     {
         return GhRouteJsonAdapter.parse(gh_candidate, db);
+    }
+    if gh_candidate
+        .get("positions")
+        .is_some_and(Value::is_array)
+    {
+        return BetterGiRouteAdapter.parse(gh_candidate, db);
     }
     HoYoLabRouteAdapter.parse(raw, db)
 }
@@ -503,15 +513,81 @@ pub fn parse_hoyolab_route_share_url(raw_url: &str) -> Option<(i32, String)> {
     Some((map_id, share_id))
 }
 
+fn fnv1a32_parts(parts: &[&str]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            h ^= 0x1f;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+        for &b in part.as_bytes() {
+            h ^= u32::from(b);
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    h
+}
+
+/// Folds Vietnamese vowels/đ and common Latin diacritics (including Romaji macrons) into lowercase
+/// ASCII while preserving non-Latin scripts (Japanese, Chinese, Korean, etc.) lowercased.
+pub fn fold_latin_diacritics_to_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        // Drop combining diacritical marks so decomposed UTF-8 (NFD) also folds cleanly.
+        if matches!(ch, '\u{0300}'..='\u{036F}') {
+            continue;
+        }
+        let mapped = match ch {
+            'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ'
+            | 'ẩ' | 'ẫ' | 'ậ' | 'ä' | 'å' | 'ā' | 'Á' | 'À' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ắ' | 'Ằ'
+            | 'Ẳ' | 'Ẵ' | 'Ặ' | 'Â' | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'Ä' | 'Å' | 'Ā' => Some("a"),
+            'æ' | 'Æ' => Some("ae"),
+            'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => Some("c"),
+            'đ' | 'Đ' | 'ð' | 'Ð' => Some("d"),
+            'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' | 'ë' | 'ē' | 'ě'
+            | 'É' | 'È' | 'Ẻ' | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' | 'Ë' | 'Ē'
+            | 'Ě' => Some("e"),
+            'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị' | 'î' | 'ï' | 'ī' | 'Í' | 'Ì' | 'Ỉ' | 'Ĩ' | 'Ị' | 'Î'
+            | 'Ï' | 'Ī' => Some("i"),
+            'ł' | 'Ł' => Some("l"),
+            'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' | 'Ň' => Some("n"),
+            'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ớ' | 'ờ'
+            | 'ở' | 'ỡ' | 'ợ' | 'ö' | 'ø' | 'ō' | 'Ó' | 'Ò' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ố' | 'Ồ'
+            | 'Ổ' | 'Ỗ' | 'Ộ' | 'Ơ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' | 'Ö' | 'Ø' | 'Ō' => Some("o"),
+            'œ' | 'Œ' => Some("oe"),
+            'ř' | 'Ř' => Some("r"),
+            'š' | 'ś' | 'Š' | 'Ś' => Some("s"),
+            'ß' => Some("ss"),
+            'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' | 'û' | 'ü' | 'ū'
+            | 'Ú' | 'Ù' | 'Ủ' | 'Ũ' | 'Ụ' | 'Ư' | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' | 'Û' | 'Ü'
+            | 'Ū' => Some("u"),
+            'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ' | 'ÿ' | 'Ý' | 'Ỳ' | 'Ỷ' | 'Ỹ' | 'Ỵ' | 'Ÿ' => Some("y"),
+            'ž' | 'ź' | 'ż' | 'Ž' | 'Ź' | 'Ż' => Some("z"),
+            _ => None,
+        };
+        if let Some(rep) = mapped {
+            out.push_str(rep);
+        } else if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
 pub fn sanitize_route_filename(title: &str) -> String {
-    let mut out = String::with_capacity(title.len().min(64));
+    let folded = fold_latin_diacritics_to_ascii(title);
+    let mut out = String::with_capacity(folded.len().min(40));
     let mut prev_sep = false;
-    for ch in title.trim().chars() {
-        if out.len() >= 48 {
+    for ch in folded.trim().chars() {
+        if out.len() >= 40 {
             break;
         }
         if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
+            out.push(ch);
             prev_sep = false;
         } else if (ch.is_whitespace() || matches!(ch, '-' | '_' | '.'))
             && !prev_sep
@@ -529,6 +605,24 @@ pub fn sanitize_route_filename(title: &str) -> String {
     }
 }
 
+pub fn is_repeatable_farm_doc(doc: &RouteDocument) -> bool {
+    if doc.source.provider.eq_ignore_ascii_case("bettergi") {
+        return true;
+    }
+    let mut has_collectible = false;
+    for sec in &doc.sections {
+        for stop in &sec.stops {
+            if stop.kind == RouteStopKind::Collectible {
+                has_collectible = true;
+                if !stop.id.starts_with("bgi:") {
+                    return false;
+                }
+            }
+        }
+    }
+    has_collectible
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedRouteMeta {
     pub filename: String,
@@ -538,6 +632,169 @@ pub struct SavedRouteMeta {
     pub collectible_count: usize,
     pub provider: String,
     pub modified_ms: u64,
+    #[serde(default)]
+    pub done_count: usize,
+    #[serde(default)]
+    pub active_section_idx: usize,
+    #[serde(default)]
+    pub last_used_ms: u64,
+    #[serde(default)]
+    pub is_active: bool,
+    #[serde(default)]
+    pub repeatable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedRouteEntry {
+    pub active_section_idx: usize,
+    pub collected_ids: Vec<String>,
+    pub passed_waypoints: Vec<(usize, String)>,
+    pub updated_at_ms: u64,
+    pub last_reset_ms: u64,
+    pub total_collectibles: usize,
+}
+
+pub const PERSISTED_ROUTE_STATE_VERSION: u32 = 1;
+const MAX_PERSISTED_PROGRESS_ENTRIES: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedRouteState {
+    pub version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_filename: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_inline_doc: Option<RouteDocument>,
+    pub progress_by_key: BTreeMap<String, PersistedRouteEntry>,
+}
+
+impl Default for PersistedRouteState {
+    fn default() -> Self {
+        Self {
+            version: PERSISTED_ROUTE_STATE_VERSION,
+            active_filename: None,
+            active_inline_doc: None,
+            progress_by_key: BTreeMap::new(),
+        }
+    }
+}
+
+pub fn load_persisted_route_state(path: &Path) -> PersistedRouteState {
+    if !path.exists() {
+        return PersistedRouteState::default();
+    }
+    let Ok(mut file) = atomic_io::open_file_no_follow_read(path) else {
+        return PersistedRouteState::default();
+    };
+    let mut raw = String::new();
+    if std::io::Read::read_to_string(&mut file, &mut raw).is_err() {
+        return PersistedRouteState::default();
+    }
+    let mut parsed: PersistedRouteState = serde_json::from_str(&raw).unwrap_or_default();
+    if parsed.version == 0 {
+        parsed.version = PERSISTED_ROUTE_STATE_VERSION;
+    }
+    parsed
+}
+
+pub fn save_persisted_route_state(path: &Path, state: &PersistedRouteState) -> CoreResult<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        atomic_io::create_dir_all_no_reparse(parent)?;
+    }
+    let mut trimmed = state.clone();
+    if trimmed.version == 0 {
+        trimmed.version = PERSISTED_ROUTE_STATE_VERSION;
+    }
+    if trimmed.progress_by_key.len() > MAX_PERSISTED_PROGRESS_ENTRIES {
+        let active_key = trimmed.active_filename.clone();
+        let mut items: Vec<(String, PersistedRouteEntry)> =
+            trimmed.progress_by_key.into_iter().collect();
+        items.sort_by(|(ka, va), (kb, vb)| {
+            let a_active = active_key.as_deref() == Some(ka.as_str());
+            let b_active = active_key.as_deref() == Some(kb.as_str());
+            b_active
+                .cmp(&a_active)
+                .then_with(|| vb.updated_at_ms.cmp(&va.updated_at_ms))
+                .then_with(|| ka.cmp(kb))
+        });
+        items.truncate(MAX_PERSISTED_PROGRESS_ENTRIES);
+        trimmed.progress_by_key = items.into_iter().collect();
+    }
+    let val = serde_json::to_value(&trimmed)?;
+    atomic_io::write_json_atomic(path, &val)
+}
+
+/// Safely copies legacy `*.ghroute.json` files from `%LOCALAPPDATA%\GenshinHelper\routes`
+/// into `%APPDATA%\GenshinHelper\routes` without deleting originals (lossless migration).
+pub fn migrate_legacy_routes_dir(legacy_dir: &Path, target_dir: &Path) -> usize {
+    if !legacy_dir.exists() {
+        return 0;
+    }
+    if atomic_io::ensure_no_reparse_in_path(legacy_dir).is_err() {
+        return 0;
+    }
+    if atomic_io::create_dir_all_no_reparse(target_dir).is_err() {
+        return 0;
+    }
+    if atomic_io::ensure_no_reparse_in_path(target_dir).is_err() {
+        return 0;
+    }
+    let Ok(canon_legacy) = fs::canonicalize(legacy_dir) else {
+        return 0;
+    };
+    let Ok(canon_target) = fs::canonicalize(target_dir) else {
+        return 0;
+    };
+    if canon_legacy == canon_target {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(&canon_legacy) else {
+        return 0;
+    };
+    let mut copied = 0usize;
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&src_path) else {
+            continue;
+        };
+        if atomic_io::is_reparse_or_symlink(&meta) || !meta.is_file() {
+            continue;
+        }
+        let Some(fname) = src_path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if validate_library_filename(fname).is_err()
+            || !fname.to_ascii_lowercase().ends_with(".ghroute.json")
+        {
+            continue;
+        }
+        let dst_path = canon_target.join(fname);
+        if fs::symlink_metadata(&dst_path).is_ok() {
+            continue;
+        }
+        let Ok(mut file) = atomic_io::open_file_no_follow_read(&src_path) else {
+            continue;
+        };
+        let mut raw_str = String::new();
+        if std::io::Read::read_to_string(&mut file, &mut raw_str).is_err() {
+            continue;
+        }
+        let Ok(doc) = serde_json::from_str::<RouteDocument>(&raw_str) else {
+            continue;
+        };
+        if doc.format != ROUTE_FORMAT {
+            continue;
+        }
+        if let Ok(val) = doc.to_value()
+            && atomic_io::write_json_atomic(&dst_path, &val).is_ok()
+        {
+            copied += 1;
+        }
+    }
+    copied
 }
 
 pub fn save_route_to_library(dir: &Path, doc: &RouteDocument) -> CoreResult<PathBuf> {
@@ -599,6 +856,11 @@ pub fn list_saved_routes(dir: &Path) -> CoreResult<Vec<SavedRouteMeta>> {
             collectible_count: doc.total_collectibles(),
             provider: doc.source.provider.clone(),
             modified_ms,
+            done_count: 0,
+            active_section_idx: 0,
+            last_used_ms: 0,
+            is_active: false,
+            repeatable: is_repeatable_farm_doc(&doc),
         });
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.filename.cmp(&b.filename)));
@@ -966,12 +1228,12 @@ fn classify_stop_kind(
         return RouteStopKind::Teleport;
     }
 
+    let _ = point_type;
     if db_wp.is_some()
         || KNOWN_CAVE_WAYPOINT_LABELS.contains(&label_id)
         || db.and_then(|d| d.map(map_id)).is_some_and(|m| {
             m.landmark_labels.iter().any(|l| l.id == label_id)
         })
-        || (point_type == 2 && label_id == 0)
         || combined.contains("cave entrance")
         || combined.contains("lối vào hang")
         || combined.contains("cửa hang")
@@ -1310,6 +1572,795 @@ fn opt_f64(val: Option<&Value>) -> Option<f64> {
         Value::String(s) => s.trim().parse::<f64>().ok(),
         _ => None,
     }
+}
+
+/// Verified affine transform from BetterGI coordinates `(bx = unity_z, by = unity_x)`
+/// into canonical HoYoLAB world coordinates `(lat = y_pos, lng = x_pos)`.
+pub fn bettergi_to_hoyolab(map_id: i32, bx: f64, by: f64) -> Option<(f64, f64)> {
+    if !bx.is_finite() || !by.is_finite() {
+        return None;
+    }
+    let (ax, ox, ay, oy) = match map_id {
+        2 => (-0.999_884_49, -748.1445, -0.999_854_22, 2327.7110),
+        7 => (-0.998_865, 199.045, -0.997_924, 271.811),
+        9 => (-1.002_076, 545.458, -0.996_720, 609.322),
+        34 => (-0.998_180, 3992.190, -0.998_721, 1455.592),
+        36 => (-1.001_543, -152.568, -1.004_253, 235.377),
+        37 => (-0.948_984_42, 394.8749, -0.938_383_36, 153.0542),
+        40 => (-0.574_052_71, 3973.5567, -0.574_938_89, -352.9879),
+        _ => return None,
+    };
+    let lng = ax * bx + ox;
+    let lat = ay * by + oy;
+    (lat.is_finite() && lng.is_finite()).then_some((lat, lng))
+}
+
+fn parse_bettergi_map_id(name: &str) -> i32 {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "" | "teyvat" => 2,
+        "enkanomiya" => 7,
+        "thechasm" | "the_chasm" | "chasm" => 9,
+        "seaofbygoneeras" | "sea_of_bygone_eras" | "remuria" => 34,
+        "ancientsacredmountain" | "ancient_sacred_mountain" => 36,
+        "templeofspace" | "temple_of_space" => 37,
+        "mooncanon" | "moon_canon" | "nodkrai" | "nod_krai" => 40,
+        _ => 2,
+    }
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+pub struct BetterGiRouteAdapter;
+
+impl RouteAdapter for BetterGiRouteAdapter {
+    fn provider(&self) -> &'static str {
+        "bettergi"
+    }
+
+    fn parse(&self, raw: &Value, db: Option<&MultimapDb>) -> CoreResult<RouteDocument> {
+        let candidate = raw
+            .get("document")
+            .or_else(|| raw.get("raw"))
+            .unwrap_or(raw);
+        let obj = candidate
+            .as_object()
+            .ok_or_else(|| CoreError::InvalidData("BetterGI route must be a JSON object".to_owned()))?;
+        let positions = obj
+            .get("positions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CoreError::InvalidData("BetterGI route missing 'positions' array".to_owned()))?;
+        if positions.is_empty() {
+            return Err(CoreError::InvalidData(
+                "BetterGI route 'positions' array is empty".to_owned(),
+            ));
+        }
+        if positions.len() > MAX_ROUTE_NODES * 4 {
+            return Err(CoreError::InvalidArgument(format!(
+                "BetterGI route exceeds maximum raw nodes ({} > {})",
+                positions.len(),
+                MAX_ROUTE_NODES * 4
+            )));
+        }
+
+        let info = obj.get("info").and_then(Value::as_object);
+        let map_name_raw = info
+            .and_then(|i| opt_str(i.get("map_name")))
+            .unwrap_or_default();
+        let map_id = if !map_name_raw.trim().is_empty() {
+            parse_bettergi_map_id(&map_name_raw)
+        } else {
+            opt_i64(obj.get("map_id"))
+                .map(|m| m as i32)
+                .filter(|&m| m > 0)
+                .unwrap_or(2)
+        };
+        let title = opt_str(obj.get("title"))
+            .or_else(|| info.and_then(|i| opt_str(i.get("name"))))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("BetterGI Route (Map {map_id})"));
+        let description = info
+            .and_then(|i| opt_str(i.get("description")))
+            .unwrap_or_default();
+        let author = info
+            .and_then(|i| opt_str(i.get("author")))
+            .filter(|s| !s.trim().is_empty());
+
+        let seed_sig = {
+            let mut buf = format!("{map_id}:{title}:{}", positions.len());
+            if let Some(first) = positions.first().and_then(Value::as_object)
+                && let (Some(x), Some(y)) = (opt_f64(first.get("x")), opt_f64(first.get("y")))
+            {
+                buf.push_str(&format!(":{x:.2}:{y:.2}"));
+            }
+            fnv1a64(buf.as_bytes())
+        };
+
+        let mut sections_stops: Vec<Vec<RouteStop>> = Vec::new();
+        let mut current: Vec<RouteStop> = Vec::new();
+        let mut last_path_xy: Option<(f64, f64)> = None;
+        let mut total_kept = 0usize;
+
+        for (pos_idx, raw_pos) in positions.iter().enumerate() {
+            let Some(pos_obj) = raw_pos.as_object() else {
+                continue;
+            };
+            let (Some(bx), Some(by)) = (opt_f64(pos_obj.get("x")), opt_f64(pos_obj.get("y"))) else {
+                continue;
+            };
+            let Some((mut lat, mut lng)) = bettergi_to_hoyolab(map_id, bx, by) else {
+                continue;
+            };
+
+            let pos_type = opt_str(pos_obj.get("type"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let action = opt_str(pos_obj.get("action"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let action_low = action.to_ascii_lowercase();
+            let move_mode = opt_str(pos_obj.get("move_mode"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let action_params = opt_str(pos_obj.get("action_params"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+
+            if pos_type == "teleport" {
+                if current.iter().any(|s| s.kind != RouteStopKind::Teleport) {
+                    if sections_stops.len() >= MAX_ROUTE_SECTIONS {
+                        return Err(CoreError::InvalidArgument(format!(
+                            "BetterGI route exceeds maximum sections ({MAX_ROUTE_SECTIONS})"
+                        )));
+                    }
+                    sections_stops.push(std::mem::take(&mut current));
+                } else {
+                    total_kept = total_kept.saturating_sub(current.len());
+                    current.clear();
+                }
+                last_path_xy = None;
+            }
+
+            let is_collectible_action = !action_low.is_empty() && action_low != "stop_flying";
+            let kind = if pos_type == "teleport" {
+                RouteStopKind::Teleport
+            } else if pos_type == "target" || is_collectible_action {
+                RouteStopKind::Collectible
+            } else {
+                RouteStopKind::Waypoint
+            };
+
+            if kind == RouteStopKind::Waypoint
+                && let Some((prev_lat, prev_lng)) = last_path_xy
+                && (lat - prev_lat).hypot(lng - prev_lng) < 6.0
+            {
+                continue;
+            }
+            last_path_xy = Some((lat, lng));
+
+            if total_kept >= MAX_ROUTE_NODES {
+                return Err(CoreError::InvalidArgument(format!(
+                    "BetterGI route exceeds maximum stops ({MAX_ROUTE_NODES})"
+                )));
+            }
+
+            let mut stop_id = format!("bgi:{seed_sig:08x}:{pos_idx}");
+            let mut label_id = opt_i64(pos_obj.get("label_id")).map(|v| v as i32).unwrap_or(0);
+            let mut floor_id = None;
+            let mut is_underground = false;
+
+            if kind == RouteStopKind::Teleport
+                && let Some(d) = db
+            {
+                let snapped = d
+                    .waypoints_for_map(map_id)
+                    .iter()
+                    .filter(|w| w.is_primary)
+                    .filter_map(|w| {
+                        let dist = (w.y_pos - lat).hypot(w.x_pos - lng);
+                        (dist <= 45.0).then_some((dist, w))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, w)| w);
+                if let Some(wp) = snapped {
+                    stop_id = wp.id.to_string();
+                    lat = wp.y_pos;
+                    lng = wp.x_pos;
+                    label_id = wp.label_id;
+                    if let Some(pg) = &wp.point_group
+                        && let Some(fid) = pg.floor_id.filter(|&f| f > 0)
+                    {
+                        floor_id = Some(fid.to_string());
+                        is_underground = true;
+                    }
+                } else if label_id == 0 {
+                    label_id = 3;
+                }
+            } else if let Some(explicit_id) = opt_str(pos_obj.get("id"))
+                && !explicit_id.trim().is_empty()
+            {
+                stop_id = format!("bgi:{seed_sig:08x}:{}", explicit_id.trim());
+            }
+
+            let explicit_name = opt_str(pos_obj.get("point_name"))
+                .or_else(|| opt_str(pos_obj.get("name")))
+                .unwrap_or_default();
+            let name = if !explicit_name.trim().is_empty() {
+                explicit_name.trim().to_owned()
+            } else if kind == RouteStopKind::Teleport {
+                "Teleport Waypoint".to_owned()
+            } else if kind == RouteStopKind::Collectible {
+                if !action.is_empty() {
+                    format!("{title} ({action})")
+                } else {
+                    title.clone()
+                }
+            } else if !move_mode.is_empty() {
+                move_mode.clone()
+            } else {
+                title.clone()
+            };
+
+            let mut note_parts = Vec::new();
+            if !move_mode.is_empty() {
+                note_parts.push(move_mode);
+            }
+            if !action.is_empty() {
+                note_parts.push(action);
+            }
+            if !action_params.is_empty() {
+                note_parts.push(action_params);
+            }
+
+            let mut stop = RouteStop {
+                id: stop_id,
+                kind,
+                lat,
+                lng,
+                label_id,
+                floor_id,
+                floor_name: String::new(),
+                is_underground,
+                name,
+                note: note_parts.join(" · "),
+                img_url: String::new(),
+                video_url: String::new(),
+                icon_url: String::new(),
+            };
+            enrich_stop_floor(&mut stop, map_id, db);
+            current.push(stop);
+            total_kept += 1;
+        }
+
+        if current.iter().any(|s| s.kind != RouteStopKind::Teleport) {
+            if sections_stops.len() >= MAX_ROUTE_SECTIONS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "BetterGI route exceeds maximum sections ({MAX_ROUTE_SECTIONS})"
+                )));
+            }
+            sections_stops.push(current);
+        }
+
+        if sections_stops.is_empty() {
+            return Err(CoreError::InvalidData(
+                "BetterGI route contained no usable target coordinates".to_owned(),
+            ));
+        }
+
+        let multi_sec = sections_stops.len() > 1;
+        let mut sections = Vec::with_capacity(sections_stops.len());
+        for (sec_idx, mut stops) in sections_stops.into_iter().enumerate() {
+            if !stops.iter().any(|s| s.kind == RouteStopKind::Collectible)
+                && let Some(last_walk) = stops.iter_mut().rev().find(|s| s.kind != RouteStopKind::Teleport)
+            {
+                last_walk.kind = RouteStopKind::Collectible;
+            }
+            let edges: Vec<(usize, usize)> = (0..stops.len().saturating_sub(1))
+                .map(|i| (i, i + 1))
+                .collect();
+            let anchor_teleport = resolve_section_anchor(&stops, map_id, db);
+            let sec_name = if multi_sec {
+                format!("{title} #{}", sec_idx + 1)
+            } else {
+                title.clone()
+            };
+            sections.push(RouteSection {
+                index: sec_idx,
+                name: sec_name,
+                color: palette_color(0, sec_idx),
+                anchor_teleport,
+                stops,
+                edges,
+            });
+        }
+
+        let mut doc = RouteDocument {
+            format: ROUTE_FORMAT.to_owned(),
+            version: ROUTE_SCHEMA_VERSION,
+            title,
+            description,
+            map_id,
+            map_name: db
+                .and_then(|d| d.map_name(map_id))
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: None,
+                share_url: None,
+                author,
+            },
+            sections,
+        };
+        doc.normalize_and_enrich(db);
+        Ok(doc)
+    }
+}
+
+/// Merges multiple parsed route documents into a single multi-section `RouteDocument`.
+pub fn merge_route_documents(
+    title: &str,
+    docs: Vec<RouteDocument>,
+    filter_map_id: Option<i32>,
+    db: Option<&MultimapDb>,
+) -> CoreResult<RouteDocument> {
+    let mut filtered: Vec<RouteDocument> = docs
+        .into_iter()
+        .filter(|d| !d.sections.is_empty())
+        .filter(|d| filter_map_id.is_none_or(|mid| d.map_id == mid))
+        .collect();
+    if filtered.is_empty() {
+        return Err(CoreError::InvalidArgument(
+            "No matching route sections to merge".to_owned(),
+        ));
+    }
+
+    let map_id = filter_map_id.unwrap_or(filtered[0].map_id);
+    if let Some(mismatch) = filtered.iter().find(|d| d.map_id != map_id) {
+        return Err(CoreError::InvalidArgument(format!(
+            "Cannot merge routes from different maps ({map_id} vs {})",
+            mismatch.map_id
+        )));
+    }
+
+    let first_title = filtered[0].title.clone();
+    let first_provider = filtered[0].source.provider.trim().to_owned();
+    let uniform_provider = filtered
+        .iter()
+        .all(|d| d.source.provider.trim() == first_provider)
+        && !first_provider.is_empty();
+    let provider = if uniform_provider {
+        first_provider
+    } else {
+        "merged".to_owned()
+    };
+
+    let mut sections = Vec::new();
+    let mut total_stops = 0usize;
+    for doc in filtered.drain(..) {
+        let single_sec = doc.sections.len() == 1;
+        let doc_title = doc.title.trim().to_owned();
+        for mut sec in doc.sections {
+            if sections.len() >= MAX_ROUTE_SECTIONS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Merged route exceeds maximum sections ({MAX_ROUTE_SECTIONS})"
+                )));
+            }
+            total_stops += sec.stops.len();
+            if total_stops > MAX_ROUTE_NODES {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Merged route exceeds maximum stops ({total_stops} > {MAX_ROUTE_NODES})"
+                )));
+            }
+            if single_sec
+                && !doc_title.is_empty()
+                && (sec.name.trim().is_empty() || sec.name.starts_with("Segment "))
+            {
+                sec.name = doc_title.clone();
+            }
+            let idx = sections.len();
+            sec.index = idx;
+            sec.color = palette_color(0, idx);
+            sections.push(sec);
+        }
+    }
+
+    let merged_title = if !title.trim().is_empty() {
+        title.trim().to_owned()
+    } else if !first_title.trim().is_empty() {
+        first_title
+    } else {
+        format!("Merged Route (Map {map_id})")
+    };
+
+    let mut out = RouteDocument {
+        format: ROUTE_FORMAT.to_owned(),
+        version: ROUTE_SCHEMA_VERSION,
+        title: merged_title,
+        description: String::new(),
+        map_id,
+        map_name: db
+            .and_then(|d| d.map_name(map_id))
+            .map(str::to_owned)
+            .unwrap_or_default(),
+        source: RouteSource {
+            provider,
+            path_id: None,
+            share_url: None,
+            author: None,
+        },
+        sections,
+    };
+    out.normalize_and_enrich(db);
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutePinInput {
+    pub id: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub name: String,
+    pub note: String,
+    pub label_id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floor_id: Option<String>,
+    pub floor_name: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    pub is_underground: bool,
+    pub img_url: String,
+    pub icon_url: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildRouteFromPinsOptions {
+    pub optimize: bool,
+    pub cluster_by_teleport: bool,
+    pub max_stops_per_section: usize,
+}
+
+impl Default for BuildRouteFromPinsOptions {
+    fn default() -> Self {
+        Self {
+            optimize: true,
+            cluster_by_teleport: true,
+            max_stops_per_section: 18,
+        }
+    }
+}
+
+fn nearest_primary_wp_for_pin<'a>(
+    pin: &RoutePinInput,
+    wps: &[&'a WaypointEntry],
+) -> Option<&'a WaypointEntry> {
+    if wps.is_empty() {
+        return None;
+    }
+    let pin_fid = pin
+        .floor_id
+        .as_deref()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|&f| f > 0);
+    if let Some(fid) = pin_fid
+        && let Some(floor_match) = wps
+            .iter()
+            .copied()
+            .filter(|w| {
+                w.point_group
+                    .as_ref()
+                    .and_then(|pg| pg.floor_id)
+                    .is_some_and(|f| f == fid)
+            })
+            .min_by(|a, b| {
+                let da = (a.y_pos - pin.lat).powi(2) + (a.x_pos - pin.lng).powi(2);
+                let db = (b.y_pos - pin.lat).powi(2) + (b.x_pos - pin.lng).powi(2);
+                da.total_cmp(&db)
+            })
+    {
+        return Some(floor_match);
+    }
+    wps.iter().copied().min_by(|a, b| {
+        let da = (a.y_pos - pin.lat).powi(2) + (a.x_pos - pin.lng).powi(2);
+        let db = (b.y_pos - pin.lat).powi(2) + (b.x_pos - pin.lng).powi(2);
+        da.total_cmp(&db)
+    })
+}
+
+fn order_pins_tsp(pins: &[RoutePinInput], start_pos: Option<(f64, f64)>) -> Vec<RoutePinInput> {
+    if pins.len() <= 1 || pins.len() > MAX_TSP_PINS {
+        return pins.to_vec();
+    }
+    let tsp_inputs: Vec<TspPinInput> = pins
+        .iter()
+        .enumerate()
+        .map(|(i, p)| TspPinInput {
+            id: Some(TspId::Int(i as i64)),
+            lat: Some(p.lat),
+            lng: Some(p.lng),
+            name: (!p.name.trim().is_empty()).then(|| p.name.clone()),
+            ..Default::default()
+        })
+        .collect();
+    let start = start_pos.map(|(lat, lng)| TspCoordInput::LatLng { lat, lng });
+    let Ok(plan) = plan_route(&tsp_inputs, start, None, TspPlanOptions::default()) else {
+        return pins.to_vec();
+    };
+    let mut ordered = Vec::with_capacity(pins.len());
+    for tp in plan.ordered_pins {
+        if let TspId::Int(idx) = tp.id
+            && let Ok(u) = usize::try_from(idx)
+            && let Some(orig) = pins.get(u)
+        {
+            ordered.push(orig.clone());
+        }
+    }
+    if ordered.len() == pins.len() {
+        ordered
+    } else {
+        pins.to_vec()
+    }
+}
+
+/// Clusters pins by nearest primary teleport (when available), optimizes stop order with
+/// open-path NN + 2-opt TSP, splits oversized clusters cleanly, and chains sections.
+pub fn build_route_doc_from_pins(
+    title: &str,
+    map_id: i32,
+    provider: &str,
+    pins: &[RoutePinInput],
+    options: BuildRouteFromPinsOptions,
+    db: Option<&MultimapDb>,
+) -> CoreResult<RouteDocument> {
+    let valid_pins: Vec<RoutePinInput> = pins
+        .iter()
+        .filter(|p| p.lat.is_finite() && p.lng.is_finite())
+        .cloned()
+        .collect();
+    if valid_pins.is_empty() {
+        return Err(CoreError::InvalidArgument(
+            "No valid pins with finite coordinates".to_owned(),
+        ));
+    }
+    if valid_pins.len() > MAX_ROUTE_NODES / 2 {
+        return Err(CoreError::InvalidArgument(format!(
+            "Too many input pins ({} > max {})",
+            valid_pins.len(),
+            MAX_ROUTE_NODES / 2
+        )));
+    }
+
+    let resolved_map = if map_id > 0 { map_id } else { 2 };
+    let cap = if options.max_stops_per_section == 0 {
+        18
+    } else {
+        options.max_stops_per_section.clamp(3, 80)
+    };
+    let primary_wps: Vec<&WaypointEntry> = if options.cluster_by_teleport {
+        db.map(|d| d.primary_waypoints_for_map(resolved_map))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut grouped: BTreeMap<i64, (Option<WaypointEntry>, Vec<RoutePinInput>)> = BTreeMap::new();
+    for pin in valid_pins {
+        if let Some(wp) = nearest_primary_wp_for_pin(&pin, &primary_wps) {
+            grouped
+                .entry(wp.id)
+                .or_insert_with(|| (Some(wp.clone()), Vec::new()))
+                .1
+                .push(pin);
+        } else {
+            grouped
+                .entry(-1)
+                .or_insert_with(|| (None, Vec::new()))
+                .1
+                .push(pin);
+        }
+    }
+
+    struct DraftSection {
+        center: (f64, f64),
+        sec: RouteSection,
+    }
+
+    let area_names = db.map(|d| d.area_names_map()).unwrap_or_default();
+    let mut drafts: Vec<DraftSection> = Vec::new();
+    let mut global_idx = 0usize;
+
+    for (_cluster_key, (opt_wp, cluster_pins)) in grouped {
+        let start_pos = opt_wp.as_ref().map(|w| (w.y_pos, w.x_pos));
+        let ordered_cluster = if options.optimize && cluster_pins.len() > 1 {
+            if cluster_pins.len() <= MAX_TSP_PINS {
+                order_pins_tsp(&cluster_pins, start_pos)
+            } else {
+                cluster_pins
+            }
+        } else {
+            cluster_pins
+        };
+
+        for chunk in ordered_cluster.chunks(cap) {
+            if drafts.len() >= MAX_ROUTE_SECTIONS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Generated route exceeds maximum sections ({MAX_ROUTE_SECTIONS})"
+                )));
+            }
+            let chunk_ordered = if options.optimize && chunk.len() > 1 && ordered_cluster.len() > MAX_TSP_PINS {
+                order_pins_tsp(chunk, start_pos)
+            } else {
+                chunk.to_vec()
+            };
+
+            let mut stops = Vec::with_capacity(chunk_ordered.len() + usize::from(opt_wp.is_some()));
+            let mut sec_name = String::new();
+            if let Some(wp) = &opt_wp {
+                let floor_id = wp
+                    .point_group
+                    .as_ref()
+                    .and_then(|pg| pg.floor_id.filter(|&f| f > 0))
+                    .map(|f| f.to_string());
+                let is_ug = floor_id.is_some() || wp.z_level != 0;
+                let area_label = area_names.get(&wp.area_id).map(|s| s.trim()).filter(|s| !s.is_empty());
+                if let Some(area) = area_label {
+                    sec_name = area.to_owned();
+                }
+                let mut tp_stop = RouteStop {
+                    id: wp.id.to_string(),
+                    kind: RouteStopKind::Teleport,
+                    lat: wp.y_pos,
+                    lng: wp.x_pos,
+                    label_id: wp.label_id,
+                    floor_id,
+                    floor_name: String::new(),
+                    is_underground: is_ug,
+                    name: area_label
+                        .map(|a| format!("TP · {a}"))
+                        .unwrap_or_else(|| "Teleport Waypoint".to_owned()),
+                    note: String::new(),
+                    img_url: String::new(),
+                    video_url: String::new(),
+                    icon_url: String::new(),
+                };
+                enrich_stop_floor(&mut tp_stop, resolved_map, db);
+                stops.push(tp_stop);
+            }
+
+            for p in chunk_ordered {
+                global_idx += 1;
+                let pid = if p.id.trim().is_empty() {
+                    format!("pin:{resolved_map}:{global_idx}")
+                } else {
+                    p.id.trim().to_owned()
+                };
+                let mut stop = RouteStop {
+                    id: pid,
+                    kind: RouteStopKind::Collectible,
+                    lat: p.lat,
+                    lng: p.lng,
+                    label_id: p.label_id,
+                    floor_id: p.floor_id.clone(),
+                    floor_name: p.floor_name.clone(),
+                    is_underground: p.is_underground,
+                    name: if p.name.trim().is_empty() {
+                        format!("Pin #{global_idx}")
+                    } else {
+                        p.name.trim().to_owned()
+                    },
+                    note: p.note.clone(),
+                    img_url: p.img_url.clone(),
+                    video_url: String::new(),
+                    icon_url: p.icon_url.clone(),
+                };
+                enrich_stop_floor(&mut stop, resolved_map, db);
+                stops.push(stop);
+            }
+
+            let edges: Vec<(usize, usize)> = (0..stops.len().saturating_sub(1))
+                .map(|i| (i, i + 1))
+                .collect();
+            let anchor_teleport = resolve_section_anchor(&stops, resolved_map, db);
+            let center = stops
+                .first()
+                .map(|s| (s.lat, s.lng))
+                .unwrap_or((0.0, 0.0));
+            if sec_name.is_empty() {
+                sec_name = format!("Segment {}", drafts.len() + 1);
+            }
+            drafts.push(DraftSection {
+                center,
+                sec: RouteSection {
+                    index: drafts.len(),
+                    name: sec_name,
+                    color: palette_color(0, drafts.len()),
+                    anchor_teleport,
+                    stops,
+                    edges,
+                },
+            });
+        }
+    }
+
+    if options.optimize && drafts.len() > 1 {
+        let mut remaining = drafts;
+        remaining.sort_by(|a, b| {
+            (a.center.0 + a.center.1)
+                .total_cmp(&(b.center.0 + b.center.1))
+        });
+        let mut ordered = Vec::with_capacity(remaining.len());
+        ordered.push(remaining.remove(0));
+        while !remaining.is_empty() {
+            let cur = ordered.last().expect("non-empty").center;
+            let next_idx = remaining
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    let da = (a.center.0 - cur.0).hypot(a.center.1 - cur.1);
+                    let db_ = (b.center.0 - cur.0).hypot(b.center.1 - cur.1);
+                    da.total_cmp(&db_)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            ordered.push(remaining.remove(next_idx));
+        }
+        drafts = ordered;
+    }
+
+    let sections: Vec<RouteSection> = drafts
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut d)| {
+            d.sec.index = i;
+            d.sec.color = palette_color(0, i);
+            d.sec
+        })
+        .collect();
+
+    let clean_provider = if provider.trim().is_empty() {
+        "custom_tsp"
+    } else {
+        provider.trim()
+    };
+    let clean_title = if title.trim().is_empty() {
+        format!("Custom TSP Route (Map {resolved_map})")
+    } else {
+        title.trim().to_owned()
+    };
+
+    let mut doc = RouteDocument {
+        format: ROUTE_FORMAT.to_owned(),
+        version: ROUTE_SCHEMA_VERSION,
+        title: clean_title,
+        description: String::new(),
+        map_id: resolved_map,
+        map_name: db
+            .and_then(|d| d.map_name(resolved_map))
+            .map(str::to_owned)
+            .unwrap_or_default(),
+        source: RouteSource {
+            provider: clean_provider.to_owned(),
+            path_id: None,
+            share_url: None,
+            author: None,
+        },
+        sections,
+    };
+    doc.normalize_and_enrich(db);
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -1698,5 +2749,314 @@ mod tests {
             "raw": { "retcode": 0, "data": { "sections": [{ "system_points": too_many_nodes }] } }
         });
         assert!(parse_route_auto(&oversized, None).is_err());
+    }
+
+    #[test]
+    fn hoyolab_custom_pin_point_type_2_label_0_is_collectible() {
+        let db = mock_db();
+        let payload = json!({
+            "title": "Personal Pin Route",
+            "map_id": 2,
+            "raw": {
+                "retcode": 0,
+                "data": {
+                    "sections": [{
+                        "name": "Custom S1",
+                        "system_points": [
+                            { "id": 1001, "label_id": 3, "x_pos": 100.0, "y_pos": 200.0 }
+                        ],
+                        "custom_points": [
+                            { "id": "c_1", "label_id": 0, "x_pos": 130.0, "y_pos": 230.0, "point_name": "My Farm Pin" }
+                        ],
+                        "relations": [
+                            { "point1": { "id": 1001, "point_type": 1 }, "point2": { "id": "c_1", "point_type": 2 } }
+                        ]
+                    }]
+                }
+            }
+        });
+        let doc = parse_route_auto(&payload, Some(&db)).expect("custom pin parse");
+        assert_eq!(doc.sections[0].stops[0].kind, RouteStopKind::Teleport);
+        assert_eq!(doc.sections[0].stops[1].kind, RouteStopKind::Collectible);
+        assert_eq!(doc.sections[0].collectible_count(), 1);
+    }
+
+    #[test]
+    fn bettergi_7_map_affine_and_auto_parse_split_teleports() {
+        for mid in [2, 7, 9, 34, 36, 37, 40] {
+            assert!(bettergi_to_hoyolab(mid, 100.0, -50.0).is_some(), "map {mid}");
+        }
+        assert!(bettergi_to_hoyolab(999, 0.0, 0.0).is_none());
+
+        let db = mock_db();
+        // Reverse solve map 2 TP (100.0, 200.0) into BetterGI coordinates:
+        // lng = -0.99988449*bx - 748.1445 = 100 -> bx = -848.2425
+        // lat = -0.99985422*by + 2327.7110 = 200 -> by = 2128.0212
+        let bgi = json!({
+            "info": {
+                "name": "Artifact Spot A1",
+                "author": "Yang-z",
+                "map_name": "Teyvat",
+                "description": "Fast investigation spots"
+            },
+            "positions": [
+                { "x": -848.24, "y": 2128.02, "type": "teleport", "move_mode": "walk" },
+                { "x": -898.24, "y": 2108.02, "type": "path", "move_mode": "dash" },
+                { "x": -948.24, "y": 2088.02, "type": "target", "action": "investigate" },
+                { "x": -500.0, "y": 1800.0, "type": "teleport", "move_mode": "walk" },
+                { "x": -540.0, "y": 1780.0, "type": "path", "move_mode": "walk" }
+            ]
+        });
+        let doc = parse_route_auto(&bgi, Some(&db)).expect("bettergi parse");
+        assert_eq!(doc.source.provider, "bettergi");
+        assert_eq!(doc.source.author.as_deref(), Some("Yang-z"));
+        assert_eq!(doc.map_id, 2);
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.sections[0].stops[0].kind, RouteStopKind::Teleport);
+        assert_eq!(doc.sections[0].stops[0].id, "99001");
+        assert_eq!(doc.sections[0].collectible_count(), 1);
+        // Second segment had no explicit action/target so its final non-TP stop is promoted
+        assert_eq!(doc.sections[1].collectible_count(), 1);
+    }
+
+    #[test]
+    fn merge_route_documents_preserves_sections_and_rejects_mixed_maps() {
+        let db = mock_db();
+        let d1 = parse_route_auto(
+            &json!({
+                "info": { "name": "Spot 1", "map_name": "Teyvat" },
+                "positions": [
+                    { "x": -848.24, "y": 2128.02, "type": "teleport" },
+                    { "x": -880.0, "y": 2100.0, "type": "target" }
+                ]
+            }),
+            Some(&db),
+        )
+        .unwrap();
+        let d2 = parse_route_auto(
+            &json!({
+                "info": { "name": "Spot 2", "map_name": "Teyvat" },
+                "positions": [
+                    { "x": -900.0, "y": 2000.0, "type": "teleport" },
+                    { "x": -930.0, "y": 1970.0, "type": "target" }
+                ]
+            }),
+            Some(&db),
+        )
+        .unwrap();
+        let d_enka = parse_route_auto(
+            &json!({
+                "info": { "name": "Enka Spot", "map_name": "Enkanomiya" },
+                "positions": [
+                    { "x": 100.0, "y": 100.0, "type": "target" }
+                ]
+            }),
+            Some(&db),
+        )
+        .unwrap();
+
+        let merged = merge_route_documents("Artifact Line A", vec![d1.clone(), d2.clone()], None, Some(&db))
+            .expect("same-map merge");
+        assert_eq!(merged.sections.len(), 2);
+        assert_eq!(merged.sections[0].name, "Spot 1");
+        assert_eq!(merged.sections[1].name, "Spot 2");
+        assert_eq!(merged.total_collectibles(), 2);
+
+        assert!(merge_route_documents("Mixed", vec![d1.clone(), d_enka.clone()], None, Some(&db)).is_err());
+        let filtered = merge_route_documents("Filtered", vec![d1, d2, d_enka], Some(2), Some(&db))
+            .expect("filtered merge keeps map 2 only");
+        assert_eq!(filtered.sections.len(), 2);
+    }
+
+    #[test]
+    fn build_route_doc_from_pins_clusters_by_teleport_splits_chunks_and_runs_tsp() {
+        let mut db = mock_db();
+        db.maps.get_mut(&2).unwrap().waypoints.push(WaypointEntry {
+            id: 2002,
+            label_id: 3,
+            is_primary: true,
+            x_pos: 2000.0,
+            y_pos: 2000.0,
+            area_id: 0,
+            map_id: 2,
+            z_level: 0,
+            icon_sign: 0,
+            point_group: None,
+        });
+        let pins = vec![
+            RoutePinInput { id: "p1".into(), lat: 210.0, lng: 140.0, name: "Far A".into(), is_custom: true, ..Default::default() },
+            RoutePinInput { id: "p2".into(), lat: 205.0, lng: 110.0, name: "Near A".into(), is_custom: true, ..Default::default() },
+            RoutePinInput { id: "p3".into(), lat: 2020.0, lng: 2030.0, name: "Cluster B 1".into(), ..Default::default() },
+            RoutePinInput { id: "p4".into(), lat: 2010.0, lng: 2010.0, name: "Cluster B 2".into(), ..Default::default() },
+        ];
+        let doc = build_route_doc_from_pins(
+            "My Farm",
+            2,
+            "hoyolab",
+            &pins,
+            BuildRouteFromPinsOptions {
+                optimize: true,
+                cluster_by_teleport: true,
+                max_stops_per_section: 3,
+            },
+            Some(&db),
+        )
+        .expect("build TSP route");
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.total_collectibles(), 4);
+        assert_eq!(doc.sections[0].stops[0].kind, RouteStopKind::Teleport);
+        assert_eq!(doc.sections[0].stops[1].id, "p2");
+        assert_eq!(doc.sections[0].stops[2].id, "p1");
+
+        // Chunk splitting when cluster exceeds max_stops_per_section (minimum 3)
+        let many_pins: Vec<RoutePinInput> = (0..7)
+            .map(|i| RoutePinInput {
+                id: format!("m{i}"),
+                lat: 200.0 + f64::from(i) * 5.0,
+                lng: 100.0 + f64::from(i) * 5.0,
+                ..Default::default()
+            })
+            .collect();
+        let split = build_route_doc_from_pins(
+            "Chunked",
+            2,
+            "hoyolab",
+            &many_pins,
+            BuildRouteFromPinsOptions {
+                optimize: true,
+                cluster_by_teleport: true,
+                max_stops_per_section: 3,
+            },
+            Some(&db),
+        )
+        .expect("split large cluster");
+        assert_eq!(split.sections.len(), 3);
+        assert_eq!(split.total_collectibles(), 7);
+    }
+
+    #[test]
+    fn suggested_filename_folds_diacritics_and_avoids_multilingual_collisions() {
+        assert_eq!(
+            fold_latin_diacritics_to_ascii("Tuyến Đường Thánh Di Vật Đỏ"),
+            "tuyen duong thanh di vat do"
+        );
+        let d_zh_1 = RouteDocument {
+            title: "蒲公英籽 (3 files)".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: Some("bgi_dir:repo/pathing/地方特产/蒙德/蒲公英籽/".to_owned()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let d_zh_2 = RouteDocument {
+            title: "水晶块 (3 files)".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: Some("bgi_dir:repo/pathing/矿物/水晶块/".to_owned()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let d_ja_1 = RouteDocument {
+            title: "聖遺物ルート A".to_owned(),
+            map_id: 2,
+            ..Default::default()
+        };
+        let d_ja_2 = RouteDocument {
+            title: "聖遺物ルート B".to_owned(),
+            map_id: 2,
+            ..Default::default()
+        };
+        let d_vi = RouteDocument {
+            title: "Tuyến Đường Thánh Di Vật".to_owned(),
+            map_id: 2,
+            ..Default::default()
+        };
+        let f_zh_1 = d_zh_1.suggested_filename();
+        let f_zh_2 = d_zh_2.suggested_filename();
+        let f_ja_1 = d_ja_1.suggested_filename();
+        let f_ja_2 = d_ja_2.suggested_filename();
+        let f_vi = d_vi.suggested_filename();
+
+        assert_ne!(f_zh_1, f_zh_2);
+        assert_ne!(f_ja_1, f_ja_2);
+        assert!(f_vi.starts_with("tuyen-duong-thanh-di-vat-"));
+        assert!(f_vi.ends_with(".ghroute.json"));
+        assert_eq!(f_zh_1, d_zh_1.suggested_filename(), "deterministic hash");
+    }
+
+    #[test]
+    fn legacy_routes_migration_and_persisted_state_roundtrip_and_cap() {
+        let base = std::env::temp_dir().join(format!("gh_route_mig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let legacy = base.join("legacy");
+        let target = base.join("target");
+        let state_path = base.join("route_state.json");
+
+        let doc1 = RouteDocument {
+            title: "Legacy Farm 1".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                ..Default::default()
+            },
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![RouteStop {
+                    id: "bgi:1".to_owned(),
+                    kind: RouteStopKind::Collectible,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let saved_legacy = save_route_to_library(&legacy, &doc1).unwrap();
+        let fname = saved_legacy.file_name().unwrap().to_string_lossy().to_string();
+
+        assert_eq!(migrate_legacy_routes_dir(&legacy, &target), 1);
+        assert_eq!(migrate_legacy_routes_dir(&legacy, &target), 0, "idempotent skip");
+        assert!(target.join(&fname).is_file());
+        assert!(saved_legacy.is_file(), "lossless migration preserves legacy copy");
+
+        let list = list_saved_routes(&target).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].repeatable);
+
+        let mut pstate = PersistedRouteState {
+            version: PERSISTED_ROUTE_STATE_VERSION,
+            active_filename: Some("keep-active.ghroute.json".to_owned()),
+            active_inline_doc: None,
+            progress_by_key: BTreeMap::new(),
+        };
+        for i in 0..230usize {
+            pstate.progress_by_key.insert(
+                if i == 0 {
+                    "keep-active.ghroute.json".to_owned()
+                } else {
+                    format!("route-{i}.ghroute.json")
+                },
+                PersistedRouteEntry {
+                    active_section_idx: i % 5,
+                    collected_ids: vec![format!("s{i}")],
+                    passed_waypoints: vec![(0, format!("w{i}"))],
+                    updated_at_ms: i as u64,
+                    last_reset_ms: 0,
+                    total_collectibles: 10,
+                },
+            );
+        }
+        save_persisted_route_state(&state_path, &pstate).unwrap();
+        let reloaded = load_persisted_route_state(&state_path);
+        assert_eq!(reloaded.progress_by_key.len(), 200);
+        assert!(reloaded.progress_by_key.contains_key("keep-active.ghroute.json"));
+        assert!(reloaded.progress_by_key.contains_key("route-229.ghroute.json"));
+        assert!(!reloaded.progress_by_key.contains_key("route-1.ghroute.json"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

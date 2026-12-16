@@ -194,10 +194,37 @@ impl AppPaths {
     }
 
     pub fn routes_dir(&self) -> PathBuf {
-        self.cache_dir
-            .parent()
-            .unwrap_or(&self.cache_dir)
-            .join("routes")
+        match self.mode {
+            RuntimeMode::Installed => self.config_dir().join("routes"),
+            RuntimeMode::Dev => self
+                .cache_dir
+                .parent()
+                .unwrap_or(&self.cache_dir)
+                .join("routes"),
+        }
+    }
+
+    pub fn legacy_routes_dir(&self) -> Option<PathBuf> {
+        match self.mode {
+            RuntimeMode::Installed => Some(
+                self.cache_dir
+                    .parent()
+                    .unwrap_or(&self.cache_dir)
+                    .join("routes"),
+            ),
+            RuntimeMode::Dev => None,
+        }
+    }
+
+    pub fn route_state_path(&self) -> PathBuf {
+        match self.mode {
+            RuntimeMode::Installed => self.config_dir().join("route_state.json"),
+            RuntimeMode::Dev => self
+                .cache_dir
+                .parent()
+                .unwrap_or(&self.cache_dir)
+                .join("route_state.json"),
+        }
     }
 
     /// Directory for staged, SHA-256-verified app update installers (`%LOCALAPPDATA%\GenshinHelper\updates`).
@@ -386,6 +413,18 @@ mod tests {
                 paths.global_index_path(),
                 PathBuf::from(r"X:\Local\GenshinHelper\cache\teyvat_global_index_v4.npz")
             );
+            assert_eq!(
+                paths.routes_dir(),
+                PathBuf::from(r"X:\Roaming\GenshinHelper\routes")
+            );
+            assert_eq!(
+                paths.legacy_routes_dir(),
+                Some(PathBuf::from(r"X:\Local\GenshinHelper\routes"))
+            );
+            assert_eq!(
+                paths.route_state_path(),
+                PathBuf::from(r"X:\Roaming\GenshinHelper\route_state.json")
+            );
         }
     }
 
@@ -419,6 +458,15 @@ mod tests {
         assert_eq!(
             paths.dev_data_dir,
             Some(PathBuf::from(r"X:\FakeRepo\data"))
+        );
+        assert_eq!(
+            paths.routes_dir(),
+            PathBuf::from(r"X:\Local\GenshinHelper\routes")
+        );
+        assert_eq!(paths.legacy_routes_dir(), None);
+        assert_eq!(
+            paths.route_state_path(),
+            PathBuf::from(r"X:\Local\GenshinHelper\route_state.json")
         );
     }
 

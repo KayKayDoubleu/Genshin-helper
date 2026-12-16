@@ -309,6 +309,10 @@ impl ServerCallbacks for AppServerCallbacks {
                 Value::String(self.state.hotkey_mgr.get_display_name("route_next")),
             );
             m.insert("gamepad".into(), self.state.gamepad_status_json());
+            m.insert(
+                "route_auto_pass_farm".into(),
+                Value::Bool(cfg.route_auto_pass_farm),
+            );
         }
         out
     }

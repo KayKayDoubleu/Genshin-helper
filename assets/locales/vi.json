@@ -12,7 +12,7 @@
   "tray.menu.lan_companion": "Mở LAN Companion (Điện thoại / Tablet)",
   "tray.menu.launch_borderless": "Mở Genshin (Borderless 1-Click)",
   "tray.menu.cross_map_export": "Xuất dữ liệu sang bản đồ khác...",
-  "tray.menu.language": "Ngôn ngữ: Tiếng Việt / English",
+  "tray.menu.language": "Ngôn ngữ: Tiếng Việt / English / 日本語",
   "tray.menu.language_vi": "Tiếng Việt",
   "tray.menu.language_en": "English",
   "tray.menu.open_diag": "Mở thư mục Diagnostics",
@@ -26,6 +26,7 @@
   "hud.state.arrived": "Đã tới đích!",
   "hud.state.floor_mismatch": "Khác tầng! ({player_floor} → {target_floor})",
   "hud.state.lost": "Mất tín hiệu — Đang định vị lại...",
+  "hud.state.route_section_done": "Đoạn {sec} đã xong ({done}/{total})",
   "hud.distance": "{meters}m",
   "hud.floor.surface": "Mặt đất (G)",
   "hud.floor.underground": "Ngầm ({floor})",
@@ -33,6 +34,8 @@
   "hud.floor.tag_underground": "Ngầm",
   "hud.floor.tag_surface": "Mặt đất",
   "hud.target.none": "Không có vật phẩm chưa ghim gần đây",
+  "hud.idle.connect_map": "Mở / F5 HoYoLAB Map để kết nối",
+  "hud.idle.enable_filters": "Bật bộ lọc rương/thần đồng trên HoYoLAB",
   "hud.hint.mark": "Nhấn {hotkey} để ghim",
   "hud.hint.open_map": "Mở Map (M) để định vị lại ngay",
   "hud.hint.mark_short": "{hotkey} ghim",
@@ -77,6 +80,7 @@
   "hud.route.waypoint_hint": "Đi qua điểm dẫn hướng • tự chuyển tiếp",
   "hud.route.teleport_hint": "Bấm M để xem chỉ dẫn dịch chuyển",
   "hud.route.section_done": "Xong {done}! Tiếp: {next} (Nhấn M)",
+  "hud.route.switch_section_hint": "Nhấn Alt+F5 / Alt+F6 đổi đoạn khác",
   "hud.route.all_done": "Hoàn thành toàn bộ tuyến: {title}!",
   "mmap.wrong_map_title": "Tuyến ở bản đồ khác: {map}",
   "mmap.wrong_map_sub": "Đang xem: {current} • Đổi bản đồ ở góc dưới phải",
@@ -136,5 +140,6 @@
   "borderless.already_running": "Genshin Impact đang chạy sẵn. Hãy chuyển sang Borderless trong cài đặt đồ họa hoặc mở lại bằng nút này.",
   "borderless.tip": "Chạy game ở Borderless Windowed để Mini-HUD & Toast hiển thị mượt trên game.",
   "hdr.warning.title": "Phát hiện Windows Auto-HDR / HDR đang bật",
-  "hdr.warning.short": "HDR đang bật — Có thể ảnh hưởng nhận diện minimap"
+  "hdr.warning.short": "HDR đang bật — Có thể ảnh hưởng nhận diện minimap",
+  "diag.default_reason": "Đã chụp chẩn đoán thành công."
 }

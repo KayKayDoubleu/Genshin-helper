@@ -2080,7 +2080,8 @@ fn resolve_texts_and_mode(
             || raw_name_l == raw_cat_l
             || raw_name_l.starts_with("pin ")
             || raw_name_l == "điểm đánh dấu"
-            || raw_name_l == "map pin";
+            || raw_name_l == "map pin"
+            || raw_name_l == "マップピン";
         if is_generic && let Some(localized) = resolver(target.map_id, Some(label_id), lang) {
             let trimmed = localized.trim();
             if !trimmed.is_empty() {
@@ -2152,6 +2153,35 @@ fn resolve_texts_and_mode(
                 subtitle: t_lang("hud.route.wrong_map_hint", Some(lang), &[]),
                 floor_tag: String::new(),
                 palette: HudPalette::Warning,
+                expanded: true,
+                dist_int: None,
+                description: String::new(),
+            };
+        }
+        if guidance.is_route_mode
+            && guidance.route_section_total > 0
+            && guidance.route_section_done >= guidance.route_section_total
+        {
+            let sec = {
+                let s = guidance.route_section_label.trim();
+                if s.is_empty() { "S1" } else { s }
+            };
+            let done_str = guidance.route_section_done.to_string();
+            let total_str = guidance.route_section_total.to_string();
+            let subtitle = if guidance.route_section_count > 1 {
+                t_lang("hud.route.switch_section_hint", Some(lang), &[])
+            } else {
+                String::new()
+            };
+            return ResolvedTexts {
+                title: t_lang(
+                    "hud.state.route_section_done",
+                    Some(lang),
+                    &[("sec", sec), ("done", &done_str), ("total", &total_str)],
+                ),
+                subtitle,
+                floor_tag: String::new(),
+                palette: HudPalette::Success,
                 expanded: true,
                 dist_int: None,
                 description: String::new(),
@@ -6649,6 +6679,28 @@ mod tests {
         )
         .unwrap();
         assert!(r.last_meta().title.starts_with("Rương Phía Bắc"));
+
+        // Completed route section shows localized done state rather than "No target".
+        let g_done = NavGuidance {
+            state: NavState::Idle,
+            is_route_mode: true,
+            route_section_label: "S2".into(),
+            route_section_done: 5,
+            route_section_total: 5,
+            route_section_count: 3,
+            ..Default::default()
+        };
+        let _ = r
+            .render(
+                &g_done,
+                &NavRenderOptions {
+                    lang: Some("en"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(r.last_meta().title, "Section S2 done (5/5)");
+        assert_eq!(r.last_meta().palette, HudPalette::Success);
     }
 
     #[test]

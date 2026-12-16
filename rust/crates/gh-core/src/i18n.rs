@@ -1,4 +1,4 @@
-//! Bilingual VI/EN localization translator with embedded `locales/{vi,en}.json`.
+//! Multilingual VI/EN/JA localization translator with embedded `locales/{vi,en,ja}.json`.
 //! Ported from `src/i18n.py`.
 
 use crate::traits::LocaleProvider;
@@ -7,13 +7,14 @@ use std::sync::{OnceLock, RwLock};
 
 const VI_JSON: &str = include_str!("../../../../assets/locales/vi.json");
 const EN_JSON: &str = include_str!("../../../../assets/locales/en.json");
+const JA_JSON: &str = include_str!("../../../../assets/locales/ja.json");
 
-pub const SUPPORTED_LANGUAGES: [&str; 2] = ["vi", "en"];
+pub const SUPPORTED_LANGUAGES: [&str; 3] = ["vi", "en", "ja"];
 pub const DEFAULT_LANGUAGE: &str = "en";
 
 static GLOBAL_TRANSLATOR: OnceLock<Translator> = OnceLock::new();
 
-/// Normalizes explicit tags (`"vi"`, `"VI-VN"`, `"vietnamese"`, `"en_US"`, `"english"`) -> `Some("vi"|"en")`.
+/// Normalizes explicit tags (`"vi"`, `"VI-VN"`, `"vietnamese"`, `"en_US"`, `"english"`, `"ja"`, `"ja-JP"`, `"japanese"`) -> `Some("vi"|"en"|"ja")`.
 /// Returns `None` for `None`, `""`, `"auto"`, `"system"`, `"default"`, or unknown tags.
 pub fn normalize_lang_code(raw: Option<&str>) -> Option<&'static str> {
     let raw = raw?.trim();
@@ -39,6 +40,9 @@ pub fn normalize_lang_code(raw: Option<&str>) -> Option<&'static str> {
     }
     if base == "en" || base.starts_with("en-") || base.starts_with("english") {
         return Some("en");
+    }
+    if base == "ja" || base.starts_with("ja-") || base == "jp" || base.starts_with("japanese") {
+        return Some("ja");
     }
     None
 }
@@ -85,12 +89,11 @@ pub struct Translator {
 impl Translator {
     pub fn embedded(setting: Option<&str>, provider: Option<&dyn LocaleProvider>) -> Self {
         let mut bundles = HashMap::new();
-        let vi_map: HashMap<String, String> =
-            serde_json::from_str(VI_JSON).expect("embedded vi.json must be valid JSON");
-        let en_map: HashMap<String, String> =
-            serde_json::from_str(EN_JSON).expect("embedded en.json must be valid JSON");
-        bundles.insert("vi".to_owned(), vi_map);
-        bundles.insert("en".to_owned(), en_map);
+        for (lang, raw_json) in [("vi", VI_JSON), ("en", EN_JSON), ("ja", JA_JSON)] {
+            let parsed: HashMap<String, String> = serde_json::from_str(raw_json)
+                .unwrap_or_else(|e| panic!("embedded {lang}.json must be valid JSON: {e}"));
+            bundles.insert(lang.to_owned(), parsed);
+        }
         Self::from_bundles(bundles, setting, provider)
     }
 
@@ -288,25 +291,24 @@ mod tests {
     #[test]
     fn embedded_vi_and_en_bundles_have_exact_key_and_placeholder_parity() {
         let tr = Translator::embedded(Some("en"), None);
-        let vi = tr.get_locale_dict("vi");
         let en = tr.get_locale_dict("en");
-
-        assert!(vi.len() >= 99);
-        assert_eq!(vi.len(), en.len());
-
-        let vi_keys: BTreeSet<_> = vi.keys().collect();
         let en_keys: BTreeSet<_> = en.keys().collect();
-        assert_eq!(vi_keys, en_keys);
+        assert!(en.len() >= 99);
 
-        for (k, v) in &vi {
-            assert!(!v.trim().is_empty(), "empty vi value for {k}");
-            let en_v = &en[k];
-            assert!(!en_v.trim().is_empty(), "empty en value for {k}");
-            assert_eq!(
-                extract_placeholders(v),
-                extract_placeholders(en_v),
-                "placeholder mismatch for {k}"
-            );
+        for lang in SUPPORTED_LANGUAGES {
+            let dict = tr.get_locale_dict(lang);
+            assert_eq!(dict.len(), en.len(), "key count mismatch for {lang}");
+            let keys: BTreeSet<_> = dict.keys().collect();
+            assert_eq!(keys, en_keys, "key set mismatch for {lang}");
+
+            for (k, v) in &dict {
+                assert!(!v.trim().is_empty(), "empty {lang} value for {k}");
+                assert_eq!(
+                    extract_placeholders(v),
+                    extract_placeholders(&en[k]),
+                    "placeholder mismatch for {lang}:{k}"
+                );
+            }
         }
 
         for required in [
@@ -314,6 +316,9 @@ mod tests {
             "hud.state.arrived",
             "hud.state.floor_mismatch",
             "hud.state.lost",
+            "hud.idle.connect_map",
+            "hud.idle.enable_filters",
+            "diag.default_reason",
             "toast.synced.title",
             "toast.route.loaded_detail",
             "toast.map_update.updated_detail",
@@ -322,7 +327,7 @@ mod tests {
             "hdr.warning.title",
         ] {
             assert!(
-                vi.keys().any(|k| k == required || k.starts_with(required)),
+                en.keys().any(|k| k == required || k.starts_with(required)),
                 "missing domain key/prefix: {required}"
             );
         }
@@ -332,13 +337,18 @@ mod tests {
     fn resolve_language_priority_with_locale_provider() {
         let vi_prov = MockLocale("vi-VN");
         let en_prov = MockLocale("en_US.UTF-8");
+        let ja_prov = MockLocale("ja-JP");
         let fr_prov = MockLocale("fr-FR");
 
         assert_eq!(resolve_language(Some("vi"), Some(&en_prov)), "vi");
         assert_eq!(resolve_language(Some("ENGLISH"), Some(&vi_prov)), "en");
+        assert_eq!(resolve_language(Some("ja-JP"), Some(&en_prov)), "ja");
+        assert_eq!(resolve_language(Some("japanese"), Some(&vi_prov)), "ja");
         assert_eq!(resolve_language(Some("auto"), Some(&vi_prov)), "vi");
+        assert_eq!(resolve_language(Some("auto"), Some(&ja_prov)), "ja");
         assert_eq!(resolve_language(Some("system"), Some(&en_prov)), "en");
         assert_eq!(resolve_language(None, Some(&vi_prov)), "vi");
+        assert_eq!(resolve_language(None, Some(&ja_prov)), "ja");
         assert_eq!(resolve_language(Some("auto"), Some(&fr_prov)), "en");
     }
 
@@ -408,5 +418,6 @@ mod tests {
         assert_eq!(tr.get_locale_dict("unknown"), en);
         assert_eq!(tr.get_locale_dict(""), en);
         assert_eq!(tr.get_locale_dict("VI-VN"), tr.get_locale_dict("vi"));
+        assert_eq!(tr.get_locale_dict("ja-JP"), tr.get_locale_dict("ja"));
     }
 }

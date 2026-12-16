@@ -3,7 +3,7 @@
   <h1>Genshin-Helper</h1>
   <p><strong>100% Passive Computer Vision Map Sync, 60 fps Live Radar &amp; 360° Navigation Overlay for HoYoLAB, AppSample &amp; Kongying Tavern</strong></p>
   <p>
-    <strong>English</strong> | <a href="README.vi.md">Tiếng Việt</a>
+    <strong>English</strong> | <a href="README.vi.md">Tiếng Việt</a> | <a href="README.ja.md">日本語</a>
   </p>
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases"><img src="https://img.shields.io/badge/release-v5.9.1-38bdf8?style=flat-square" alt="Release v5.9.1"></a>
@@ -134,12 +134,12 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 | **Mark / Undo HUD Target** | `Alt + F` / `Alt + T` | Marks active target on Desktop & Web Map (>25 m asks double-tap) / reverts last mark. |
 | **Guide Card / Cycle Tips** | `Alt + H` / `Alt + N` | Toggles community tips & screenshot card / cycles to next tip or photo on any map. |
 | **Lock Target / Cancel Lock** | `Alt + E` / `Alt + F2` | Locks navigation on the pin shown, like the web map's Navigate; held until you mark it. Press again to move the lock: pins in front of the camera first (near to far), then the pins around. Turn the camera between presses to aim; each pin comes up once per round / clears the lock and returns to the nearest pin. |
-| **Prev / Next Route Section** | `Alt + [` / `Alt + ]` | Switches to the previous or next section in the active farming route (wraps around). |
+| **Prev / Next Route Section** | `Alt + F5` / `Alt + F6` | Switches to the previous or next section in the active farming route (wraps around). |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Toggles 60 fps Floating Live Radar (default OFF) / shows or hides Mini-HUD. |
 | **Edit Layout / Switch Window** | `Alt + F3` / `Alt + Q` | Drag/resize Mini-HUD & Radar layout (works even before first sync) / switches focus Game ↔ Map tab. |
 | **Sync Map (`M`) / Bug Report** | `Alt + F11` / `Alt + F12` | Sync Map (`M`) & mark nearest (<60 m) / creates UID-blurred diagnostic `.zip`. |
 
-- **Game keys stay safe:** `Alt + F2` / `Alt + F3` share F2 (Co-op) and F3 (Wish) with Genshin, but while the game is in front the app swallows the key, so no menu opens, even while you hold `Shift` to sprint. If another program (NVIDIA / AMD overlay, Discord, Steam, or any app with a global shortcut) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one. Updating keeps the hotkeys you set yourself.
+- **Game keys stay safe:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` share F2 (Co-op), F3 (Wish), F5 (Events), and F6 (Battle Pass) with Genshin, but while the game is in front the app swallows the key, so no menu opens, even while you hold `Shift` to sprint. If another program (NVIDIA / AMD overlay, Discord, Steam, or any app with a global shortcut) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one. Updating keeps the hotkeys you set yourself.
 - **Manual Position & Floor Lock:** **`Shift + Right-Click`** anywhere on the web map (or use the **Set location** toolbar button) to manually snap your character position and optionally lock an underground floor.
 - **Recording Tip:** Enable **Show HUD in screenshots & video** in Popup Control tab for OBS / `Win+Shift+S` / Share Screen. For NVIDIA `Alt + F9`, also enable **Desktop Capture** in NVIDIA Overlay (`Alt + Z`) → Settings → Privacy Control.
 

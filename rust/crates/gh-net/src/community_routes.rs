@@ -1,0 +1,3645 @@
+//! On-demand community route catalog & downloader (`HoYoLAB` recommended routes +
+//! `babalae/bettergi-scripts-list` pathing packs).
+//!
+//! Zero static routes are bundled in the repository or release artifacts. Every catalog query
+//! and pack download runs strictly when requested by the user from a trusted extension page,
+//! enforces an explicit HTTPS host/path allowlist across redirects, reads bounded payloads,
+//! and caches normalized `.ghroute.json` documents for 6 hours under `<cache_dir>/community_routes/`.
+
+use crate::pin_guide::{
+    HoYoLABLabelCatalog, allowlisted_icon_url, hoyolab_lang_tag, short_lang, walk_label_icons,
+    walk_label_tree,
+};
+use gh_core::atomic_io::{
+    create_dir_all_no_reparse, ensure_no_reparse_in_path, open_file_no_follow_read,
+    write_json_atomic,
+};
+use gh_core::multimap::MultimapDb;
+use gh_core::route_doc::{
+    BetterGiRouteAdapter, GhRouteJsonAdapter, HoYoLabRouteAdapter, MAX_ROUTE_NODES, RouteAdapter,
+    RouteDocument, RouteStopKind, fold_latin_diacritics_to_ascii, merge_route_documents,
+    parse_hoyolab_route_share_url,
+};
+use gh_core::{CoreError, CoreResult};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER, USER_AGENT};
+use reqwest::{Url, redirect};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const CACHE_SUBDIR: &str = "community_routes";
+const CACHE_TTL_SECS: u64 = 6 * 3600;
+const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TREE_JSON_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_MAX_BGI_FILES: usize = 250;
+const HARD_MAX_BGI_FILES: usize = 250;
+const PARALLEL_DOWNLOAD_THREADS: usize = 6;
+const COMMUNITY_UA: &str = "Genshin-Helper/5.9 (Community-Routes)";
+
+const PROD_HOYOLAB_API_BASE: &str = "https://sg-public-api.hoyolab.com/common/map_user/ys_obc";
+const PROD_HOYOLAB_STATIC_BASE: &str =
+    "https://sg-public-api-static.hoyolab.com/common/map_user/ys_obc";
+const PROD_GITHUB_API_BASE: &str = "https://api.github.com/repos/babalae/bettergi-scripts-list";
+const PROD_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com/babalae/bettergi-scripts-list/main";
+const PROD_GITHUB_WEB_BASE: &str = "https://github.com/babalae/bettergi-scripts-list/tree/main";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityRoutePack {
+    pub pack_id: String,
+    pub source: String,
+    pub category: String,
+    pub title: String,
+    pub subtitle: String,
+    pub author: String,
+    pub map_id: i32,
+    pub section_hint: usize,
+    pub source_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_url: Option<String>,
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub orig_title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang_badge: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub web_url: String,
+    #[serde(default)]
+    pub has_branches: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityPackSegment {
+    pub rel_path: String,
+    pub label: String,
+    pub spot_count_hint: usize,
+    pub is_recovery: bool,
+    pub default_selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityPackBranch {
+    pub branch_id: String,
+    pub label: String,
+    pub default_selected: bool,
+    pub segment_count: usize,
+    pub segments: Vec<CommunityPackSegment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityPackPreview {
+    pub pack_id: String,
+    pub source: String,
+    pub title: String,
+    pub map_id: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub web_url: String,
+    pub total_segments: usize,
+    pub default_selected_count: usize,
+    pub branches: Vec<CommunityPackBranch>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommunityPreviewRequest {
+    pub source: String,
+    pub pack_id: String,
+    pub map_id: Option<i32>,
+    pub lang: String,
+    pub refresh: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CommunityDownloadProgress {
+    pub job_id: String,
+    pub title: String,
+    pub done: usize,
+    pub total: usize,
+    pub phase: String,
+    pub finished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub type DownloadProgressRegistry = Arc<Mutex<HashMap<String, CommunityDownloadProgress>>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommunityDownloadOutcome {
+    pub doc: RouteDocument,
+    pub downloaded_files: usize,
+    pub total_selected_files: usize,
+    pub truncated_files: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityCatalogResponse {
+    pub packs: Vec<CommunityRoutePack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hoyolab_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommunityCatalogRequest {
+    pub source: String,
+    pub category: String,
+    pub map_id: Option<i32>,
+    pub lang: String,
+    pub query: String,
+    pub refresh: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommunityDownloadRequest {
+    pub source: String,
+    pub pack_id: String,
+    pub map_id: Option<i32>,
+    pub lang: String,
+    pub title_override: Option<String>,
+    pub share_url: Option<String>,
+    pub max_files: usize,
+    pub refresh: bool,
+    pub selected_paths: Vec<String>,
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CommunityEndpoints {
+    hoyolab_api_base: String,
+    hoyolab_static_base: String,
+    github_api_base: String,
+    github_raw_base: String,
+    github_web_base: String,
+    allow_loopback: bool,
+}
+
+impl Default for CommunityEndpoints {
+    fn default() -> Self {
+        Self {
+            hoyolab_api_base: PROD_HOYOLAB_API_BASE.to_owned(),
+            hoyolab_static_base: PROD_HOYOLAB_STATIC_BASE.to_owned(),
+            github_api_base: PROD_GITHUB_API_BASE.to_owned(),
+            github_raw_base: PROD_GITHUB_RAW_BASE.to_owned(),
+            github_web_base: PROD_GITHUB_WEB_BASE.to_owned(),
+            allow_loopback: false,
+        }
+    }
+}
+
+struct CuratedBgiPackSpec {
+    pack_id: &'static str,
+    category: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    author: &'static str,
+    map_id: i32,
+    repo_prefix: &'static str,
+}
+
+const CURATED_BGI_PACKS: &[CuratedBgiPackSpec] = &[
+    CuratedBgiPackSpec {
+        pack_id: "bgi_artifacts_a",
+        category: "artifacts",
+        title: "Artifact Investigation Line A (Yang-z)",
+        subtitle: "Daily Artifact Fodder 12h/24h Route A (Teyvat)",
+        author: "Yang-z",
+        map_id: 2,
+        repo_prefix: "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮A线@Yang-z/",
+    },
+    CuratedBgiPackSpec {
+        pack_id: "bgi_artifacts_b",
+        category: "artifacts",
+        title: "Artifact Investigation Line B (Yang-z)",
+        subtitle: "Daily Artifact Fodder Route B (Teyvat)",
+        author: "Yang-z",
+        map_id: 2,
+        repo_prefix: "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮B线@Yang-z/",
+    },
+    CuratedBgiPackSpec {
+        pack_id: "bgi_artifacts_extra",
+        category: "artifacts",
+        title: "Artifact Investigation Extra Spots (Yang-z)",
+        subtitle: "Bonus Artifact Investigation Segments (Teyvat)",
+        author: "Yang-z",
+        map_id: 2,
+        repo_prefix: "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮额外@Yang-z/",
+    },
+    CuratedBgiPackSpec {
+        pack_id: "bgi_mora_elite400",
+        category: "mora",
+        title: "Mora / Elite 400 Farming Pack",
+        subtitle: "High-density 600/200 Mora Elite Boss segments",
+        author: "BetterGI Community",
+        map_id: 2,
+        repo_prefix: "repo/pathing/锄地专区/精英400@汐/",
+    },
+    CuratedBgiPackSpec {
+        pack_id: "bgi_mora_mob2000",
+        category: "mora",
+        title: "Mora / Overworld 2000 Mob Cap Pack",
+        subtitle: "Dense overworld mob-cap Mora farming pathing",
+        author: "BetterGI Community",
+        map_id: 2,
+        repo_prefix: "repo/pathing/锄地专区/小怪2000@mno/",
+    },
+    CuratedBgiPackSpec {
+        pack_id: "bgi_mora_nodkrai",
+        category: "mora",
+        title: "Nod-Krai Mora Mob Farming Pack",
+        subtitle: "Nod-Krai (Map 40) Mora mob routes",
+        author: "BetterGI Community",
+        map_id: 40,
+        repo_prefix: "repo/pathing/锄地专区/挪德卡莱锄地小怪/",
+    },
+];
+
+/// Verifies every community fetch and redirect target stays inside allowed HTTPS origins/prefixes.
+pub fn is_allowed_community_url(raw_url: &str, allow_loopback: bool) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.contains('\\') {
+        return false;
+    }
+    let Ok(url) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let path = url.path();
+    if path.contains("..") {
+        return false;
+    }
+
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+
+    if allow_loopback && cfg!(test) {
+        let is_lb = host == "127.0.0.1"
+            || host == "::1"
+            || host == "[::1]"
+            || host == "localhost";
+        if is_lb && (url.scheme() == "http" || url.scheme() == "https") {
+            return true;
+        }
+    }
+
+    if url.scheme() != "https" || url.port().is_some() {
+        return false;
+    }
+
+    match host.as_str() {
+        "sg-public-api.hoyolab.com" | "sg-public-api-static.hoyolab.com" => {
+            path.starts_with("/common/map_user/ys_obc/")
+        }
+        "api.github.com" => {
+            path.starts_with("/repos/babalae/bettergi-scripts-list/git/trees/")
+                || path.starts_with("/repos/babalae/bettergi-scripts-list/contents/")
+        }
+        "raw.githubusercontent.com" => {
+            path.starts_with("/babalae/bettergi-scripts-list/main/")
+        }
+        _ => false,
+    }
+}
+
+pub fn normalize_hoyolab_lang(lang: &str) -> &'static str {
+    let low = lang.trim().to_ascii_lowercase();
+    if low.starts_with("vi") {
+        "vi-vn"
+    } else if low.starts_with("ja") {
+        "ja-jp"
+    } else if low.starts_with("zh-tw") || low.starts_with("zh_tw") || low.starts_with("cht") {
+        "zh-tw"
+    } else if low.starts_with("zh") {
+        "zh-cn"
+    } else if low.starts_with("ko") {
+        "ko-kr"
+    } else {
+        "en-us"
+    }
+}
+
+/// Percent-encodes UTF-8 repo paths segment-by-segment while preserving `/`.
+pub fn encode_repo_url_path(rel_path: &str) -> String {
+    let mut out = String::with_capacity(rel_path.len() * 2);
+    for (idx, seg) in rel_path.trim_start_matches('/').split('/').enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        for &b in seg.as_bytes() {
+            let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'@');
+            if safe {
+                out.push(char::from(b));
+            } else {
+                out.push('%');
+                let hi = (b >> 4) & 0x0F;
+                let lo = b & 0x0F;
+                out.push(char::from(if hi < 10 { b'0' + hi } else { b'A' + (hi - 10) }));
+                out.push(char::from(if lo < 10 { b'0' + lo } else { b'A' + (lo - 10) }));
+            }
+        }
+    }
+    out
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn build_blocking_client(allow_loopback: bool) -> CoreResult<reqwest::blocking::Client> {
+    let policy = redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("too many redirects");
+        }
+        if is_allowed_community_url(attempt.url().as_str(), allow_loopback) {
+            attempt.follow()
+        } else {
+            attempt.error("redirect target blocked by community route URL allowlist")
+        }
+    });
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .redirect(policy);
+    if allow_loopback && cfg!(test) {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| CoreError::Sync(format!("Failed to initialize HTTP client: {e}")))
+}
+
+fn read_limited_bytes(resp: reqwest::blocking::Response, limit: usize) -> CoreResult<Vec<u8>> {
+    if !resp.status().is_success() {
+        return Err(CoreError::Sync(format!(
+            "Upstream HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    if let Some(cl) = resp.content_length()
+        && cl > limit as u64
+    {
+        return Err(CoreError::Sync(format!(
+            "Upstream payload too large ({cl} > {limit} bytes)"
+        )));
+    }
+    let mut buf = Vec::new();
+    let mut limited = resp.take((limit + 1) as u64);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| CoreError::Sync(format!("Failed to read HTTP body: {e}")))?;
+    if buf.len() > limit {
+        return Err(CoreError::Sync(format!(
+            "Upstream payload exceeds cap ({limit} bytes)"
+        )));
+    }
+    Ok(buf)
+}
+
+fn hoyolab_headers(json_body: bool) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert(USER_AGENT, HeaderValue::from_static(COMMUNITY_UA));
+    h.insert(ORIGIN, HeaderValue::from_static("https://act.hoyolab.com"));
+    h.insert(REFERER, HeaderValue::from_static("https://act.hoyolab.com/"));
+    h.insert(
+        "x-rpc-map_version",
+        HeaderValue::from_static("4.5"),
+    );
+    h.insert(ACCEPT, HeaderValue::from_static("application/json"));
+    if json_body {
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    h
+}
+
+fn http_get_json(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    headers: HeaderMap,
+    max_bytes: usize,
+    allow_loopback: bool,
+) -> CoreResult<Value> {
+    if !is_allowed_community_url(url, allow_loopback) {
+        return Err(CoreError::InvalidArgument(format!(
+            "Blocked URL outside community allowlist: {url}"
+        )));
+    }
+    let resp = client
+        .get(url)
+        .headers(headers)
+        .send()
+        .map_err(|e| CoreError::Sync(format!("Request failed: {e}")))?;
+    let bytes = read_limited_bytes(resp, max_bytes)?;
+    serde_json::from_slice(&bytes).map_err(CoreError::Json)
+}
+
+fn http_post_json(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    headers: HeaderMap,
+    body: &Value,
+    max_bytes: usize,
+    allow_loopback: bool,
+) -> CoreResult<Value> {
+    if !is_allowed_community_url(url, allow_loopback) {
+        return Err(CoreError::InvalidArgument(format!(
+            "Blocked URL outside community allowlist: {url}"
+        )));
+    }
+    let resp = client
+        .post(url)
+        .headers(headers)
+        .json(body)
+        .send()
+        .map_err(|e| CoreError::Sync(format!("Request failed: {e}")))?;
+    let bytes = read_limited_bytes(resp, max_bytes)?;
+    serde_json::from_slice(&bytes).map_err(CoreError::Json)
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskCacheEnvelope {
+    cached_at_secs: u64,
+    payload: Value,
+}
+
+fn safe_cache_path(cache_dir: &Path, filename: &str) -> CoreResult<PathBuf> {
+    if filename.trim().is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+    {
+        return Err(CoreError::InvalidArgument("Invalid cache filename".to_owned()));
+    }
+    let sub = cache_dir.join(CACHE_SUBDIR);
+    create_dir_all_no_reparse(&sub)?;
+    ensure_no_reparse_in_path(&sub)?;
+    Ok(sub.join(filename))
+}
+
+fn read_disk_cache(cache_dir: &Path, filename: &str, ttl_secs: u64) -> Option<Value> {
+    let path = cache_dir.join(CACHE_SUBDIR).join(filename);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let mut file = open_file_no_follow_read(&path).ok()?;
+    let mut raw = String::new();
+    if file.read_to_string(&mut raw).is_err() {
+        return None;
+    }
+    let env: DiskCacheEnvelope = serde_json::from_str(&raw).ok()?;
+    if now_secs().saturating_sub(env.cached_at_secs) >= ttl_secs {
+        return None;
+    }
+    Some(env.payload)
+}
+
+fn write_disk_cache(cache_dir: &Path, filename: &str, payload: &Value) {
+    let Ok(path) = safe_cache_path(cache_dir, filename) else {
+        return;
+    };
+    let env = DiskCacheEnvelope {
+        cached_at_secs: now_secs(),
+        payload: payload.clone(),
+    };
+    if let Ok(val) = serde_json::to_value(&env) {
+        let _ = write_json_atomic(&path, &val);
+    }
+}
+
+fn download_cache_filename(
+    source: &str,
+    pack_id: &str,
+    map_id: i32,
+    lang: &str,
+    selected_paths: &[String],
+) -> String {
+    let mut sel_sig = String::new();
+    if !selected_paths.is_empty() {
+        let mut sorted: Vec<&str> = selected_paths.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        let joined = sorted.join("|");
+        sel_sig = format!(":sel_{:016x}", fnv1a64(joined.as_bytes()));
+    }
+    let key = format!("{source}:{pack_id}:{map_id}:{lang}{sel_sig}");
+    format!("dl_{:016x}.ghroute.json", fnv1a64(key.as_bytes()))
+}
+
+fn raw_bgi_cache_filename(rel_path: &str) -> String {
+    format!("bgi_raw_{:016x}.json", fnv1a64(rel_path.as_bytes()))
+}
+
+fn is_download_cached(cache_dir: &Path, source: &str, pack_id: &str, map_id: i32, lang: &str) -> bool {
+    let fname = download_cache_filename(source, pack_id, map_id, lang, &[]);
+    read_disk_cache(cache_dir, &fname, CACHE_TTL_SECS).is_some()
+}
+
+fn is_github_rate_limit_err(err: &CoreError) -> bool {
+    let s = err.to_string();
+    s.contains("HTTP 403") || s.contains("HTTP 429") || s.contains("GITHUB_RATE_LIMIT")
+}
+
+fn map_github_error(err: CoreError) -> CoreError {
+    if is_github_rate_limit_err(&err) {
+        CoreError::Sync(format!(
+            "GITHUB_RATE_LIMIT: GitHub API rate limit exceeded ({err})"
+        ))
+    } else {
+        err
+    }
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF))
+}
+
+fn strip_item_suffix(zh: &str) -> &str {
+    let base = zh.split('@').next().unwrap_or(zh).trim();
+    base.split(['(', '（']).next().unwrap_or(base).trim()
+}
+
+fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static str, &'static str) {
+    match (spec.pack_id, short) {
+        ("bgi_artifacts_a", "vi") => (
+            "Di Vật — Tuyến Điều Tra A (Yang-z)",
+            "Tuyến farm Di Vật 12h/24h hằng ngày · Tuyến A (Teyvat)",
+        ),
+        ("bgi_artifacts_a", "ja") => (
+            "聖遺物調査 ルートA (Yang-z)",
+            "毎日聖遺物回収 12h/24h ルートA (テイワット)",
+        ),
+        ("bgi_artifacts_b", "vi") => (
+            "Di Vật — Tuyến Điều Tra B (Yang-z)",
+            "Tuyến farm Di Vật 12h/24h hằng ngày · Tuyến B (Teyvat)",
+        ),
+        ("bgi_artifacts_b", "ja") => (
+            "聖遺物調査 ルートB (Yang-z)",
+            "毎日聖遺物回収 12h/24h ルートB (テイワット)",
+        ),
+        ("bgi_artifacts_extra", "vi") => (
+            "Di Vật — Điểm Điều Tra Bổ Sung (Yang-z)",
+            "Các chặng Di Vật bổ sung ngoài tuyến A/B (Teyvat)",
+        ),
+        ("bgi_artifacts_extra", "ja") => (
+            "聖遺物調査 追加スポット (Yang-z)",
+            "A/Bルート外の追加聖遺物回収ポイント (テイワット)",
+        ),
+        ("bgi_mora_elite400", "vi") => (
+            "Farm Mora — Tinh Anh 400",
+            "Các chặng diệt Quái Tinh Anh 600/200 Mora mật độ cao",
+        ),
+        ("bgi_mora_elite400", "ja") => (
+            "モラ周回 — 精鋭400ルート",
+            "高効率 600/200モラ精鋭魔物討伐ルート",
+        ),
+        ("bgi_mora_mob2000", "vi") => (
+            "Farm Mora — Quái Thường 2000",
+            "Tuyến dọn quái thường chạm trần 2000 con mỗi ngày",
+        ),
+        ("bgi_mora_mob2000", "ja") => (
+            "モラ周回 — 通常魔物2000ルート",
+            "1日2000体上限向け 高密度一般魔物ルート",
+        ),
+        ("bgi_mora_nodkrai", "vi") => (
+            "Farm Mora — Quái Nod-Krai",
+            "Tuyến farm quái lấy Mora tại Nod-Krai (Bản đồ 40)",
+        ),
+        ("bgi_mora_nodkrai", "ja") => (
+            "モラ周回 — ナド・クライ魔物ルート",
+            "ナド・クライ (マップ40) モラ周回ルート",
+        ),
+        _ => (spec.title, spec.subtitle),
+    }
+}
+
+fn localize_region_zh(zh_region: &str, short: &str) -> &'static str {
+    let trimmed = zh_region.trim();
+    let (vi, en, ja) = match trimmed {
+        "蒙德" => ("Mondstadt", "Mondstadt", "モンド"),
+        "璃月" => ("Liyue", "Liyue", "璃月"),
+        "稻妻" => ("Inazuma", "Inazuma", "稲妻"),
+        "须弥" => ("Sumeru", "Sumeru", "スメール"),
+        "枫丹" => ("Fontaine", "Fontaine", "フォンテーヌ"),
+        "纳塔" => ("Natlan", "Natlan", "ナタ"),
+        "挪德卡莱" => ("Nod-Krai", "Nod-Krai", "ナド・クライ"),
+        "至冬" => ("Snezhnaya", "Snezhnaya", "スネージナヤ"),
+        "雪山" | "龙脊雪山" => ("Long Tích Tuyết Sơn", "Dragonspine", "ドラゴンスパイン"),
+        "层岩巨渊" => ("Vực Đá Sâu", "The Chasm", "層岩巨淵"),
+        "渊下宫" => ("Enkanomiya", "Enkanomiya", "淵下宮"),
+        _ => return "Teyvat",
+    };
+    match short {
+        "vi" => vi,
+        "ja" => ja,
+        _ => en,
+    }
+}
+
+fn detect_region_in_text(text: &str) -> Option<&'static str> {
+    [
+        "挪德卡莱",
+        "龙脊雪山",
+        "雪山",
+        "层岩巨渊",
+        "渊下宫",
+        "蒙德",
+        "璃月",
+        "稻妻",
+        "须弥",
+        "枫丹",
+        "纳塔",
+        "至冬",
+    ]
+    .into_iter()
+    .find(|&tok| text.contains(tok))
+}
+
+fn region_to_map_id(zh_region: &str) -> i32 {
+    match zh_region.trim() {
+        "挪德卡莱" => 40,
+        "渊下宫" => 7,
+        "层岩巨渊" => 9,
+        _ => 2,
+    }
+}
+
+fn region_search_aliases(zh_region: &str) -> &'static str {
+    match zh_region.trim() {
+        "蒙德" => "蒙德 mondstadt モンド",
+        "璃月" => "璃月 liyue リーユエ",
+        "稻妻" => "稻妻 inazuma いなづま",
+        "须弥" => "须弥 sumeru スメール",
+        "枫丹" => "枫丹 fontaine フォンテーヌ",
+        "纳塔" => "纳塔 natlan ナタ",
+        "挪德卡莱" => "挪德卡莱 nod krai nod-krai ナド クライ",
+        "至冬" => "至冬 snezhnaya スネージナヤ",
+        "雪山" | "龙脊雪山" => "雪山 dragonspine tuyet son ドラゴンスパイン",
+        _ => "",
+    }
+}
+
+/// Exact BetterGI colloquial folder names that differ slightly from HoYoLAB's zh-cn label/tree.
+/// Tuple: `(zh_folder, vi, en, ja, optional_icon_hint_zh)`.
+fn bgi_shorthand_override(
+    clean_zh: &str,
+) -> Option<(&'static str, &'static str, &'static str, Option<&'static str>)> {
+    let base = strip_item_suffix(clean_zh);
+    match clean_zh {
+        "小驮兽(面具驮)" => {
+            return Some((
+                "Thú Thồ Hàng Nhỏ (Thù Đô)",
+                "Sumpter Beast (Mask)",
+                "駄獣(仮面)",
+                Some("驮兽"),
+            ));
+        }
+        "莉奈娅一条龙" => {
+            return Some((
+                "Tuyến Đào Quặng Tổng Hợp",
+                "All-in-One Ore Route",
+                "鉱石一括ルート",
+                Some("水晶块"),
+            ));
+        }
+        _ => {}
+    }
+    match base {
+        "帕蒂沙兰" => Some(("Hoa Padisarah", "Padisarah", "パティサラ", Some("帕蒂沙兰"))),
+        "丘丘人射手" => Some(("Hilichurl Xạ Thủ", "Hilichurl Shooter", "ヒルチャール・射手", Some("丘丘人"))),
+        "债务处理人" => Some(("Fatui · Người Xử Lý Nợ Hỏa", "Fatui Pyro Agent", "ファデュイ・デットエージェント・炎", Some("债务"))),
+        "冬国仕女" => Some(("Fatui · Thiếu Nữ Kính", "Mirror Maiden", "ファデュイ・ミラーメイデン", Some("仕女"))),
+        "大驮兽" => Some(("Thú Thồ Hàng Lớn", "Large Sumpter Beast", "大駄獣", Some("驮兽"))),
+        "小驮兽" => Some(("Thú Thồ Hàng Nhỏ", "Small Sumpter Beast", "小駄獣", Some("驮兽"))),
+        "奇怪的丘丘人" => Some(("Hilichurl Kỳ Lạ", "Unusual Hilichurl", "珍しいヒルチャール", Some("丘丘人"))),
+        "小型深海龙蜥" => Some(("Rồng Biển Sâu Nhỏ", "Bathysmal Vishap Hatchling", "アビサルヴィシャップ・幼体", Some("龙蜥"))),
+        "愚人众风役人" => Some(("Đặc Vụ Gió Fatui", "Wind Operative", "ファデュイ・烈風の従者", Some("役人"))),
+        "浊水幻灵" => Some(("Ảo Linh Nước Đục", "Tainted Hydro Phantasm", "濁水幻霊", Some("幻灵"))),
+        "秘源机兵" => Some(("Cơ Binh Bí Nguồn", "Secret Source Automaton", "秘源機兵", Some("秘源"))),
+        "纳塔龙众和部族龙形武士" => Some((
+            "Long Thú Natlan & Chiến Sĩ Bộ Lạc",
+            "Natlan Saurians & Tribal Warriors",
+            "ナタの竜・部族竜戦士",
+            None,
+        )),
+        "萤术士" => Some(("Thuật Sĩ Cicin", "Fatui Cicin Mage", "ファデュイ・蛍術師", Some("术士"))),
+        "雷火大蕈" => Some(("Nấm Quỷ Lôi/Hỏa Lớn", "Electro/Pyro Winged Shroom", "キノコン(雷/炎)", Some("蕈兽"))),
+        "飘浮灵" => Some(("Bóng Ma (Specter)", "Specter", "フライム", Some("飘浮灵"))),
+        "飞萤" => Some(("Đom Đóm (Cicin)", "Cicin", "飛蛍", Some("飞萤"))),
+        "无智的凝冰体" => Some(("Thể Băng Ngưng Vô Tri", "Mindless Ice Amalgam", "無知の凝氷体", None)),
+        "异种合成魔兽" => Some(("Ma Thú Tổng Hợp Dị Chủng", "Mutated Amalgam Beast", "異種合成魔獣", None)),
+        "兽怪暴徒" => Some(("Bạo Đồ Quái Thú", "Beastly Brute", "獣怪暴徒", None)),
+        "炉壳山鼬" => Some(("Chồn Núi Mai Lò", "Furnace Shell Mountain Weasel", "炉殻イタチ", None)),
+        "深邃拟覆叶" => Some(("Lá Mô Phỏng Thẳm Sâu", "Tenebrous Mimiflora", "深邃の擬覆葉", None)),
+        "深黯钓客" => Some(("Ngư Ông U Ám", "Abyssal Angler", "深闇の釣り人", None)),
+        "先驱秘源统辖阵列" => Some((
+            "Trận Pháp Thống Trị Bí Nguồn",
+            "Secret Source Overseer Array",
+            "秘源統轄アレイ",
+            None,
+        )),
+        "愚人众特辖队" => Some(("Đặc Nhiệm Fatui", "Fatui Special Corps", "ファデュイ特轄隊", None)),
+        "大灵显化身" => Some(("Hóa Thân Đại Linh", "Wayob Manifestation", "大霊の化身", None)),
+        "熔岩游像" => Some(("Thủy Tượng Dung Nham", "Lava Avatar", "溶岩の像", None)),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct LabelIndexEntry {
+    label_id: i32,
+    zh: String,
+    en: String,
+    localized: String,
+    #[serde(default)]
+    icon_url: String,
+}
+
+fn label_index_cache_file(short: &str) -> String {
+    format!("label_index_{short}.json")
+}
+
+fn parse_label_tree_response(val: &Value) -> (BTreeMap<i32, String>, BTreeMap<i32, String>) {
+    let mut names = BTreeMap::new();
+    let mut icons = BTreeMap::new();
+    if let Some(tree) = val
+        .get("data")
+        .and_then(|d| d.get("tree"))
+        .and_then(Value::as_array)
+    {
+        walk_label_tree(tree, &mut names);
+        walk_label_icons(tree, &mut icons);
+    }
+    (names, icons)
+}
+
+fn fetch_multilang_label_index(
+    client: &reqwest::blocking::Client,
+    endpoints: &CommunityEndpoints,
+    cache_dir: &Path,
+    short: &str,
+    refresh: bool,
+) -> Vec<LabelIndexEntry> {
+    let cache_file = label_index_cache_file(short);
+    if !refresh
+        && let Some(cached_val) = read_disk_cache(cache_dir, &cache_file, CACHE_TTL_SECS)
+        && let Ok(entries) = serde_json::from_value::<Vec<LabelIndexEntry>>(cached_val)
+        && !entries.is_empty()
+    {
+        return entries;
+    }
+
+    let target_tag = hoyolab_lang_tag(Some(short));
+    let mut tags: Vec<&'static str> = vec!["zh-cn", "en-us"];
+    if target_tag != "en-us" {
+        tags.push(target_tag);
+    }
+
+    let base = endpoints.hoyolab_static_base.trim_end_matches('/');
+    let allow_lb = endpoints.allow_loopback;
+    let results: Mutex<HashMap<&'static str, Value>> = Mutex::new(HashMap::new());
+
+    std::thread::scope(|s| {
+        for tag in tags {
+            let cli = client.clone();
+            let url = format!("{base}/v1/map/label/tree?map_id=2&app_sn=ys_obc&lang={tag}");
+            let res_ref = &results;
+            s.spawn(move || {
+                if let Ok(val) =
+                    http_get_json(&cli, &url, hoyolab_headers(false), MAX_JSON_BYTES, allow_lb)
+                    && val.get("retcode").and_then(Value::as_i64) == Some(0)
+                    && let Ok(mut guard) = res_ref.lock()
+                {
+                    guard.insert(tag, val);
+                }
+            });
+        }
+    });
+
+    let map = results.into_inner().unwrap_or_default();
+    let Some(zh_val) = map.get("zh-cn") else {
+        return Vec::new();
+    };
+    let (zh_names, zh_icons) = parse_label_tree_response(zh_val);
+    if zh_names.is_empty() {
+        return Vec::new();
+    }
+    let (en_names, en_icons) = map
+        .get("en-us")
+        .map(parse_label_tree_response)
+        .unwrap_or_default();
+    let (loc_names, loc_icons) = if target_tag == "en-us" {
+        (en_names.clone(), BTreeMap::new())
+    } else {
+        map.get(target_tag)
+            .map(parse_label_tree_response)
+            .unwrap_or_default()
+    };
+
+    let entries: Vec<LabelIndexEntry> = zh_names
+        .into_iter()
+        .map(|(lid, zh)| {
+            let en = en_names.get(&lid).cloned().unwrap_or_default();
+            let localized = loc_names
+                .get(&lid)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| en.clone());
+            let icon_raw = loc_icons
+                .get(&lid)
+                .or_else(|| en_icons.get(&lid))
+                .or_else(|| zh_icons.get(&lid))
+                .cloned()
+                .unwrap_or_default();
+            let icon_url = allowlisted_icon_url(&icon_raw).unwrap_or_default();
+            LabelIndexEntry {
+                label_id: lid,
+                zh,
+                en,
+                localized,
+                icon_url,
+            }
+        })
+        .collect();
+
+    if !entries.is_empty()
+        && let Ok(val) = serde_json::to_value(&entries)
+    {
+        write_disk_cache(cache_dir, &cache_file, &val);
+    }
+    entries
+}
+
+fn find_label_entry_by_zh<'a>(
+    entries: &'a [LabelIndexEntry],
+    zh_query: &str,
+) -> Option<&'a LabelIndexEntry> {
+    let base = strip_item_suffix(zh_query);
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(exact) = entries
+        .iter()
+        .find(|e| e.zh == zh_query || e.zh == base)
+    {
+        return Some(exact);
+    }
+    entries
+        .iter()
+        .filter(|e| e.zh.contains(base) || base.contains(e.zh.as_str()))
+        .min_by_key(|e| e.zh.len())
+}
+
+struct ResolvedBgiItemLabel {
+    display: String,
+    en_alias: String,
+    icon_url: String,
+}
+
+fn resolve_bgi_item_label(
+    raw_zh: &str,
+    short: &str,
+    entries: &[LabelIndexEntry],
+) -> ResolvedBgiItemLabel {
+    if let Some((vi, en, ja, icon_hint)) = bgi_shorthand_override(raw_zh) {
+        let icon_url = icon_hint
+            .and_then(|hint| find_label_entry_by_zh(entries, hint))
+            .map(|e| e.icon_url.clone())
+            .unwrap_or_default();
+        let display = match short {
+            "vi" => vi.to_owned(),
+            "ja" => ja.to_owned(),
+            _ => en.to_owned(),
+        };
+        return ResolvedBgiItemLabel {
+            display,
+            en_alias: en.to_owned(),
+            icon_url,
+        };
+    }
+
+    if let Some(entry) = find_label_entry_by_zh(entries, raw_zh) {
+        let display = if !entry.localized.is_empty() {
+            entry.localized.clone()
+        } else if !entry.en.is_empty() {
+            entry.en.clone()
+        } else {
+            raw_zh.to_owned()
+        };
+        return ResolvedBgiItemLabel {
+            display,
+            en_alias: entry.en.clone(),
+            icon_url: entry.icon_url.clone(),
+        };
+    }
+
+    ResolvedBgiItemLabel {
+        display: raw_zh.to_owned(),
+        en_alias: String::new(),
+        icon_url: String::new(),
+    }
+}
+
+/// Normalizes text for search: folds Latin/Vietnamese diacritics, converts Katakana to Hiragana,
+/// and turns punctuation into single spaces.
+pub fn normalize_search_text(input: &str) -> String {
+    let folded = fold_latin_diacritics_to_ascii(input);
+    let mut out = String::with_capacity(folded.len());
+    let mut prev_space = true;
+    for ch in folded.chars() {
+        let c = if matches!(ch, '\u{30A1}'..='\u{30F6}') {
+            char::from_u32(ch as u32 - 0x60).unwrap_or(ch)
+        } else {
+            ch
+        };
+        if c.is_alphanumeric() {
+            out.push(c);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn category_search_aliases(cat: &str) -> &'static str {
+    match cat {
+        "artifacts" => "tdv tdb di vat thanh di vat artifact fodder 聖遺物 せいいぶつ せいぶつ 狗粮",
+        "mora" => "mora tinh anh elite 400 2000 quai thuong モラ 精鋭 せいえい 锄地 精英 小怪",
+        "monsters" => "quai quai vat nguyen lieu monster enemy mob drop モンスター 敵 魔物 怪物 敌人",
+        "specialties" => "dac san specialty local specialty 特産 特産品 とくさん 地方特产 特产",
+        "minerals" => "khoang khoang thach quang pha le ore mineral crystal mining 鉱石 こうせき 水晶 すいしょう 矿物 矿石",
+        "hoyolab" => "hoyolab recommend official de xuat 公式 おすすめ",
+        _ => "",
+    }
+}
+
+fn expand_query_category_hints(norm_query: &str) -> Vec<&'static str> {
+    let mut cats = Vec::new();
+    let padded = format!(" {norm_query} ");
+    let has_any = |needles: &[&str]| {
+        needles
+            .iter()
+            .any(|n| padded.contains(&format!(" {n} ")) || norm_query.contains(n))
+    };
+    if has_any(&[
+        "tdv",
+        "tdb",
+        "di vat",
+        "thanh di vat",
+        "artifact",
+        "fodder",
+        "聖遺物",
+        "せいいぶつ",
+        "せいぶつ",
+        "狗粮",
+    ]) {
+        cats.push("artifacts");
+    }
+    if has_any(&[
+        "mora",
+        "tinh anh",
+        "elite",
+        "400",
+        "2000",
+        "もら",
+        "精鋭",
+        "せいえい",
+        "精英",
+        "小怪",
+        "锄地",
+    ]) {
+        cats.push("mora");
+    }
+    if has_any(&[
+        "quai",
+        "quai vat",
+        "monster",
+        "enemy",
+        "mob",
+        "もんすたー",
+        "魔物",
+        "怪物",
+        "敌人",
+    ]) {
+        cats.push("monsters");
+    }
+    if has_any(&["dac san", "specialty", "特産", "とくさん", "特产"]) {
+        cats.push("specialties");
+    }
+    if has_any(&[
+        "khoang",
+        "quang",
+        "pha le",
+        "ore",
+        "mineral",
+        "crystal",
+        "mining",
+        "鉱石",
+        "こうせき",
+        "水晶",
+        "矿物",
+    ]) {
+        cats.push("minerals");
+    }
+    cats
+}
+
+fn damerau_le_1(a: &[char], b: &[char]) -> bool {
+    let la = a.len();
+    let lb = b.len();
+    if la.abs_diff(lb) > 1 {
+        return false;
+    }
+    if la == lb {
+        let mut diffs: Vec<usize> = Vec::with_capacity(3);
+        for i in 0..la {
+            if a[i] != b[i] {
+                diffs.push(i);
+                if diffs.len() > 2 {
+                    return false;
+                }
+            }
+        }
+        return match diffs.len() {
+            0 | 1 => true,
+            2 => diffs[1] == diffs[0] + 1 && a[diffs[0]] == b[diffs[1]] && a[diffs[1]] == b[diffs[0]],
+            _ => false,
+        };
+    }
+    let (short_s, long_s) = if la < lb { (a, b) } else { (b, a) };
+    let (mut i, mut j, mut skipped) = (0usize, 0usize, false);
+    while i < short_s.len() && j < long_s.len() {
+        if short_s[i] == long_s[j] {
+            i += 1;
+            j += 1;
+        } else if !skipped {
+            skipped = true;
+            j += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn token_matches_with_typo(q_tok: &str, hay_words: &[Vec<char>], norm_hay: &str) -> i32 {
+    if q_tok.is_empty() {
+        return 0;
+    }
+    if norm_hay.contains(q_tok) {
+        return if hay_words.iter().any(|w| w.iter().collect::<String>() == q_tok) {
+            25
+        } else {
+            15
+        };
+    }
+    let q_chars: Vec<char> = q_tok.chars().collect();
+    if q_chars.len() >= 3 {
+        for hw in hay_words {
+            if damerau_le_1(&q_chars, hw) {
+                return 8;
+            }
+        }
+    }
+    0
+}
+
+fn score_pack_search(
+    pack: &CommunityRoutePack,
+    norm_haystack: &str,
+    norm_title: &str,
+    norm_query: &str,
+    query_tokens: &[String],
+    hinted_cats: &[&str],
+) -> i32 {
+    let mut score = 0i32;
+    if norm_title == norm_query {
+        score += 120;
+    } else if norm_title.contains(norm_query) {
+        score += 70;
+    } else if norm_haystack.contains(norm_query) {
+        score += 45;
+    }
+
+    if hinted_cats.contains(&pack.category.as_str()) {
+        score += 40;
+    }
+
+    let hay_words: Vec<Vec<char>> = norm_haystack
+        .split_whitespace()
+        .map(|w| w.chars().collect())
+        .collect();
+    let mut all_tokens_hit = !query_tokens.is_empty();
+    let mut token_score = 0i32;
+    for qt in query_tokens {
+        let hit = token_matches_with_typo(qt, &hay_words, norm_haystack);
+        if hit > 0 {
+            token_score += hit;
+        } else {
+            all_tokens_hit = false;
+        }
+    }
+    if all_tokens_hit {
+        score += 30 + token_score;
+    } else if score == 0 {
+        return 0;
+    }
+    score
+}
+
+fn fetch_bgi_tree_paths(
+    client: &reqwest::blocking::Client,
+    endpoints: &CommunityEndpoints,
+    cache_dir: &Path,
+    refresh: bool,
+) -> CoreResult<Vec<String>> {
+    const TREE_CACHE_FILE: &str = "bgi_tree_main.json";
+    if !refresh && let Some(cached) = read_disk_cache(cache_dir, TREE_CACHE_FILE, CACHE_TTL_SECS)
+        && let Some(arr) = cached.as_array()
+    {
+        return Ok(arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect());
+    }
+
+    let url = format!("{}/git/trees/main?recursive=1", endpoints.github_api_base.trim_end_matches('/'));
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static(COMMUNITY_UA));
+    headers.insert(ACCEPT, HeaderValue::from_static("application/vnd.github+json"));
+    let val = http_get_json(client, &url, headers, MAX_TREE_JSON_BYTES, endpoints.allow_loopback)
+        .map_err(map_github_error)?;
+    let tree_arr = val
+        .get("tree")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CoreError::InvalidData("GitHub tree response missing 'tree'".to_owned()))?;
+
+    let mut json_paths = Vec::new();
+    for item in tree_arr {
+        let Some(obj) = item.as_object() else { continue };
+        if obj.get("type").and_then(Value::as_str) != Some("blob") {
+            continue;
+        }
+        let Some(path) = obj.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        if !path.ends_with(".json") || path.contains("..") || path.contains('\\') {
+            continue;
+        }
+        if path.starts_with("repo/js/AutoArtifacts_A_B_Extra/assets/")
+            || path.starts_with("repo/pathing/")
+        {
+            json_paths.push(path.to_owned());
+        }
+    }
+    write_disk_cache(cache_dir, TREE_CACHE_FILE, &json!(json_paths));
+    Ok(json_paths)
+}
+
+fn bgi_subtitle_text(category: &str, count: usize, region_opt: Option<&str>, short: &str) -> String {
+    let reg_str = region_opt.map(|r| localize_region_zh(r, short));
+    match short {
+        "vi" => match (category, reg_str) {
+            ("specialties", Some(reg)) => format!("Đặc sản {reg} · {count} đoạn đường"),
+            ("monsters", _) => format!("Tuyến farm quái · {count} đoạn đường"),
+            ("minerals", _) => format!("Tuyến đào khoáng · {count} đoạn đường"),
+            _ => format!("Tuyến BetterGI · {count} đoạn đường"),
+        },
+        "ja" => match (category, reg_str) {
+            ("specialties", Some(reg)) => format!("{reg} 特産品 · {count}ルート"),
+            ("monsters", _) => format!("魔物・素材ルート · {count}ルート"),
+            ("minerals", _) => format!("鉱石採取ルート · {count}ルート"),
+            _ => format!("BetterGI ルート · {count}ルート"),
+        },
+        _ => match (category, reg_str) {
+            ("specialties", Some(reg)) => format!("{reg} Local Specialty · {count} segments"),
+            ("monsters", _) => format!("Monster Material Route · {count} segments"),
+            ("minerals", _) => format!("Ore Mining Route · {count} segments"),
+            _ => format!("BetterGI {category} route · {count} scripts"),
+        },
+    }
+}
+
+struct CatalogPackEntry {
+    pack: CommunityRoutePack,
+    search_extra: String,
+    is_curated: bool,
+}
+
+fn collect_bgi_specialty_packs(
+    paths: &[String],
+    short: &str,
+    label_entries: &[LabelIndexEntry],
+    endpoints: &CommunityEndpoints,
+    cache_dir: &Path,
+) -> Vec<CatalogPackEntry> {
+    const ROOT: &str = "repo/pathing/地方特产/";
+    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for p in paths {
+        let Some(rest) = p.strip_prefix(ROOT) else {
+            continue;
+        };
+        let Some((region, after_reg)) = rest.split_once('/') else {
+            continue;
+        };
+        let Some((item_name, _)) = after_reg.split_once('/') else {
+            continue;
+        };
+        if region.trim().is_empty() || item_name.trim().is_empty() {
+            continue;
+        }
+        *counts
+            .entry((region.trim().to_owned(), item_name.trim().to_owned()))
+            .or_insert(0) += 1;
+    }
+
+    counts
+        .into_iter()
+        .map(|((region_zh, item_zh), count)| {
+            let folder_rel = format!("{ROOT}{region_zh}/{item_zh}/");
+            let encoded = encode_repo_url_path(&folder_rel);
+            let resolved = resolve_bgi_item_label(&item_zh, short, label_entries);
+            let map_id = region_to_map_id(&region_zh);
+            let reg_loc = localize_region_zh(&region_zh, short);
+            let title = if resolved.display == item_zh {
+                format!("{item_zh} ({reg_loc})")
+            } else {
+                resolved.display.clone()
+            };
+            let pack = CommunityRoutePack {
+                pack_id: format!("bgi_dir:{folder_rel}"),
+                source: "bettergi".to_owned(),
+                category: "specialties".to_owned(),
+                title,
+                subtitle: bgi_subtitle_text("specialties", count, Some(&region_zh), short),
+                author: "BetterGI Community".to_owned(),
+                map_id,
+                section_hint: count,
+                source_url: format!("{}/{encoded}", endpoints.github_raw_base.trim_end_matches('/')),
+                share_url: None,
+                cached: is_download_cached(
+                    cache_dir,
+                    "bettergi",
+                    &format!("bgi_dir:{folder_rel}"),
+                    map_id,
+                    short,
+                ),
+                orig_title: if resolved.display != item_zh {
+                    item_zh.clone()
+                } else {
+                    String::new()
+                },
+                icon_url: resolved.icon_url,
+                lang_badge: String::new(),
+                web_url: format!("{}/{encoded}", endpoints.github_web_base.trim_end_matches('/')),
+                has_branches: true,
+            };
+            let search_extra = format!(
+                "{} {} {} {}",
+                item_zh,
+                resolved.en_alias,
+                region_search_aliases(&region_zh),
+                category_search_aliases("specialties")
+            );
+            CatalogPackEntry {
+                pack,
+                search_extra,
+                is_curated: false,
+            }
+        })
+        .collect()
+}
+
+struct BgiFolderScanCtx<'a> {
+    root_prefix: &'a str,
+    category: &'a str,
+    author: &'a str,
+    short: &'a str,
+    label_entries: &'a [LabelIndexEntry],
+    endpoints: &'a CommunityEndpoints,
+    cache_dir: &'a Path,
+}
+
+fn collect_bgi_folder_packs(paths: &[String], ctx: &BgiFolderScanCtx<'_>) -> Vec<CatalogPackEntry> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for p in paths {
+        let Some(rest) = p.strip_prefix(ctx.root_prefix) else {
+            continue;
+        };
+        let Some((subdir, _)) = rest.split_once('/') else {
+            continue;
+        };
+        if subdir.trim().is_empty() {
+            continue;
+        }
+        *counts.entry(subdir.to_owned()).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(subdir, count)| {
+            let folder_rel = format!("{}{subdir}/", ctx.root_prefix);
+            let encoded = encode_repo_url_path(&folder_rel);
+            let resolved = resolve_bgi_item_label(&subdir, ctx.short, ctx.label_entries);
+            let title = resolved.display.clone();
+            let pack = CommunityRoutePack {
+                pack_id: format!("bgi_dir:{folder_rel}"),
+                source: "bettergi".to_owned(),
+                category: ctx.category.to_owned(),
+                title,
+                subtitle: bgi_subtitle_text(ctx.category, count, None, ctx.short),
+                author: ctx.author.to_owned(),
+                map_id: 2,
+                section_hint: count,
+                source_url: format!(
+                    "{}/{encoded}",
+                    ctx.endpoints.github_raw_base.trim_end_matches('/')
+                ),
+                share_url: None,
+                cached: is_download_cached(
+                    ctx.cache_dir,
+                    "bettergi",
+                    &format!("bgi_dir:{folder_rel}"),
+                    2,
+                    ctx.short,
+                ),
+                orig_title: if resolved.display != subdir {
+                    subdir.clone()
+                } else {
+                    String::new()
+                },
+                icon_url: resolved.icon_url,
+                lang_badge: String::new(),
+                web_url: format!(
+                    "{}/{encoded}",
+                    ctx.endpoints.github_web_base.trim_end_matches('/')
+                ),
+                has_branches: true,
+            };
+            let search_extra = format!(
+                "{} {} {}",
+                subdir,
+                resolved.en_alias,
+                category_search_aliases(ctx.category)
+            );
+            CatalogPackEntry {
+                pack,
+                search_extra,
+                is_curated: false,
+            }
+        })
+        .collect()
+}
+
+fn fetch_hoyolab_catalog_packs_for_lang(
+    client: &reqwest::blocking::Client,
+    endpoints: &CommunityEndpoints,
+    cache_dir: &Path,
+    map_id: i32,
+    h_lang: &str,
+    lang_badge: &str,
+    refresh: bool,
+) -> CoreResult<Vec<CommunityRoutePack>> {
+    let cache_file = format!("hoyolab_cat_{map_id}_{h_lang}.json");
+    let raw = if !refresh && let Some(cached) = read_disk_cache(cache_dir, &cache_file, CACHE_TTL_SECS) {
+        cached
+    } else {
+        let url = format!(
+            "{}/v2/map/get_recommend_path?map_id={map_id}&app_sn=ys_obc&lang={h_lang}&page=1&size=30",
+            endpoints.hoyolab_api_base.trim_end_matches('/')
+        );
+        let resp = http_get_json(
+            client,
+            &url,
+            hoyolab_headers(false),
+            MAX_JSON_BYTES,
+            endpoints.allow_loopback,
+        )?;
+        let retcode = resp.get("retcode").and_then(Value::as_i64).unwrap_or(-1);
+        if retcode != 0 {
+            let msg = resp
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("HoYoLAB error");
+            return Err(CoreError::Sync(format!("HoYoLAB retcode {retcode}: {msg}")));
+        }
+        write_disk_cache(cache_dir, &cache_file, &resp);
+        resp
+    };
+
+    let list = raw
+        .get("data")
+        .and_then(|d| d.get("list"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| CoreError::InvalidData("HoYoLAB recommend_path missing data.list".to_owned()))?;
+
+    let mut out = Vec::new();
+    for item in list {
+        let Some(obj) = item.as_object() else { continue };
+        let path_id = obj
+            .get("path_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let share_url_str = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let parsed_url = share_url_str.as_deref().and_then(parse_hoyolab_route_share_url);
+        let share_id = obj
+            .get("share_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::to_owned)
+            .or_else(|| parsed_url.as_ref().map(|(_, s)| s.clone()))
+            .unwrap_or_default();
+        if path_id.is_empty() && share_id.is_empty() {
+            continue;
+        }
+        let item_map_id = parsed_url.as_ref().map(|(m, _)| *m).unwrap_or(map_id);
+        let title = obj
+            .get("path_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| obj.get("name").and_then(Value::as_str).map(str::trim))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("HoYoLAB Route")
+            .to_owned();
+        let subtitle = obj
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let count = obj
+            .get("point_cnt_without_trans")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let pack_id = format!("{path_id}|{share_id}");
+        let cached = is_download_cached(cache_dir, "hoyolab", &pack_id, item_map_id, h_lang);
+        let safe_web = share_url_str
+            .as_deref()
+            .filter(|u| u.starts_with("https://act.hoyolab.com/"))
+            .unwrap_or("")
+            .to_owned();
+        out.push(CommunityRoutePack {
+            pack_id,
+            source: "hoyolab".to_owned(),
+            category: "hoyolab".to_owned(),
+            title,
+            subtitle,
+            author: "HoYoLAB Official".to_owned(),
+            map_id: item_map_id,
+            section_hint: count,
+            source_url: format!(
+                "{}/v2/map/spot_kind/get_share_map_spots",
+                endpoints.hoyolab_api_base.trim_end_matches('/')
+            ),
+            share_url: share_url_str,
+            cached,
+            orig_title: String::new(),
+            icon_url: String::new(),
+            lang_badge: lang_badge.to_owned(),
+            web_url: safe_web,
+            has_branches: false,
+        });
+    }
+    Ok(out)
+}
+
+fn fetch_hoyolab_catalog_packs(
+    client: &reqwest::blocking::Client,
+    endpoints: &CommunityEndpoints,
+    cache_dir: &Path,
+    map_id: i32,
+    lang: &str,
+    refresh: bool,
+) -> CoreResult<Vec<CommunityRoutePack>> {
+    let h_lang = normalize_hoyolab_lang(lang);
+    let mut packs = fetch_hoyolab_catalog_packs_for_lang(
+        client, endpoints, cache_dir, map_id, h_lang, "", refresh,
+    )?;
+    if h_lang != "en-us" && packs.len() < 5 {
+        let mut seen: HashSet<String> = packs.iter().map(|p| p.pack_id.clone()).collect();
+        if let Ok(en_packs) = fetch_hoyolab_catalog_packs_for_lang(
+            client, endpoints, cache_dir, map_id, "en-us", "EN", refresh,
+        ) {
+            for p in en_packs {
+                if seen.insert(p.pack_id.clone()) {
+                    packs.push(p);
+                }
+            }
+        }
+    }
+    Ok(packs)
+}
+
+/// Fetches the on-demand community route catalog (never bundled locally).
+pub fn fetch_community_catalog(
+    cache_dir: &Path,
+    req: &CommunityCatalogRequest,
+) -> CoreResult<CommunityCatalogResponse> {
+    fetch_community_catalog_with_endpoints(cache_dir, req, &CommunityEndpoints::default())
+}
+
+fn fetch_community_catalog_with_endpoints(
+    cache_dir: &Path,
+    req: &CommunityCatalogRequest,
+    endpoints: &CommunityEndpoints,
+) -> CoreResult<CommunityCatalogResponse> {
+    let client = build_blocking_client(endpoints.allow_loopback)?;
+    let src = req.source.trim().to_ascii_lowercase();
+    let cat = req.category.trim().to_ascii_lowercase();
+    let norm_q = normalize_search_text(&req.query);
+    let filter_map = req.map_id.filter(|&m| m > 0);
+    let short = short_lang(Some(&req.lang));
+    let h_lang = normalize_hoyolab_lang(&req.lang);
+
+    let want_hoyolab = (src.is_empty() || src == "all" || src == "hoyolab")
+        && (cat.is_empty() || cat == "all" || cat == "hoyolab");
+    let want_bgi = (src.is_empty() || src == "all" || src == "bettergi") && cat != "hoyolab";
+
+    let mut entries: Vec<CatalogPackEntry> = Vec::new();
+    let mut hoyolab_error = None;
+    let mut repo_error = None;
+
+    if want_bgi {
+        let need_tree =
+            matches!(cat.as_str(), "specialties" | "monsters" | "minerals") || !norm_q.is_empty();
+        let tree_paths = if need_tree {
+            match fetch_bgi_tree_paths(&client, endpoints, cache_dir, req.refresh) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    repo_error = Some(e.to_string());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let label_entries = if need_tree && tree_paths.is_some() {
+            fetch_multilang_label_index(&client, endpoints, cache_dir, short, req.refresh)
+        } else {
+            Vec::new()
+        };
+
+        for spec in CURATED_BGI_PACKS {
+            if !cat.is_empty() && cat != "all" && spec.category != cat {
+                continue;
+            }
+            if let Some(mid) = filter_map
+                && spec.map_id != mid
+            {
+                continue;
+            }
+            let section_hint = tree_paths
+                .as_ref()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .filter(|p| p.starts_with(spec.repo_prefix))
+                        .count()
+                })
+                .unwrap_or(0);
+            let (loc_title, loc_sub) = curated_localized_meta(spec, short);
+            let encoded = encode_repo_url_path(spec.repo_prefix);
+            let pack = CommunityRoutePack {
+                pack_id: spec.pack_id.to_owned(),
+                source: "bettergi".to_owned(),
+                category: spec.category.to_owned(),
+                title: loc_title.to_owned(),
+                subtitle: loc_sub.to_owned(),
+                author: spec.author.to_owned(),
+                map_id: spec.map_id,
+                section_hint,
+                source_url: format!("{}/{encoded}", endpoints.github_raw_base.trim_end_matches('/')),
+                share_url: None,
+                cached: is_download_cached(cache_dir, "bettergi", spec.pack_id, spec.map_id, short),
+                orig_title: String::new(),
+                icon_url: String::new(),
+                lang_badge: String::new(),
+                web_url: format!("{}/{encoded}", endpoints.github_web_base.trim_end_matches('/')),
+                has_branches: true,
+            };
+            let search_extra = format!(
+                "{} {} {} {}",
+                spec.title,
+                spec.subtitle,
+                if spec.map_id == 40 {
+                    "nod krai nod-krai 挪德卡莱 ナド クライ"
+                } else {
+                    "teyvat"
+                },
+                category_search_aliases(spec.category)
+            );
+            entries.push(CatalogPackEntry {
+                pack,
+                search_extra,
+                is_curated: true,
+            });
+        }
+
+        if let Some(paths) = &tree_paths {
+            let scan_all_for_search = cat == "all" && !norm_q.is_empty();
+            if cat == "specialties" || scan_all_for_search {
+                entries.extend(collect_bgi_specialty_packs(
+                    paths,
+                    short,
+                    &label_entries,
+                    endpoints,
+                    cache_dir,
+                ));
+            }
+            if cat == "monsters" || scan_all_for_search {
+                entries.extend(collect_bgi_folder_packs(
+                    paths,
+                    &BgiFolderScanCtx {
+                        root_prefix: "repo/pathing/敌人与魔物/",
+                        category: "monsters",
+                        author: "BetterGI Community",
+                        short,
+                        label_entries: &label_entries,
+                        endpoints,
+                        cache_dir,
+                    },
+                ));
+            }
+            if cat == "minerals" || scan_all_for_search {
+                entries.extend(collect_bgi_folder_packs(
+                    paths,
+                    &BgiFolderScanCtx {
+                        root_prefix: "repo/pathing/矿物/",
+                        category: "minerals",
+                        author: "BetterGI Community",
+                        short,
+                        label_entries: &label_entries,
+                        endpoints,
+                        cache_dir,
+                    },
+                ));
+            }
+        }
+    }
+
+    if let Some(mid) = filter_map {
+        entries.retain(|e| e.pack.map_id == mid);
+    }
+
+    if want_hoyolab {
+        let target_map = filter_map.unwrap_or(2);
+        match fetch_hoyolab_catalog_packs(
+            &client,
+            endpoints,
+            cache_dir,
+            target_map,
+            h_lang,
+            req.refresh,
+        ) {
+            Ok(hl_packs) => {
+                for p in hl_packs {
+                    entries.push(CatalogPackEntry {
+                        search_extra: category_search_aliases("hoyolab").to_owned(),
+                        pack: p,
+                        is_curated: false,
+                    });
+                }
+            }
+            Err(e) => hoyolab_error = Some(e.to_string()),
+        }
+    }
+
+    let mut packs: Vec<CommunityRoutePack> = if !norm_q.is_empty() {
+        let query_tokens: Vec<String> = norm_q
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let hinted_cats = expand_query_category_hints(&norm_q);
+        let mut scored: Vec<(i32, bool, usize, CommunityRoutePack)> = Vec::new();
+        for e in entries {
+            let norm_title = normalize_search_text(&e.pack.title);
+            let raw_hay = format!(
+                "{} {} {} {} {} {} {}",
+                e.pack.title,
+                e.pack.subtitle,
+                e.pack.orig_title,
+                e.pack.author,
+                e.pack.category,
+                category_search_aliases(&e.pack.category),
+                e.search_extra
+            );
+            let norm_hay = normalize_search_text(&raw_hay);
+            let sc = score_pack_search(
+                &e.pack,
+                &norm_hay,
+                &norm_title,
+                &norm_q,
+                &query_tokens,
+                &hinted_cats,
+            );
+            if sc > 0 {
+                scored.push((sc, e.is_curated, e.pack.section_hint, e.pack));
+            }
+        }
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.title.cmp(&b.3.title))
+        });
+        scored.into_iter().map(|x| x.3).collect()
+    } else {
+        entries.into_iter().map(|e| e.pack).collect()
+    };
+
+    packs.truncate(120);
+
+    Ok(CommunityCatalogResponse {
+        packs,
+        hoyolab_error,
+        repo_error,
+    })
+}
+
+fn is_safe_remote_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !s.contains("..")
+}
+
+struct BgiPackInfo {
+    prefix: String,
+    title: String,
+    category: String,
+    default_map: i32,
+    raw_item_zh: Option<String>,
+}
+
+fn resolve_bgi_pack_info(pack_id: &str, short: &str) -> CoreResult<BgiPackInfo> {
+    if let Some(spec) = CURATED_BGI_PACKS.iter().find(|s| s.pack_id == pack_id) {
+        let (loc_title, _) = curated_localized_meta(spec, short);
+        return Ok(BgiPackInfo {
+            prefix: spec.repo_prefix.to_owned(),
+            title: loc_title.to_owned(),
+            category: spec.category.to_owned(),
+            default_map: spec.map_id,
+            raw_item_zh: None,
+        });
+    }
+    let rel = pack_id.strip_prefix("bgi_dir:").ok_or_else(|| {
+        CoreError::InvalidArgument(format!("Unknown BetterGI pack_id: {pack_id}"))
+    })?;
+    let clean = rel.trim();
+    if clean.contains("..")
+        || clean.contains('\\')
+        || clean.chars().any(|c| c.is_control())
+        || !(clean.starts_with("repo/pathing/")
+            || clean.starts_with("repo/js/AutoArtifacts_A_B_Extra/assets/"))
+    {
+        return Err(CoreError::InvalidArgument(
+            "Invalid BetterGI directory pack_id".to_owned(),
+        ));
+    }
+    let normalized = if clean.ends_with('/') {
+        clean.to_owned()
+    } else {
+        format!("{clean}/")
+    };
+    let category = if normalized.starts_with("repo/pathing/地方特产/") {
+        "specialties"
+    } else if normalized.starts_with("repo/pathing/敌人与魔物/") {
+        "monsters"
+    } else if normalized.starts_with("repo/pathing/矿物/") {
+        "minerals"
+    } else if normalized.starts_with("repo/js/AutoArtifacts_A_B_Extra/") {
+        "artifacts"
+    } else {
+        "mora"
+    }
+    .to_owned();
+
+    let default_map = normalized
+        .strip_prefix("repo/pathing/地方特产/")
+        .and_then(|r| r.split('/').next())
+        .map(region_to_map_id)
+        .unwrap_or(2);
+
+    let raw_item = normalized
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("BetterGI Pack")
+        .to_owned();
+
+    Ok(BgiPackInfo {
+        prefix: normalized,
+        title: raw_item.clone(),
+        category,
+        default_map,
+        raw_item_zh: Some(raw_item),
+    })
+}
+
+fn is_low_efficiency_folder(subdir: &str) -> bool {
+    subdir.starts_with("3-")
+        || subdir.starts_with("9_0_")
+        || subdir.starts_with("9_3_")
+        || subdir.contains("低效")
+        || subdir.contains("不跑")
+}
+
+fn is_recovery_filename(stem: &str) -> bool {
+    stem.contains("（恢复）") || stem.contains("(恢复)") || stem.contains("恢复")
+}
+
+fn extract_spot_count_hint(stem: &str) -> usize {
+    let bytes = stem.as_bytes();
+    for (idx, ch) in stem.char_indices() {
+        if ch == '个' || ch == '只' {
+            let before = &stem[..idx];
+            let digits: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if let Ok(n) = digits.parse::<usize>()
+                && n > 0
+            {
+                return n;
+            }
+        }
+    }
+    let _ = bytes;
+    0
+}
+
+fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
+    let clean = subdir.trim();
+    if clean.starts_with("0-传奇") {
+        return match short {
+            "vi" => "Huyền thoại (600 Mora)".to_owned(),
+            "ja" => "伝説精鋭 (600モラ)".to_owned(),
+            _ => "Legend Elites (600 Mora)".to_owned(),
+        };
+    }
+    if clean.starts_with("1-精英") {
+        return match short {
+            "vi" => "Tinh anh nhanh".to_owned(),
+            "ja" => "高速精鋭".to_owned(),
+            _ => "Fast Elites".to_owned(),
+        };
+    }
+    if clean.starts_with("2-收尾") {
+        return match short {
+            "vi" => "Dọn nốt".to_owned(),
+            "ja" => "仕上げルート".to_owned(),
+            _ => "Finisher Spots".to_owned(),
+        };
+    }
+    if is_low_efficiency_folder(clean) {
+        return match short {
+            "vi" => "Hiệu suất thấp (Tùy chọn)".to_owned(),
+            "ja" => "低効率ルート (任意)".to_owned(),
+            _ => "Low Efficiency (Optional)".to_owned(),
+        };
+    }
+    if clean.contains("飞萤") {
+        return match short {
+            "vi" => "Đom Đóm (Cicin)".to_owned(),
+            "ja" => "飛蛍".to_owned(),
+            _ => "Cicin".to_owned(),
+        };
+    }
+    if let Some((prefix_part, author_part)) = clean.split_once('@') {
+        let prefix_loc = match prefix_part.trim() {
+            "大剑" => match short {
+                "vi" => "Trọng Kiếm",
+                "ja" => "両手剣",
+                _ => "Claymore",
+            },
+            "单手剑" => match short {
+                "vi" => "Kiếm Đơn",
+                "ja" => "片手剣",
+                _ => "Sword",
+            },
+            "钟离" => match short {
+                "ja" => "鍾離",
+                _ => "Zhongli",
+            },
+            "迪希雅" => match short {
+                "ja" => "ディシア",
+                _ => "Dehya",
+            },
+            "纳西妲" => match short {
+                "ja" => "ナヒーダ",
+                _ => "Nahida",
+            },
+            "坎蒂丝" => match short {
+                "ja" => "キャンディス",
+                _ => "Candace",
+            },
+            "雷泽" => match short {
+                "ja" => "レザー",
+                _ => "Razor",
+            },
+            "凝光" => match short {
+                "ja" => "凝光",
+                _ => "Ningguang",
+            },
+            _ => "",
+        };
+        if !prefix_loc.is_empty() {
+            return format!("{prefix_loc} (@{author_part})");
+        }
+        if contains_cjk(prefix_part) {
+            return format!("@{author_part}");
+        }
+        return clean.to_owned();
+    }
+    if let Some(reg) = detect_region_in_text(clean) {
+        return localize_region_zh(reg, short).to_owned();
+    }
+    if !contains_cjk(clean) {
+        clean.to_owned()
+    } else {
+        match short {
+            "vi" => "Nhánh phụ".to_owned(),
+            "ja" => "サブルート".to_owned(),
+            _ => "Route Variant".to_owned(),
+        }
+    }
+}
+
+fn localize_segment_label(
+    stem: &str,
+    idx_1based: usize,
+    short: &str,
+    branch_fallback: Option<&str>,
+) -> String {
+    let reg = detect_region_in_text(stem).map(|r| localize_region_zh(r, short));
+    let count = extract_spot_count_hint(stem);
+    let is_rec = is_recovery_filename(stem);
+    let is_fin = stem.contains("收尾");
+    let is_ext = stem.contains("额外");
+
+    let base_name = reg
+        .map(str::to_owned)
+        .or_else(|| branch_fallback.map(str::to_owned))
+        .unwrap_or_else(|| match short {
+            "vi" => "Chặng".to_owned(),
+            "ja" => "区間".to_owned(),
+            _ => "Segment".to_owned(),
+        });
+
+    let mut tag_parts: Vec<&str> = Vec::new();
+    if is_rec {
+        tag_parts.push(match short {
+            "vi" => "Hồi máu",
+            "ja" => "回復",
+            _ => "Heal",
+        });
+    }
+    if is_fin {
+        tag_parts.push(match short {
+            "vi" => "Dọn nốt",
+            "ja" => "仕上げ",
+            _ => "Finisher",
+        });
+    }
+    if is_ext {
+        tag_parts.push(match short {
+            "vi" => "Bổ sung",
+            "ja" => "追加",
+            _ => "Extra",
+        });
+    }
+
+    let count_str = if count > 0 {
+        match short {
+            "vi" => format!(" · {count} điểm"),
+            "ja" => format!(" · {count}ヶ所"),
+            _ => format!(" · {count} spots"),
+        }
+    } else {
+        String::new()
+    };
+
+    let tag_str = if tag_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", tag_parts.join(", "))
+    };
+
+    format!("#{idx_1based} · {base_name}{tag_str}{count_str}")
+}
+
+fn make_bgi_segment(
+    rel: String,
+    idx: usize,
+    short: &str,
+    branch_fallback: Option<&str>,
+    br_default: bool,
+) -> CommunityPackSegment {
+    let (label, spot_count_hint, is_rec) = {
+        let stem = rel
+            .rsplit('/')
+            .next()
+            .and_then(|s| s.strip_suffix(".json"))
+            .unwrap_or("segment");
+        (
+            localize_segment_label(stem, idx + 1, short, branch_fallback),
+            extract_spot_count_hint(stem),
+            is_recovery_filename(stem),
+        )
+    };
+    CommunityPackSegment {
+        rel_path: rel,
+        label,
+        spot_count_hint,
+        is_recovery: is_rec,
+        default_selected: br_default && !is_rec,
+    }
+}
+
+fn build_bgi_branches(
+    prefix: &str,
+    matching_paths: &[String],
+    short: &str,
+) -> Vec<CommunityPackBranch> {
+    let mut has_subdirs = false;
+    for p in matching_paths {
+        if let Some(rest) = p.strip_prefix(prefix)
+            && rest.contains('/')
+        {
+            has_subdirs = true;
+            break;
+        }
+    }
+
+    if has_subdirs {
+        let mut by_subdir: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut flat_files: Vec<String> = Vec::new();
+        for p in matching_paths {
+            let Some(rest) = p.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some((subdir, _)) = rest.split_once('/') {
+                by_subdir
+                    .entry(subdir.to_owned())
+                    .or_default()
+                    .push(p.clone());
+            } else {
+                flat_files.push(p.clone());
+            }
+        }
+
+        let keys: Vec<String> = by_subdir.keys().cloned().collect();
+        let is_author_variants = keys.len() > 1
+            && keys
+                .iter()
+                .all(|k| k.contains('@') && !is_low_efficiency_folder(k));
+        let primary_variant = if is_author_variants {
+            by_subdir
+                .iter()
+                .max_by(|(ka, va), (kb, vb)| va.len().cmp(&vb.len()).then_with(|| kb.cmp(ka)))
+                .map(|(k, _)| k.clone())
+        } else {
+            None
+        };
+
+        let mut branches = Vec::new();
+        for (subdir, mut paths) in by_subdir {
+            paths.sort();
+            let br_label = localize_bgi_branch_name(&subdir, short);
+            let br_default = if let Some(ref primary) = primary_variant {
+                &subdir == primary
+            } else {
+                !is_low_efficiency_folder(&subdir)
+            };
+            let segments: Vec<CommunityPackSegment> = paths
+                .into_iter()
+                .enumerate()
+                .map(|(idx, rel)| make_bgi_segment(rel, idx, short, Some(&br_label), br_default))
+                .collect();
+            let seg_count = segments.len();
+            let effective_default = segments.iter().any(|s| s.default_selected);
+            branches.push(CommunityPackBranch {
+                branch_id: subdir,
+                label: br_label,
+                default_selected: effective_default,
+                segment_count: seg_count,
+                segments,
+            });
+        }
+
+        if is_author_variants {
+            branches.sort_by(|a, b| {
+                b.default_selected
+                    .cmp(&a.default_selected)
+                    .then_with(|| b.segment_count.cmp(&a.segment_count))
+                    .then_with(|| a.label.cmp(&b.label))
+            });
+        }
+
+        if !flat_files.is_empty() {
+            flat_files.sort();
+            let lbl = match short {
+                "vi" => "Chặng chính",
+                "ja" => "メイン区間",
+                _ => "Main Segments",
+            }
+            .to_owned();
+            let segments: Vec<CommunityPackSegment> = flat_files
+                .into_iter()
+                .enumerate()
+                .map(|(idx, rel)| make_bgi_segment(rel, idx, short, None, true))
+                .collect();
+            let seg_count = segments.len();
+            branches.push(CommunityPackBranch {
+                branch_id: "main".to_owned(),
+                label: lbl,
+                default_selected: segments.iter().any(|s| s.default_selected),
+                segment_count: seg_count,
+                segments,
+            });
+        }
+        return branches;
+    }
+
+    // Flat files directly under prefix: group by detected region + separate recovery branch
+    let mut by_group: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for p in matching_paths {
+        let stem = p
+            .rsplit('/')
+            .next()
+            .and_then(|s| s.strip_suffix(".json"))
+            .unwrap_or("segment");
+        let group_key = if is_recovery_filename(stem) {
+            "__recovery__".to_owned()
+        } else if let Some(reg) = detect_region_in_text(stem) {
+            reg.to_owned()
+        } else {
+            "__general__".to_owned()
+        };
+        by_group.entry(group_key).or_default().push(p.clone());
+    }
+
+    let mut branches = Vec::new();
+    for (group_key, mut paths) in by_group {
+        paths.sort();
+        let (br_label, br_default) = if group_key == "__recovery__" {
+            (
+                match short {
+                    "vi" => "Hồi máu (Thất Thiên Thần Tượng)".to_owned(),
+                    "ja" => "七天神像回復 (任意)".to_owned(),
+                    _ => "Statue Healing (Optional)".to_owned(),
+                },
+                false,
+            )
+        } else if group_key == "__general__" {
+            (
+                match short {
+                    "vi" => "Chặng chung".to_owned(),
+                    "ja" => "一般ルート".to_owned(),
+                    _ => "General Segments".to_owned(),
+                },
+                true,
+            )
+        } else {
+            (localize_region_zh(&group_key, short).to_owned(), true)
+        };
+
+        let segments: Vec<CommunityPackSegment> = paths
+            .into_iter()
+            .enumerate()
+            .map(|(idx, rel)| make_bgi_segment(rel, idx, short, Some(&br_label), br_default))
+            .collect();
+        let seg_count = segments.len();
+        branches.push(CommunityPackBranch {
+            branch_id: group_key,
+            label: br_label,
+            default_selected: br_default,
+            segment_count: seg_count,
+            segments,
+        });
+    }
+    branches.sort_by(|a, b| b.default_selected.cmp(&a.default_selected).then_with(|| a.branch_id.cmp(&b.branch_id)));
+    branches
+}
+
+fn default_selected_bgi_paths(branches: &[CommunityPackBranch], all_matching: &[String]) -> Vec<String> {
+    let mut picked: Vec<String> = Vec::new();
+    for br in branches {
+        for seg in &br.segments {
+            if seg.default_selected {
+                picked.push(seg.rel_path.clone());
+            }
+        }
+    }
+    if picked.is_empty() {
+        return all_matching.to_vec();
+    }
+    picked
+}
+
+/// Previews branches and selectable segments of a community route pack (zero raw file downloads).
+pub fn preview_community_pack(
+    cache_dir: &Path,
+    req: &CommunityPreviewRequest,
+) -> CoreResult<CommunityPackPreview> {
+    preview_community_pack_with_endpoints(cache_dir, req, &CommunityEndpoints::default())
+}
+
+fn preview_community_pack_with_endpoints(
+    cache_dir: &Path,
+    req: &CommunityPreviewRequest,
+    endpoints: &CommunityEndpoints,
+) -> CoreResult<CommunityPackPreview> {
+    let short = short_lang(Some(&req.lang));
+    let src = req.source.trim().to_ascii_lowercase();
+    if src != "bettergi" {
+        return Err(CoreError::InvalidArgument(
+            "Segment preview is currently available for BetterGI packs".to_owned(),
+        ));
+    }
+    let info = resolve_bgi_pack_info(&req.pack_id, short)?;
+    let client = build_blocking_client(endpoints.allow_loopback)?;
+    let tree_paths = fetch_bgi_tree_paths(&client, endpoints, cache_dir, req.refresh)?;
+    let mut matching: Vec<String> = tree_paths
+        .into_iter()
+        .filter(|p| p.starts_with(&info.prefix) && p.ends_with(".json"))
+        .collect();
+    matching.sort();
+
+    if matching.is_empty() {
+        return Err(CoreError::InvalidData(format!(
+            "No BetterGI route scripts found under {}",
+            info.prefix
+        )));
+    }
+
+    let title = if let Some(ref item_zh) = info.raw_item_zh {
+        let label_entries =
+            fetch_multilang_label_index(&client, endpoints, cache_dir, short, req.refresh);
+        resolve_bgi_item_label(item_zh, short, &label_entries).display
+    } else {
+        info.title.clone()
+    };
+
+    let branches = build_bgi_branches(&info.prefix, &matching, short);
+    let total_segments: usize = branches.iter().map(|b| b.segment_count).sum();
+    let default_selected_count: usize = branches
+        .iter()
+        .flat_map(|b| b.segments.iter())
+        .filter(|s| s.default_selected)
+        .count();
+
+    let encoded = encode_repo_url_path(&info.prefix);
+    Ok(CommunityPackPreview {
+        pack_id: req.pack_id.clone(),
+        source: "bettergi".to_owned(),
+        title,
+        map_id: req.map_id.filter(|&m| m > 0).unwrap_or(info.default_map),
+        web_url: format!("{}/{encoded}", endpoints.github_web_base.trim_end_matches('/')),
+        total_segments,
+        default_selected_count,
+        branches,
+    })
+}
+
+fn translate_bgi_action_token(tok: &str, short: &str) -> Option<&'static str> {
+    let low = tok.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "walk" => Some(match short {
+            "vi" => "Đi bộ",
+            "ja" => "徒歩",
+            _ => "Walk",
+        }),
+        "run" => Some(match short {
+            "vi" => "Chạy",
+            "ja" => "走る",
+            _ => "Run",
+        }),
+        "dash" => Some(match short {
+            "vi" => "Lướt",
+            "ja" => "ダッシュ",
+            _ => "Dash",
+        }),
+        "fly" => Some(match short {
+            "vi" => "Lượn",
+            "ja" => "滑翔",
+            _ => "Glide",
+        }),
+        "climb" => Some(match short {
+            "vi" => "Leo trèo",
+            "ja" => "登攀",
+            _ => "Climb",
+        }),
+        "swim" => Some(match short {
+            "vi" => "Bơi",
+            "ja" => "泳ぐ",
+            _ => "Swim",
+        }),
+        "fight" | "combat_script" => Some(match short {
+            "vi" => "Đánh quái",
+            "ja" => "戦闘",
+            _ => "Combat",
+        }),
+        "mining" => Some(match short {
+            "vi" => "Đào quặng",
+            "ja" => "採掘",
+            _ => "Mine",
+        }),
+        "investigate" | "pick_around" => Some(match short {
+            "vi" => "Điều tra / Nhặt",
+            "ja" => "調査・回収",
+            _ => "Investigate",
+        }),
+        "nahida_collect" | "hydro_collect" | "anemo_collect" | "electro_collect"
+        | "pyro_collect" => Some(match short {
+            "vi" => "Nhặt nguyên liệu",
+            "ja" => "採取",
+            _ => "Collect",
+        }),
+        "up_down_grab_leaf" => Some(match short {
+            "vi" => "Dùng Ấn Tứ Diệp",
+            "ja" => "クローバーマーク",
+            _ => "Four-Leaf Sigil",
+        }),
+        "exit_and_relogin" | "stop_flying" => None,
+        _ => None,
+    }
+}
+
+fn localized_stop_item_noun(category: &str, pack_title: &str, short: &str) -> String {
+    match category {
+        "artifacts" => match short {
+            "vi" => "Điểm Di Vật".to_owned(),
+            "ja" => "聖遺物ポイント".to_owned(),
+            _ => "Artifact Spot".to_owned(),
+        },
+        "mora" => match short {
+            "vi" => "Điểm Farm Mora".to_owned(),
+            "ja" => "モラ討伐".to_owned(),
+            _ => "Mora Spot".to_owned(),
+        },
+        _ if !pack_title.trim().is_empty() => pack_title.trim().to_owned(),
+        _ => match short {
+            "vi" => "Mục tiêu".to_owned(),
+            "ja" => "目標".to_owned(),
+            _ => "Target".to_owned(),
+        },
+    }
+}
+
+fn localize_bettergi_route_doc(
+    doc: &mut RouteDocument,
+    pack_title: &str,
+    category: &str,
+    short: &str,
+    segment_labels: &[String],
+    db: Option<&MultimapDb>,
+) {
+    let tp_label = match short {
+        "vi" => "Điểm Dịch Chuyển",
+        "ja" => "ワープポイント",
+        _ => "Teleport Waypoint",
+    };
+    let wp_label = match short {
+        "vi" => "Điểm dẫn hướng",
+        "ja" => "経路ポイント",
+        _ => "Path Waypoint",
+    };
+    let item_noun = localized_stop_item_noun(category, pack_title, short);
+    let map_id = doc.map_id;
+    let map_fallback = HoYoLABLabelCatalog::get_map_name(map_id, Some(short), &doc.map_name);
+
+    let mut sec_collectible_counter = 0usize;
+    for (sec_idx, sec) in doc.sections.iter_mut().enumerate() {
+        let anchor_area = sec
+            .anchor_teleport
+            .as_ref()
+            .and_then(|a| a.point_id.as_deref())
+            .and_then(|pid| pid.parse::<i64>().ok())
+            .and_then(|wp_id| {
+                db.and_then(|d| d.waypoints_for_map(map_id).iter().find(|w| w.id == wp_id))
+            })
+            .and_then(|wp| HoYoLABLabelCatalog::known_area_name(wp.area_id, Some(short)));
+
+        let floor_label = sec
+            .anchor_teleport
+            .as_ref()
+            .filter(|a| a.is_underground && !a.floor_name.is_empty())
+            .map(|a| a.floor_name.clone())
+            .or_else(|| {
+                sec.stops
+                    .iter()
+                    .find(|s| s.is_underground && !s.floor_name.is_empty())
+                    .map(|s| s.floor_name.clone())
+            });
+
+        let c_count = sec.collectible_count();
+        let base_label = segment_labels
+            .get(sec_idx)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                let area = anchor_area.unwrap_or(map_fallback.as_str());
+                match short {
+                    "vi" => format!("Chặng {} · {area} · {c_count} điểm", sec_idx + 1),
+                    "ja" => format!("区間 {} · {area} · {c_count}ヶ所", sec_idx + 1),
+                    _ => format!("Section {} · {area} · {c_count} spots", sec_idx + 1),
+                }
+            });
+
+        let mut clean_sec_name = base_label;
+        if let Some(area) = anchor_area
+            && !clean_sec_name.contains(area)
+            && !clean_sec_name.contains("Mondstadt")
+            && !clean_sec_name.contains("Liyue")
+            && !clean_sec_name.contains("Inazuma")
+            && !clean_sec_name.contains("Sumeru")
+            && !clean_sec_name.contains("Fontaine")
+            && !clean_sec_name.contains("Natlan")
+            && !clean_sec_name.contains("Nod-Krai")
+        {
+            clean_sec_name = format!("{clean_sec_name} ({area})");
+        }
+        if let Some(fl) = floor_label
+            && (short == "ja" || !contains_cjk(&fl))
+            && !clean_sec_name.contains(&fl)
+        {
+            clean_sec_name = format!("{clean_sec_name} · {fl}");
+        }
+        sec.name = clean_sec_name;
+
+        for stop in &mut sec.stops {
+            match stop.kind {
+                RouteStopKind::Teleport => {
+                    if stop.name.trim().is_empty()
+                        || stop.name == "Teleport Waypoint"
+                        || contains_cjk(&stop.name)
+                    {
+                        stop.name = tp_label.to_owned();
+                    }
+                }
+                RouteStopKind::Collectible => {
+                    sec_collectible_counter += 1;
+                    stop.name = format!("{item_noun} #{sec_collectible_counter}");
+                }
+                RouteStopKind::Waypoint => {
+                    stop.name = wp_label.to_owned();
+                }
+            }
+
+            if !stop.note.trim().is_empty() {
+                let mut translated_parts: Vec<&'static str> = Vec::new();
+                for part in stop.note.split('·') {
+                    if let Some(lbl) = translate_bgi_action_token(part, short)
+                        && !translated_parts.contains(&lbl)
+                    {
+                        translated_parts.push(lbl);
+                    }
+                }
+                stop.note = translated_parts.join(" · ");
+            }
+        }
+    }
+}
+
+fn update_download_progress(
+    registry: Option<&DownloadProgressRegistry>,
+    progress: CommunityDownloadProgress,
+) {
+    let Some(reg) = registry else {
+        return;
+    };
+    let jid = progress.job_id.trim();
+    if jid.is_empty() {
+        return;
+    }
+    let jid_owned = jid.to_owned();
+    if let Ok(mut guard) = reg.lock() {
+        guard.insert(jid_owned.clone(), progress);
+        if guard.len() > 32 {
+            let remove_keys: Vec<String> = guard
+                .iter()
+                .filter(|(k, v)| v.finished && k.as_str() != jid_owned.as_str())
+                .map(|(k, _)| k.clone())
+                .take(16)
+                .collect();
+            for k in remove_keys {
+                guard.remove(&k);
+            }
+        }
+    }
+}
+
+/// Downloads and parses a community route pack on demand (never static).
+pub fn download_community_route(
+    cache_dir: &Path,
+    req: &CommunityDownloadRequest,
+    db: Option<&MultimapDb>,
+) -> CoreResult<RouteDocument> {
+    download_community_route_detailed(cache_dir, req, db, None).map(|o| o.doc)
+}
+
+/// Downloads and parses a community route pack with live progress reporting and truncation metadata.
+pub fn download_community_route_detailed(
+    cache_dir: &Path,
+    req: &CommunityDownloadRequest,
+    db: Option<&MultimapDb>,
+    progress: Option<&DownloadProgressRegistry>,
+) -> CoreResult<CommunityDownloadOutcome> {
+    download_community_route_with_endpoints(
+        cache_dir,
+        req,
+        db,
+        &CommunityEndpoints::default(),
+        progress,
+    )
+}
+
+fn download_community_route_with_endpoints(
+    cache_dir: &Path,
+    req: &CommunityDownloadRequest,
+    db: Option<&MultimapDb>,
+    endpoints: &CommunityEndpoints,
+    progress: Option<&DownloadProgressRegistry>,
+) -> CoreResult<CommunityDownloadOutcome> {
+    let src = req.source.trim().to_ascii_lowercase();
+    let short = short_lang(Some(&req.lang));
+    let h_lang = if src == "bettergi" {
+        short
+    } else {
+        normalize_hoyolab_lang(&req.lang)
+    };
+    let req_map = req.map_id.filter(|&m| m > 0).unwrap_or(2);
+    let cache_key_map = if src == "bettergi" {
+        req.map_id.filter(|&m| m > 0).unwrap_or_else(|| {
+            resolve_bgi_pack_info(&req.pack_id, short)
+                .map(|i| i.default_map)
+                .unwrap_or(2)
+        })
+    } else {
+        req_map
+    };
+
+    let job_id = req.job_id.as_deref();
+    let initial_title = req
+        .title_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&req.pack_id);
+
+    let cache_fname =
+        download_cache_filename(&src, &req.pack_id, cache_key_map, h_lang, &req.selected_paths);
+    if !req.refresh
+        && let Some(cached_val) = read_disk_cache(cache_dir, &cache_fname, CACHE_TTL_SECS)
+        && let Ok(mut doc) = GhRouteJsonAdapter.parse(&cached_val, db)
+    {
+        if let Some(title) = req.title_override.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            doc.title = title.to_owned();
+        }
+        let secs = doc.sections.len();
+        update_download_progress(
+            progress,
+            CommunityDownloadProgress {
+                job_id: job_id.unwrap_or_default().to_owned(),
+                title: doc.title.clone(),
+                done: secs,
+                total: secs,
+                phase: "done".to_owned(),
+                finished: true,
+                error: None,
+            },
+        );
+        return Ok(CommunityDownloadOutcome {
+            doc,
+            downloaded_files: secs,
+            total_selected_files: secs,
+            truncated_files: 0,
+        });
+    }
+
+    update_download_progress(
+        progress,
+        CommunityDownloadProgress {
+            job_id: job_id.unwrap_or_default().to_owned(),
+            title: initial_title.to_owned(),
+            done: 0,
+            total: 1,
+            phase: "tree".to_owned(),
+            finished: false,
+            error: None,
+        },
+    );
+
+    let client = match build_blocking_client(endpoints.allow_loopback) {
+        Ok(c) => c,
+        Err(e) => {
+            update_download_progress(
+                progress,
+                CommunityDownloadProgress {
+                    job_id: job_id.unwrap_or_default().to_owned(),
+                    title: initial_title.to_owned(),
+                    done: 0,
+                    total: 1,
+                    phase: "error".to_owned(),
+                    finished: true,
+                    error: Some(e.to_string()),
+                },
+            );
+            return Err(e);
+        }
+    };
+
+    let mut downloaded_files = 1usize;
+    let mut total_selected_files = 1usize;
+    let mut truncated_files = 0usize;
+
+    let doc_res: CoreResult<RouteDocument> = match src.as_str() {
+        "hoyolab" => {
+            let (raw_path_id, raw_share_id) = match req.pack_id.split_once('|') {
+                Some((p, s)) => (p.trim(), s.trim()),
+                None => ("", req.pack_id.trim()),
+            };
+            if !raw_path_id.is_empty() && !is_safe_remote_id(raw_path_id) {
+                return Err(CoreError::InvalidArgument("Invalid HoYoLAB path_id".to_owned()));
+            }
+            if !is_safe_remote_id(raw_share_id) {
+                return Err(CoreError::InvalidArgument("Invalid HoYoLAB share_id".to_owned()));
+            }
+            let url = format!(
+                "{}/v2/map/spot_kind/get_share_map_spots?app_sn=ys_obc&lang={h_lang}",
+                endpoints.hoyolab_api_base.trim_end_matches('/')
+            );
+            let body = json!({
+                "share_id": raw_share_id,
+                "path_id": raw_path_id,
+                "map_id": req_map,
+                "share_type": "path"
+            });
+            let resp = http_post_json(
+                &client,
+                &url,
+                hoyolab_headers(true),
+                &body,
+                MAX_JSON_BYTES,
+                endpoints.allow_loopback,
+            )?;
+            let retcode = resp.get("retcode").and_then(Value::as_i64).unwrap_or(-1);
+            if retcode != 0 {
+                let msg = resp
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("HoYoLAB error");
+                return Err(CoreError::Sync(format!(
+                    "HoYoLAB share spots retcode {retcode}: {msg}"
+                )));
+            }
+            let mut parsed = HoYoLabRouteAdapter.parse(&resp, db)?;
+            if parsed.source.share_url.is_none()
+                && let Some(su) = req.share_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                parsed.source.share_url = Some(su.to_owned());
+            }
+            if parsed.source.path_id.is_none() && !raw_path_id.is_empty() {
+                parsed.source.path_id = Some(raw_path_id.to_owned());
+            }
+            Ok(parsed)
+        }
+        "bettergi" => {
+            let info = resolve_bgi_pack_info(&req.pack_id, short)?;
+            let tree_paths = fetch_bgi_tree_paths(&client, endpoints, cache_dir, req.refresh)?;
+            let mut all_under_prefix: Vec<String> = tree_paths
+                .into_iter()
+                .filter(|p| p.starts_with(&info.prefix) && p.ends_with(".json"))
+                .collect();
+            all_under_prefix.sort();
+
+            if all_under_prefix.is_empty() {
+                return Err(CoreError::InvalidData(format!(
+                    "No BetterGI route scripts found under {}",
+                    info.prefix
+                )));
+            }
+
+            let pack_title = if let Some(ref item_zh) = info.raw_item_zh {
+                if let Some(ov) = req
+                    .title_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    ov.to_owned()
+                } else {
+                    let entries =
+                        fetch_multilang_label_index(&client, endpoints, cache_dir, short, false);
+                    resolve_bgi_item_label(item_zh, short, &entries).display
+                }
+            } else {
+                info.title.clone()
+            };
+
+            let branches = build_bgi_branches(&info.prefix, &all_under_prefix, short);
+            let segment_label_map: HashMap<String, String> = branches
+                .iter()
+                .flat_map(|b| b.segments.iter())
+                .map(|s| (s.rel_path.clone(), s.label.clone()))
+                .collect();
+
+            let mut matching: Vec<String> = if !req.selected_paths.is_empty() {
+                let allowed_set: HashSet<&str> =
+                    all_under_prefix.iter().map(String::as_str).collect();
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for raw in &req.selected_paths {
+                    let p = raw.trim();
+                    if p.is_empty()
+                        || p.contains("..")
+                        || p.contains('\\')
+                        || p.chars().any(|c| c.is_control())
+                        || !p.starts_with(&info.prefix)
+                        || !p.ends_with(".json")
+                        || !allowed_set.contains(p)
+                    {
+                        return Err(CoreError::InvalidArgument(format!(
+                            "Invalid selected segment path: {p}"
+                        )));
+                    }
+                    if seen.insert(p.to_owned()) {
+                        out.push(p.to_owned());
+                    }
+                }
+                if out.is_empty() {
+                    return Err(CoreError::InvalidArgument(
+                        "No valid route segments selected".to_owned(),
+                    ));
+                }
+                out
+            } else {
+                default_selected_bgi_paths(&branches, &all_under_prefix)
+            };
+
+            total_selected_files = matching.len();
+            let file_cap = if req.max_files == 0 {
+                DEFAULT_MAX_BGI_FILES
+            } else {
+                req.max_files.clamp(1, HARD_MAX_BGI_FILES)
+            };
+            if matching.len() > file_cap {
+                truncated_files = matching.len() - file_cap;
+                matching.truncate(file_cap);
+            }
+
+            let total_files = matching.len();
+            update_download_progress(
+                progress,
+                CommunityDownloadProgress {
+                    job_id: job_id.unwrap_or_default().to_owned(),
+                    title: pack_title.clone(),
+                    done: 0,
+                    total: total_files,
+                    phase: "downloading".to_owned(),
+                    finished: false,
+                    error: None,
+                },
+            );
+
+            let mut headers = HeaderMap::new();
+            headers.insert(USER_AGENT, HeaderValue::from_static(COMMUNITY_UA));
+            headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+
+            let slots: Vec<Mutex<Option<CoreResult<Value>>>> =
+                (0..total_files).map(|_| Mutex::new(None)).collect();
+            let next_idx = AtomicUsize::new(0);
+            let done_count = AtomicUsize::new(0);
+            let workers = PARALLEL_DOWNLOAD_THREADS.min(total_files).max(1);
+
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let cli = client.clone();
+                    let hdrs = headers.clone();
+                    let raw_base = endpoints.github_raw_base.trim_end_matches('/');
+                    let allow_lb = endpoints.allow_loopback;
+                    let matching_ref = &matching;
+                    let slots_ref = &slots;
+                    let next_ref = &next_idx;
+                    let done_ref = &done_count;
+                    let pack_title_ref = &pack_title;
+                    scope.spawn(move || {
+                        loop {
+                            let i = next_ref.fetch_add(1, AtomicOrdering::Relaxed);
+                            if i >= matching_ref.len() {
+                                break;
+                            }
+                            let rel = &matching_ref[i];
+                            let raw_cache_fname = raw_bgi_cache_filename(rel);
+                            let val_res = if !req.refresh
+                                && let Some(cached) =
+                                    read_disk_cache(cache_dir, &raw_cache_fname, CACHE_TTL_SECS)
+                            {
+                                Ok(cached)
+                            } else {
+                                let raw_url = format!(
+                                    "{raw_base}/{}",
+                                    encode_repo_url_path(rel)
+                                );
+                                match http_get_json(
+                                    &cli,
+                                    &raw_url,
+                                    hdrs.clone(),
+                                    MAX_JSON_BYTES,
+                                    allow_lb,
+                                ) {
+                                    Ok(v) => {
+                                        write_disk_cache(cache_dir, &raw_cache_fname, &v);
+                                        Ok(v)
+                                    }
+                                    Err(e) => Err(map_github_error(e)),
+                                }
+                            };
+                            if let Ok(mut g) = slots_ref[i].lock() {
+                                *g = Some(val_res);
+                            }
+                            let cur_done = done_ref.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+                            update_download_progress(
+                                progress,
+                                CommunityDownloadProgress {
+                                    job_id: job_id.unwrap_or_default().to_owned(),
+                                    title: pack_title_ref.clone(),
+                                    done: cur_done,
+                                    total: total_files,
+                                    phase: "downloading".to_owned(),
+                                    finished: false,
+                                    error: None,
+                                },
+                            );
+                        }
+                    });
+                }
+            });
+
+            let mut parsed_docs: Vec<RouteDocument> = Vec::new();
+            let mut per_section_labels: Vec<String> = Vec::new();
+            let mut map_counts: HashMap<i32, usize> = HashMap::new();
+            let mut approx_stops = 0usize;
+            let mut first_rate_err: Option<CoreError> = None;
+
+            for (idx, rel) in matching.iter().enumerate() {
+                let slot_res = slots[idx]
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take());
+                let val = match slot_res {
+                    Some(Ok(v)) => v,
+                    Some(Err(e)) => {
+                        if first_rate_err.is_none() && is_github_rate_limit_err(&e) {
+                            first_rate_err = Some(e);
+                        }
+                        continue;
+                    }
+                    None => continue,
+                };
+                if let Ok(d) = BetterGiRouteAdapter.parse(&val, db) {
+                    let seg_stop_count: usize = d.sections.iter().map(|s| s.stops.len()).sum();
+                    if approx_stops + seg_stop_count > MAX_ROUTE_NODES {
+                        break;
+                    }
+                    let base_seg_lbl = segment_label_map
+                        .get(rel)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            let stem = rel
+                                .rsplit('/')
+                                .next()
+                                .and_then(|f| f.strip_suffix(".json"))
+                                .unwrap_or("segment");
+                            localize_segment_label(stem, idx + 1, short, None)
+                        });
+                    approx_stops += seg_stop_count;
+                    *map_counts.entry(d.map_id).or_insert(0) += 1;
+                    let sub_count = d.sections.len();
+                    for sub_i in 0..sub_count {
+                        if sub_count == 1 {
+                            per_section_labels.push(base_seg_lbl.clone());
+                        } else {
+                            per_section_labels.push(format!("{base_seg_lbl} ({}/{sub_count})", sub_i + 1));
+                        }
+                    }
+                    parsed_docs.push(d);
+                }
+            }
+
+            if parsed_docs.is_empty() {
+                if let Some(rate_err) = first_rate_err {
+                    return Err(rate_err);
+                }
+                return Err(CoreError::InvalidData(format!(
+                    "No valid BetterGI pathing scripts decoded in {}",
+                    info.prefix
+                )));
+            }
+
+            downloaded_files = parsed_docs.len();
+            let target_map = req.map_id.filter(|&m| m > 0).unwrap_or_else(|| {
+                if map_counts.contains_key(&info.default_map) {
+                    info.default_map
+                } else {
+                    map_counts
+                        .into_iter()
+                        .max_by_key(|(_, c)| *c)
+                        .map(|(m, _)| m)
+                        .unwrap_or(2)
+                }
+            });
+
+            // Keep only section labels belonging to `target_map` (matching merge_route_documents filter)
+            let mut filtered_labels: Vec<String> = Vec::new();
+            let mut label_cursor = 0usize;
+            for d in &parsed_docs {
+                let sec_len = d.sections.len();
+                if d.map_id == target_map && !d.sections.is_empty() {
+                    filtered_labels.extend(
+                        per_section_labels[label_cursor..label_cursor + sec_len].iter().cloned(),
+                    );
+                }
+                label_cursor += sec_len;
+            }
+
+            let mut merged = merge_route_documents(&pack_title, parsed_docs, Some(target_map), db)?;
+            localize_bettergi_route_doc(
+                &mut merged,
+                &pack_title,
+                &info.category,
+                short,
+                &filtered_labels,
+                db,
+            );
+            merged.source.path_id = Some(req.pack_id.clone());
+            merged.source.share_url = Some(format!(
+                "{}/{}",
+                endpoints.github_web_base.trim_end_matches('/'),
+                encode_repo_url_path(&info.prefix)
+            ));
+            Ok(merged)
+        }
+        _ => Err(CoreError::InvalidArgument(format!(
+            "Unsupported community route source '{}'",
+            req.source
+        ))),
+    };
+
+    let mut doc = match doc_res {
+        Ok(d) => d,
+        Err(e) => {
+            update_download_progress(
+                progress,
+                CommunityDownloadProgress {
+                    job_id: job_id.unwrap_or_default().to_owned(),
+                    title: initial_title.to_owned(),
+                    done: 0,
+                    total: total_selected_files,
+                    phase: "error".to_owned(),
+                    finished: true,
+                    error: Some(e.to_string()),
+                },
+            );
+            return Err(e);
+        }
+    };
+
+    if let Ok(val) = doc.to_value() {
+        write_disk_cache(cache_dir, &cache_fname, &val);
+    }
+
+    if let Some(title) = req.title_override.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        doc.title = title.to_owned();
+    }
+    doc.normalize_and_enrich(db);
+    update_download_progress(
+        progress,
+        CommunityDownloadProgress {
+            job_id: job_id.unwrap_or_default().to_owned(),
+            title: doc.title.clone(),
+            done: downloaded_files,
+            total: total_selected_files,
+            phase: "done".to_owned(),
+            finished: true,
+            error: None,
+        },
+    );
+    Ok(CommunityDownloadOutcome {
+        doc,
+        downloaded_files,
+        total_selected_files,
+        truncated_files,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assert_test_listener;
+    use std::io::Write as _;
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(label: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "gh_net_comm_routes_{label}_{}_{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn spawn_mock_http<F>(handler: F) -> (String, Arc<AtomicUsize>, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static,
+    {
+        assert_test_listener("127.0.0.1", 0, 8765);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock");
+        listener.set_nonblocking(false).ok();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let target = parts.next().unwrap_or("/");
+                if method == "GET" && target == "/__stop" {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                    break;
+                }
+                hits_bg.fetch_add(1, Ordering::Relaxed);
+                let body_part = req_str.split("\r\n\r\n").nth(1).unwrap_or("");
+                let (code, json_body) = handler(target, body_part);
+                let payload = json_body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), hits, handle)
+    }
+
+    fn stop_mock(base: &str, handle: std::thread::JoinHandle<()>) {
+        let _ = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap()
+            .get(format!("{base}/__stop"))
+            .send();
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn url_allowlist_blocks_ssrf_http_wrong_host_and_traversal() {
+        assert!(is_allowed_community_url(
+            "https://sg-public-api.hoyolab.com/common/map_user/ys_obc/v2/map/get_recommend_path?map_id=2",
+            false
+        ));
+        assert!(is_allowed_community_url(
+            "https://raw.githubusercontent.com/babalae/bettergi-scripts-list/main/repo/pathing/a.json",
+            false
+        ));
+        assert!(is_allowed_community_url(
+            "https://api.github.com/repos/babalae/bettergi-scripts-list/git/trees/main?recursive=1",
+            false
+        ));
+
+        // Disallowed hosts, schemes, userinfo, traversal
+        assert!(!is_allowed_community_url("http://sg-public-api.hoyolab.com/common/map_user/ys_obc/v2/map/get_recommend_path", false));
+        assert!(!is_allowed_community_url("http://127.0.0.1:8765/shutdown", false));
+        assert!(!is_allowed_community_url("http://169.254.169.254/latest/meta-data", false));
+        assert!(!is_allowed_community_url("https://raw.githubusercontent.com/other/repo/main/x.json", false));
+        assert!(!is_allowed_community_url("https://raw.githubusercontent.com/babalae/bettergi-scripts-list/main/../../etc/passwd", false));
+        assert!(!is_allowed_community_url("https://user:pass@api.github.com/repos/babalae/bettergi-scripts-list/git/trees/main", false));
+    }
+
+    #[test]
+    fn percent_encode_preserves_slashes_and_encodes_utf8_cjk() {
+        let encoded = encode_repo_url_path("repo/js/AutoArtifacts_A_B_Extra/assets/狗粮A线@Yang-z/spot 1.json");
+        assert_eq!(
+            encoded,
+            "repo/js/AutoArtifacts_A_B_Extra/assets/%E7%8B%97%E7%B2%AEA%E7%BA%BF@Yang-z/spot%201.json"
+        );
+    }
+
+    #[test]
+    fn offline_bettergi_pack_download_merge_and_cache_hit() {
+        let tmp = TempTestDir::new("bgi");
+        let (base, hits, handle) = spawn_mock_http(|target, _| {
+            if target.contains("/git/trees/main") {
+                return (
+                    200,
+                    json!({
+                        "truncated": false,
+                        "tree": [
+                            { "type": "blob", "path": "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮A线@Yang-z/a1.json" },
+                            { "type": "blob", "path": "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮A线@Yang-z/a2.json" }
+                        ]
+                    }),
+                );
+            }
+            if target.ends_with("/a1.json") {
+                return (
+                    200,
+                    json!({
+                        "info": { "name": "Art Spot 1", "author": "Yang-z", "map_name": "Teyvat" },
+                        "positions": [
+                            { "x": -100.0, "y": 200.0, "type": "teleport" },
+                            { "x": -130.0, "y": 220.0, "type": "target", "action": "investigate" }
+                        ]
+                    }),
+                );
+            }
+            if target.ends_with("/a2.json") {
+                return (
+                    200,
+                    json!({
+                        "info": { "name": "Art Spot 2", "author": "Yang-z", "map_name": "Teyvat" },
+                        "positions": [
+                            { "x": -500.0, "y": 400.0, "type": "teleport" },
+                            { "x": -540.0, "y": 420.0, "type": "path" }
+                        ]
+                    }),
+                );
+            }
+            (404, json!({"error": "not found"}))
+        });
+
+        let endpoints = CommunityEndpoints {
+            hoyolab_api_base: format!("{base}/hl"),
+            hoyolab_static_base: format!("{base}/hl"),
+            github_api_base: format!("{base}/gh"),
+            github_raw_base: format!("{base}/raw"),
+            github_web_base: format!("{base}/web"),
+            allow_loopback: true,
+        };
+
+        let out = download_community_route_with_endpoints(
+            tmp.path(),
+            &CommunityDownloadRequest {
+                source: "bettergi".to_owned(),
+                pack_id: "bgi_artifacts_a".to_owned(),
+                map_id: Some(2),
+                ..Default::default()
+            },
+            None,
+            &endpoints,
+            None,
+        )
+        .expect("offline bgi download");
+        let doc = out.doc;
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.total_collectibles(), 2);
+        let hits_after_first = hits.load(Ordering::Relaxed);
+        assert_eq!(hits_after_first, 3); // tree + a1 + a2
+
+        // Second call must hit disk cache with zero HTTP calls
+        let cached = download_community_route_with_endpoints(
+            tmp.path(),
+            &CommunityDownloadRequest {
+                source: "bettergi".to_owned(),
+                pack_id: "bgi_artifacts_a".to_owned(),
+                map_id: Some(2),
+                ..Default::default()
+            },
+            None,
+            &endpoints,
+            None,
+        )
+        .expect("cache hit");
+        assert_eq!(cached.doc.sections.len(), 2);
+        assert_eq!(hits.load(Ordering::Relaxed), hits_after_first);
+
+        stop_mock(&base, handle);
+    }
+
+    #[test]
+    fn offline_hoyolab_recommend_catalog_and_post_detail_parse() {
+        let tmp = TempTestDir::new("hl");
+        let (base, hits, handle) = spawn_mock_http(|target, body| {
+            if target.contains("/v2/map/get_recommend_path") {
+                return (
+                    200,
+                    json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {
+                            "list": [
+                                {
+                                    "path_id": "p123",
+                                    "path_name": "Starfell Route",
+                                    "content": "Mora & Fodder * 12",
+                                    "point_cnt_without_trans": 12,
+                                    "url": "https://act.hoyolab.com/ys/app/interactive-map/index.html#/map/2?share_id=sid999&share_type=path"
+                                }
+                            ]
+                        }
+                    }),
+                );
+            }
+            if target.contains("/v2/map/spot_kind/get_share_map_spots") {
+                assert!(body.contains("sid999") && body.contains("p123"));
+                return (
+                    200,
+                    json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {
+                            "path": {
+                                "name": "Starfell Route",
+                                "sections": [{
+                                    "name": "Part 1",
+                                    "system_points": [
+                                        { "id": 1001, "label_id": 3, "x_pos": 10.0, "y_pos": 20.0 },
+                                        { "id": 1002, "label_id": 17, "x_pos": 40.0, "y_pos": 50.0, "point_name": "Chest" }
+                                    ],
+                                    "relations": [
+                                        { "point1": { "id": 1001, "point_type": 1 }, "point2": { "id": 1002, "point_type": 1 } }
+                                    ]
+                                }]
+                            }
+                        }
+                    }),
+                );
+            }
+            (404, json!({"retcode": -1}))
+        });
+
+        let endpoints = CommunityEndpoints {
+            hoyolab_api_base: format!("{base}/hl"),
+            hoyolab_static_base: format!("{base}/hl"),
+            github_api_base: format!("{base}/gh"),
+            github_raw_base: format!("{base}/raw"),
+            github_web_base: format!("{base}/web"),
+            allow_loopback: true,
+        };
+
+        let cat = fetch_community_catalog_with_endpoints(
+            tmp.path(),
+            &CommunityCatalogRequest {
+                source: "hoyolab".to_owned(),
+                map_id: Some(2),
+                lang: "vi".to_owned(),
+                ..Default::default()
+            },
+            &endpoints,
+        )
+        .expect("hoyolab catalog");
+        assert_eq!(cat.packs.len(), 1);
+        assert_eq!(cat.packs[0].pack_id, "p123|sid999");
+
+        let out = download_community_route_with_endpoints(
+            tmp.path(),
+            &CommunityDownloadRequest {
+                source: "hoyolab".to_owned(),
+                pack_id: "p123|sid999".to_owned(),
+                map_id: Some(2),
+                lang: "vi".to_owned(),
+                share_url: cat.packs[0].share_url.clone(),
+                ..Default::default()
+            },
+            None,
+            &endpoints,
+            None,
+        )
+        .expect("hoyolab route download");
+        let doc = out.doc;
+        assert_eq!(doc.source.provider, "hoyolab");
+        assert_eq!(doc.total_collectibles(), 1);
+        assert!(hits.load(Ordering::Relaxed) >= 2);
+
+        stop_mock(&base, handle);
+    }
+
+    #[test]
+    fn multilingual_catalog_label_tree_search_preview_and_parallel_localized_download() {
+        let tmp = TempTestDir::new("multilang");
+        let (base, _hits, handle) = spawn_mock_http(|target, _| {
+            if target.contains("/git/trees/main") {
+                return (
+                    200,
+                    json!({
+                        "truncated": false,
+                        "tree": [
+                            { "type": "blob", "path": "repo/pathing/地方特产/蒙德/蒲公英籽/蒲公英籽@Alice/01-蒙德-蒲公英籽-9个.json" },
+                            { "type": "blob", "path": "repo/pathing/地方特产/蒙德/蒲公英籽/蒲公英籽@Alice/02-蒙德-蒲公英籽-6个.json" },
+                            { "type": "blob", "path": "repo/pathing/地方特产/蒙德/蒲公英籽/蒲公英籽@Bob/01-蒙德-蒲公英籽-4个.json" },
+                            { "type": "blob", "path": "repo/pathing/地方特产/挪德卡莱/冬凌草/01-挪德卡莱-冬凌草-5个.json" },
+                            { "type": "blob", "path": "repo/pathing/敌人与魔物/飘浮灵/01-稻妻-飘浮灵-8只.json" },
+                            { "type": "blob", "path": "repo/pathing/矿物/水晶块/01-璃月-水晶块-12个.json" },
+                            { "type": "blob", "path": "repo/pathing/锄地专区/精英400@汐/0-传奇/01-传奇-6个.json" },
+                            { "type": "blob", "path": "repo/pathing/锄地专区/精英400@汐/3-低效/99-低效-2个.json" },
+                            { "type": "blob", "path": "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮A线@Yang-z/（恢复）狗粮-璃月.json" },
+                            { "type": "blob", "path": "repo/js/AutoArtifacts_A_B_Extra/assets/狗粮A线@Yang-z/狗粮-枫丹-苍晶区-9个.json" }
+                        ]
+                    }),
+                );
+            }
+            if target.contains("/v1/map/label/tree") {
+                if target.contains("lang=zh-cn") {
+                    return (
+                        200,
+                        json!({
+                            "retcode": 0,
+                            "data": {
+                                "tree": [
+                                    { "id": 100, "name": "特产", "children": [
+                                        { "id": 101, "name": "蒲公英籽", "icon": "https://upload-os-bbs.hoyolab.com/dandelion.png" },
+                                        { "id": 102, "name": "冬凌草", "icon": "https://upload-os-bbs.hoyolab.com/winter_icelea.png" }
+                                    ]},
+                                    { "id": 200, "name": "矿物", "children": [
+                                        { "id": 201, "name": "水晶块", "icon": "https://upload-os-bbs.hoyolab.com/crystal.png" }
+                                    ]}
+                                ]
+                            }
+                        }),
+                    );
+                }
+                if target.contains("lang=vi-vn") {
+                    return (
+                        200,
+                        json!({
+                            "retcode": 0,
+                            "data": {
+                                "tree": [
+                                    { "id": 101, "name": "Hạt Bồ Công Anh", "icon": "https://upload-os-bbs.hoyolab.com/dandelion.png" },
+                                    { "id": 102, "name": "Thảo Băng Đông", "icon": "https://upload-os-bbs.hoyolab.com/winter_icelea.png" },
+                                    { "id": 201, "name": "Mảnh Pha Lê" }
+                                ]
+                            }
+                        }),
+                    );
+                }
+                if target.contains("lang=ja-jp") {
+                    return (
+                        200,
+                        json!({
+                            "retcode": 0,
+                            "data": {
+                                "tree": [
+                                    { "id": 101, "name": "蒲公英の種", "icon": "https://upload-os-bbs.hoyolab.com/dandelion.png" },
+                                    { "id": 201, "name": "水晶の塊" }
+                                ]
+                            }
+                        }),
+                    );
+                }
+                return (
+                    200,
+                    json!({
+                        "retcode": 0,
+                        "data": {
+                            "tree": [
+                                { "id": 101, "name": "Dandelion Seed", "icon": "https://upload-os-bbs.hoyolab.com/dandelion.png" },
+                                { "id": 102, "name": "Winter Icelea" },
+                                { "id": 201, "name": "Crystal Chunk" }
+                            ]
+                        }
+                    }),
+                );
+            }
+            if target.contains("/v2/map/get_recommend_path") {
+                return (200, json!({ "retcode": 0, "data": { "list": [] } }));
+            }
+            if target.ends_with(".json") {
+                return (
+                    200,
+                    json!({
+                        "info": { "name": "01-枫丹-苍晶区-9个", "author": "Test", "map_name": "Teyvat" },
+                        "positions": [
+                            { "x": -100.0, "y": 200.0, "type": "teleport", "move_mode": "walk" },
+                            { "x": -140.0, "y": 230.0, "type": "target", "action": "nahida_collect", "move_mode": "fly" }
+                        ]
+                    }),
+                );
+            }
+            (404, json!({}))
+        });
+
+        let endpoints = CommunityEndpoints {
+            hoyolab_api_base: format!("{base}/hl"),
+            hoyolab_static_base: format!("{base}/hl"),
+            github_api_base: format!("{base}/gh"),
+            github_raw_base: format!("{base}/raw"),
+            github_web_base: format!("{base}/web"),
+            allow_loopback: true,
+        };
+
+        // 1. Depth-4 specialties & map_id 40 for Nod-Krai + icon + localization
+        let vi_specs = fetch_community_catalog_with_endpoints(
+            tmp.path(),
+            &CommunityCatalogRequest {
+                source: "bettergi".to_owned(),
+                category: "specialties".to_owned(),
+                map_id: Some(0),
+                lang: "vi".to_owned(),
+                ..Default::default()
+            },
+            &endpoints,
+        )
+        .expect("vi specialties");
+        assert_eq!(vi_specs.packs.len(), 2);
+        let dand = vi_specs
+            .packs
+            .iter()
+            .find(|p| p.orig_title == "蒲公英籽")
+            .expect("dandelion pack");
+        assert_eq!(dand.title, "Hạt Bồ Công Anh");
+        assert_eq!(dand.icon_url, "https://upload-os-bbs.hoyolab.com/dandelion.png");
+        let winter = vi_specs
+            .packs
+            .iter()
+            .find(|p| p.orig_title == "冬凌草")
+            .expect("winter icelea pack");
+        assert_eq!(winter.map_id, 40, "Nod-Krai specialty should report map_id=40");
+
+        // 2. Monster category & shorthand translation
+        let en_mobs = fetch_community_catalog_with_endpoints(
+            tmp.path(),
+            &CommunityCatalogRequest {
+                source: "bettergi".to_owned(),
+                category: "monsters".to_owned(),
+                lang: "en".to_owned(),
+                ..Default::default()
+            },
+            &endpoints,
+        )
+        .expect("en monsters");
+        assert_eq!(en_mobs.packs.len(), 1);
+        assert_eq!(en_mobs.packs[0].title, "Specter");
+
+        // 3. Multilingual search: tdv, tdb (typo), bo cong anh (no diacritics), dandelion (EN inside VI), 聖遺物 (JA), specter
+        for (lang, q, expected_cat) in [
+            ("vi", "tdv", "artifacts"),
+            ("vi", "tdb", "artifacts"),
+            ("vi", "bo cong anh", "specialties"),
+            ("vi", "dandelion", "specialties"),
+            ("ja", "聖遺物", "artifacts"),
+            ("ja", "せいいぶつ", "artifacts"),
+            ("en", "specter", "monsters"),
+            ("vi", "mora", "mora"),
+        ] {
+            let res = fetch_community_catalog_with_endpoints(
+                tmp.path(),
+                &CommunityCatalogRequest {
+                    source: "all".to_owned(),
+                    category: "all".to_owned(),
+                    map_id: Some(0),
+                    lang: lang.to_owned(),
+                    query: q.to_owned(),
+                    ..Default::default()
+                },
+                &endpoints,
+            )
+            .expect("search query");
+            assert!(
+                res.packs.iter().any(|p| p.category == expected_cat),
+                "query={q:?} lang={lang} expected category={expected_cat}, got={:?}",
+                res.packs.iter().map(|p| (&p.category, &p.title)).collect::<Vec<_>>()
+            );
+        }
+
+        // 4. Preview branch grouping & smart defaults (excludes recovery and low-efficiency, picks primary author)
+        let prev_art = preview_community_pack_with_endpoints(
+            tmp.path(),
+            &CommunityPreviewRequest {
+                source: "bettergi".to_owned(),
+                pack_id: "bgi_artifacts_a".to_owned(),
+                lang: "vi".to_owned(),
+                ..Default::default()
+            },
+            &endpoints,
+        )
+        .expect("preview artifacts");
+        assert_eq!(prev_art.total_segments, 2);
+        assert_eq!(prev_art.default_selected_count, 1, "recovery file excluded by default");
+        assert!(prev_art.branches.iter().any(|b| b.branch_id == "__recovery__" && !b.default_selected));
+
+        let prev_mora = preview_community_pack_with_endpoints(
+            tmp.path(),
+            &CommunityPreviewRequest {
+                source: "bettergi".to_owned(),
+                pack_id: "bgi_mora_elite400".to_owned(),
+                lang: "en".to_owned(),
+                ..Default::default()
+            },
+            &endpoints,
+        )
+        .expect("preview mora");
+        assert_eq!(prev_mora.default_selected_count, 1, "3-低效 excluded by default");
+
+        let prev_dand = preview_community_pack_with_endpoints(
+            tmp.path(),
+            &CommunityPreviewRequest {
+                source: "bettergi".to_owned(),
+                pack_id: dand.pack_id.clone(),
+                lang: "vi".to_owned(),
+                ..Default::default()
+            },
+            &endpoints,
+        )
+        .expect("preview dandelion authors");
+        assert_eq!(prev_dand.branches.len(), 2);
+        assert_eq!(prev_dand.default_selected_count, 2, "only Alice's 2-file author variant is default");
+
+        // 5. Parallel download + progress tracking + zero raw Chinese in VI/EN sections/stops
+        let progress_reg: DownloadProgressRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let dl_out = download_community_route_with_endpoints(
+            tmp.path(),
+            &CommunityDownloadRequest {
+                source: "bettergi".to_owned(),
+                pack_id: "bgi_artifacts_a".to_owned(),
+                map_id: Some(2),
+                lang: "vi".to_owned(),
+                job_id: Some("job1".to_owned()),
+                ..Default::default()
+            },
+            None,
+            &endpoints,
+            Some(&progress_reg),
+        )
+        .expect("localized bgi download");
+        assert_eq!(dl_out.doc.sections.len(), 1);
+        let sec = &dl_out.doc.sections[0];
+        assert!(!contains_cjk(&sec.name), "section name leaked CJK: {}", sec.name);
+        for stop in &sec.stops {
+            assert!(!contains_cjk(&stop.name), "stop name leaked CJK: {}", stop.name);
+            assert!(!contains_cjk(&stop.note), "stop note leaked CJK: {}", stop.note);
+        }
+        let prog = progress_reg.lock().unwrap().get("job1").cloned().unwrap();
+        assert!(prog.finished);
+        assert_eq!(prog.phase, "done");
+
+        stop_mock(&base, handle);
+    }
+}

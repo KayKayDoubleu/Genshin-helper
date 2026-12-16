@@ -9,15 +9,15 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const VALID_LANGUAGES: [&str; 3] = ["auto", "vi", "en"];
+pub const VALID_LANGUAGES: [&str; 4] = ["auto", "vi", "en", "ja"];
 pub const VALID_GUIDE_ZOOM_MODES: [&str; 3] = ["cycle", "compact", "large"];
 pub const VALID_MMAP_OVERLAY_MODES: [&str; 3] = ["full", "minimal", "off"];
 pub const VALID_AUTO_UPDATE_MODES: [&str; 3] = ["auto_download", "notify_only", "off"];
 pub const VALID_APP_UPDATE_MODES: [&str; 3] = ["auto", "notify", "off"];
 /// Current hotkey default profile schema version (`2` = left-hand `Alt`-only, zero `Shift` Sprint
-/// conflicts; `3` = Cancel lock / Edit layout moved from `Alt+F6`/`Alt+F7` to `Alt+F2`/`Alt+F3`,
-/// relying on trigger-key suppression instead of avoiding Genshin's menu keys).
-pub const CURRENT_HOTKEY_PROFILE_VERSION: u32 = 3;
+/// conflicts; `3` = Cancel lock / Edit layout moved from `Alt+F6`/`Alt+F7` to `Alt+F2`/`Alt+F3`;
+/// `4` = Route prev/next moved from `Alt+[`/`Alt+]` to `Alt+F5`/`Alt+F6` for left-hand reach).
+pub const CURRENT_HOTKEY_PROFILE_VERSION: u32 = 4;
 pub const DEFAULT_HOTKEY_NAV_MARK: &str = "alt+f";
 pub const DEFAULT_HOTKEY_NAV_UNDO: &str = "alt+t";
 pub const DEFAULT_HOTKEY_NAV_GUIDE: &str = "alt+h";
@@ -30,8 +30,9 @@ pub const DEFAULT_HOTKEY_NAV_TOGGLE: &str = "alt+x";
 /// F2 is Genshin's Co-op menu: trigger-key suppression keeps it from opening while the game is in front.
 pub const DEFAULT_HOTKEY_NAV_UNLOCK: &str = "alt+f2";
 pub const DEFAULT_HOTKEY_RADAR_TOGGLE: &str = "alt+`";
-pub const DEFAULT_HOTKEY_ROUTE_PREV: &str = "alt+[";
-pub const DEFAULT_HOTKEY_ROUTE_NEXT: &str = "alt+]";
+/// F5/F6 sit beside F2/F3 for one-hand reach; trigger-key suppression blocks game menus in front.
+pub const DEFAULT_HOTKEY_ROUTE_PREV: &str = "alt+f5";
+pub const DEFAULT_HOTKEY_ROUTE_NEXT: &str = "alt+f6";
 pub const DEFAULT_RADAR_ZOOM: f64 = -0.45;
 pub const RADAR_ZOOM_MIN: f64 = -1.2;
 pub const RADAR_ZOOM_MAX: f64 = 2.8;
@@ -338,6 +339,9 @@ pub struct AppConfig {
     pub app_update_mode: String,
     /// Legacy/mirror boolean kept in sync with `app_update_mode != "off"`.
     pub auto_check_app_updates: bool,
+    /// Automatically mark repeatable farming route collectibles (`BetterGI` / `bgi:` stops) when
+    /// walking within ~11 m on matching floor. Never applies to HoYoLAB/AppSample 1-time pins.
+    pub route_auto_pass_farm: bool,
     pub gamepad: GamepadConfig,
     pub hoyolab_sync: HoyolabSyncConfig,
     pub instructions: String,
@@ -385,6 +389,7 @@ impl Default for AppConfig {
             lan_companion_port: crate::DEFAULT_LAN_PORT,
             app_update_mode: "notify".to_owned(),
             auto_check_app_updates: true,
+            route_auto_pass_farm: true,
             gamepad: GamepadConfig::default(),
             hoyolab_sync: HoyolabSyncConfig::default(),
             instructions: DEFAULT_INSTRUCTIONS_VI.to_owned(),
@@ -477,6 +482,22 @@ impl AppConfig {
                 DEFAULT_HOTKEY_NAV_LAYOUT,
             );
         }
+        // v4 moved Route prev/next closer to the left hand (`Alt+F5`/`Alt+F6`). Runs after < 3
+        // so v1/v2 `hotkey_nav_unlock` vacates `alt+f6` before `hotkey_route_next` takes it.
+        if loaded_profile_ver < 4 {
+            migrate_retired_default(
+                &mut cfg,
+                |c| &mut c.hotkey_route_prev,
+                "alt+[",
+                DEFAULT_HOTKEY_ROUTE_PREV,
+            );
+            migrate_retired_default(
+                &mut cfg,
+                |c| &mut c.hotkey_route_next,
+                "alt+]",
+                DEFAULT_HOTKEY_ROUTE_NEXT,
+            );
+        }
         cfg.hotkey_profile_version = CURRENT_HOTKEY_PROFILE_VERSION;
 
         cfg.hotkey_suppress_conflicts = parse_bool_or(
@@ -527,6 +548,8 @@ impl AppConfig {
                 "off".to_owned()
             };
         }
+        cfg.route_auto_pass_farm =
+            parse_bool_or(map.get("route_auto_pass_farm"), cfg.route_auto_pass_farm);
 
         if let Some(gp_obj) = map.get("gamepad").and_then(Value::as_object) {
             cfg.gamepad = GamepadConfig::from_json_map(gp_obj);
@@ -989,8 +1012,8 @@ mod tests {
         assert_eq!(cfg.hotkey_nav_layout, "alt+f3");
         assert_eq!(cfg.hotkey_nav_unlock, "alt+f2");
         assert_eq!(cfg.hotkey_radar_toggle, "alt+`");
-        assert_eq!(cfg.hotkey_route_prev, "alt+[");
-        assert_eq!(cfg.hotkey_route_next, "alt+]");
+        assert_eq!(cfg.hotkey_route_prev, "alt+f5");
+        assert_eq!(cfg.hotkey_route_next, "alt+f6");
         assert_eq!(cfg.hotkey_profile_version, CURRENT_HOTKEY_PROFILE_VERSION);
         assert_eq!(cfg.ws_port, 8765);
         assert_eq!(cfg.lan_companion_port, 8766);
@@ -1044,7 +1067,7 @@ mod tests {
         .expect("v2 defaults");
         assert_eq!(untouched.hotkey_nav_unlock, "alt+f2");
         assert_eq!(untouched.hotkey_nav_layout, "alt+f3");
-        assert_eq!(untouched.hotkey_profile_version, 3);
+        assert_eq!(untouched.hotkey_profile_version, CURRENT_HOTKEY_PROFILE_VERSION);
 
         let custom = AppConfig::from_json_str(
             r#"{"hotkey_profile_version": 2, "hotkey_nav_unlock": "alt+f8", "hotkey_nav_layout": "mouse4"}"#,
@@ -1064,11 +1087,30 @@ mod tests {
 
         // Once at v3, choosing Alt+F6 again sticks.
         let v3 = AppConfig::from_json_str(
-            r#"{"hotkey_profile_version": 3, "hotkey_nav_unlock": "alt+f6", "hotkey_nav_layout": "alt+f7"}"#,
+            r#"{"hotkey_profile_version": 3, "hotkey_nav_unlock": "alt+f6", "hotkey_nav_layout": "alt+f7", "hotkey_route_prev": "alt+[", "hotkey_route_next": "alt+]"}"#,
         )
         .expect("v3");
         assert_eq!(v3.hotkey_nav_unlock, "alt+f6");
         assert_eq!(v3.hotkey_nav_layout, "alt+f7");
+        assert_eq!(v3.hotkey_route_prev, "alt+f5");
+        // alt+f6 is kept on hotkey_nav_unlock here, so collision guard skips moving route_next onto alt+f6.
+        assert_eq!(v3.hotkey_route_next, "alt+]");
+
+        // Unmodified v3 defaults migrate cleanly to Alt+F5 / Alt+F6 in v4, while custom stays untouched.
+        let v3_default = AppConfig::from_json_str(
+            r#"{"hotkey_profile_version": 3, "hotkey_route_prev": "alt+[", "hotkey_route_next": "alt+]"}"#,
+        )
+        .expect("v3 default");
+        assert_eq!(v3_default.hotkey_route_prev, "alt+f5");
+        assert_eq!(v3_default.hotkey_route_next, "alt+f6");
+        assert_eq!(v3_default.hotkey_profile_version, 4);
+
+        let v4_explicit = AppConfig::from_json_str(
+            r#"{"hotkey_profile_version": 4, "hotkey_route_prev": "alt+[", "hotkey_route_next": "alt+]"}"#,
+        )
+        .expect("v4 explicit");
+        assert_eq!(v4_explicit.hotkey_route_prev, "alt+[");
+        assert_eq!(v4_explicit.hotkey_route_next, "alt+]");
     }
 
     #[test]

@@ -184,7 +184,7 @@ let firefoxTokenInflight = null;
 async function loadI18nBundlesInSw() {
   if (
     cachedI18nBundles &&
-    (Object.keys(cachedI18nBundles.vi || {}).length > 0 || Object.keys(cachedI18nBundles.en || {}).length > 0)
+    ['vi', 'en', 'ja'].some((l) => Object.keys(cachedI18nBundles[l] || {}).length > 0)
   ) {
     return cachedI18nBundles;
   }
@@ -198,11 +198,16 @@ async function loadI18nBundlesInSw() {
       return {};
     }
   };
-  const [vi, en] = await Promise.all([fetchOne('locales/vi.json'), fetchOne('locales/en.json')]);
-  if (Object.keys(vi).length > 0 || Object.keys(en).length > 0) {
-    cachedI18nBundles = { vi, en };
+  const [vi, en, ja] = await Promise.all([
+    fetchOne('locales/vi.json'),
+    fetchOne('locales/en.json'),
+    fetchOne('locales/ja.json')
+  ]);
+  const loaded = { vi, en, ja };
+  if (['vi', 'en', 'ja'].some((l) => Object.keys(loaded[l] || {}).length > 0)) {
+    cachedI18nBundles = loaded;
   }
-  return { vi, en };
+  return loaded;
 }
 
 function sleep(ms) {
@@ -1745,9 +1750,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
     }
-    const timeoutMs = path.startsWith('/cross_map_import_preview')
+    const routeAction = (
+      path === '/route' &&
+      requestBody &&
+      typeof requestBody === 'object' &&
+      typeof requestBody.action === 'string'
+    )
+      ? requestBody.action.trim().toLowerCase()
+      : '';
+    const timeoutMs = (
+      path.startsWith('/cross_map_import_preview') ||
+      routeAction === 'community_download' ||
+      routeAction === 'community_catalog' ||
+      routeAction === 'import_multi'
+    )
       ? 120000
-      : (path.startsWith('/cross_map_export')
+      : ((path.startsWith('/cross_map_export') || routeAction === 'build_from_pins')
           ? 30000
           : ((path.startsWith('/trigger_diagnostic') || path.startsWith('/attach_diagnostic_browser'))
               ? 25000
@@ -1826,6 +1844,81 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(err ? { ok: false, error: err.message } : { ok: true, tabId: created ? created.id : null, created: true });
         });
       }
+    });
+    return true;
+  }
+
+  if (msg.kind === 'OPEN_ROUTE_HUB') {
+    const targetUrl = chrome.runtime.getURL('routes.html');
+    chrome.tabs.query({ url: targetUrl }, (tabs) => {
+      void chrome.runtime.lastError;
+      const existing = Array.isArray(tabs) && tabs.length > 0 ? tabs[0] : null;
+      if (existing && typeof existing.id === 'number') {
+        chrome.windows.update(existing.windowId, { focused: true }, () => {
+          void chrome.runtime.lastError;
+          chrome.tabs.update(existing.id, { active: true }, () => {
+            const err = chrome.runtime.lastError;
+            sendResponse(err ? { ok: false, error: err.message } : { ok: true, tabId: existing.id, created: false });
+          });
+        });
+      } else {
+        chrome.tabs.create({ url: targetUrl, active: true }, (created) => {
+          const err = chrome.runtime.lastError;
+          sendResponse(err ? { ok: false, error: err.message } : { ok: true, tabId: created ? created.id : null, created: true });
+        });
+      }
+    });
+    return true;
+  }
+
+  if (msg.kind === 'READ_MAP_TAB_PINS') {
+    (async () => {
+      const reqProv = typeof msg.provider === 'string' ? msg.provider.trim().toLowerCase() : 'auto';
+      const reqMode = typeof msg.mode === 'string' && msg.mode.trim().toLowerCase() === 'custom'
+        ? 'custom'
+        : 'visible';
+      const urlGroups = {
+        hoyolab: ['https://act.hoyolab.com/ys/app/interactive-map/*'],
+        appsample: ['https://genshin-impact-map.appsample.com/*'],
+        kongying: ['https://v3.yuanshen.site/*', 'https://yuanshen.site/*']
+      };
+      const patterns = Object.prototype.hasOwnProperty.call(urlGroups, reqProv)
+        ? urlGroups[reqProv]
+        : [...urlGroups.hoyolab, ...urlGroups.appsample, ...urlGroups.kongying];
+      const tabs = await new Promise((res) => {
+        chrome.tabs.query({ url: patterns }, (list) => {
+          void chrome.runtime.lastError;
+          res(Array.isArray(list) ? list : []);
+        });
+      });
+      if (tabs.length === 0) {
+        return { ok: false, noTab: true, pins: [], error: 'No open supported map tab found' };
+      }
+      const primaryId = resolvePrimaryMapTabId();
+      const tab = tabs.find((t) => t && t.active)
+        || (primaryId !== null ? tabs.find((t) => t && t.id === primaryId) : null)
+        || tabs[0];
+      if (!tab || typeof tab.id !== 'number') {
+        return { ok: false, noTab: true, pins: [], error: 'No open supported map tab found' };
+      }
+      const results = await EXT.scripting.executeScript({
+        target: { tabId: tab.id },
+        world: 'MAIN',
+        args: [reqMode],
+        func: async (modeArg) => {
+          if (!window.__GH_BRIDGE__ || typeof window.__GH_BRIDGE__.readRoutePins !== 'function') {
+            return { ok: false, pins: [], error: 'Map tab bridge not ready — reload the map tab once.' };
+          }
+          return await window.__GH_BRIDGE__.readRoutePins(modeArg);
+        }
+      });
+      const payload = results && results[0] && results[0].result;
+      if (!payload || typeof payload !== 'object') {
+        return { ok: false, pins: [], error: 'Empty response from map tab bridge' };
+      }
+      return { ...payload, tabId: tab.id };
+    })().then(sendResponse).catch((err) => {
+      sendResponse({ ok: false, pins: [], error: (err && err.message) ? err.message : 'Failed to read pins from map tab' });
     });
     return true;
   }

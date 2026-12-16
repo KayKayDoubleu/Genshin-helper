@@ -12,7 +12,7 @@
   "tray.menu.lan_companion": "Open LAN Companion (Phone / Tablet)",
   "tray.menu.launch_borderless": "Launch Genshin (Borderless 1-Click)",
   "tray.menu.cross_map_export": "Cross-Map Export...",
-  "tray.menu.language": "Language: Tiếng Việt / English",
+  "tray.menu.language": "Language: Tiếng Việt / English / 日本語",
   "tray.menu.language_vi": "Tiếng Việt (Vietnamese)",
   "tray.menu.language_en": "English",
   "tray.menu.open_diag": "Open Diagnostics Folder",
@@ -26,6 +26,7 @@
   "hud.state.arrived": "Arrived!",
   "hud.state.floor_mismatch": "Floor mismatch! ({player_floor} → {target_floor})",
   "hud.state.lost": "Signal lost — Reacquiring...",
+  "hud.state.route_section_done": "Section {sec} done ({done}/{total})",
   "hud.distance": "{meters}m",
   "hud.floor.surface": "Surface (G)",
   "hud.floor.underground": "Underground ({floor})",
@@ -33,6 +34,8 @@
   "hud.floor.tag_underground": "UG",
   "hud.floor.tag_surface": "Surface",
   "hud.target.none": "No uncollected pins nearby",
+  "hud.idle.connect_map": "Open / F5 HoYoLAB Map to connect",
+  "hud.idle.enable_filters": "Enable pin filters on HoYoLAB Map",
   "hud.hint.mark": "Press {hotkey} to mark",
   "hud.hint.open_map": "Open Map (M) to reacquire immediately",
   "hud.hint.mark_short": "{hotkey} mark",
@@ -77,6 +80,7 @@
   "hud.route.waypoint_hint": "Walk through waypoint • auto-advances",
   "hud.route.teleport_hint": "Press M for teleport guide",
   "hud.route.section_done": "Finished {done}! Next: {next} (Press M)",
+  "hud.route.switch_section_hint": "Press Alt+F5 / Alt+F6 to switch section",
   "hud.route.all_done": "Route completed: {title}!",
   "mmap.wrong_map_title": "Route is on: {map}",
   "mmap.wrong_map_sub": "Viewing: {current} • Switch map at the bottom right",
@@ -136,5 +140,6 @@
   "borderless.already_running": "Genshin Impact is already running. Switch to Borderless in graphics settings or relaunch via this option.",
   "borderless.tip": "Run the game in Borderless Windowed mode so Mini-HUD & Toasts appear smoothly over the game.",
   "hdr.warning.title": "Windows HDR / Auto-HDR Detected",
-  "hdr.warning.short": "HDR active — May affect minimap recognition"
+  "hdr.warning.short": "HDR active — May affect minimap recognition",
+  "diag.default_reason": "Captured successfully"
 }

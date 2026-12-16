@@ -10,6 +10,7 @@ use crate::mmap_guide::{
     compute_fallback_scene, compute_guide_scene, section_area_name,
 };
 use crate::mmap_view::MMapViewEngine;
+use gh_core::atomic_io::{create_dir_all_no_reparse, ensure_no_reparse_in_path};
 use gh_core::config::{AppConfig, VALID_MMAP_OVERLAY_MODES};
 use gh_core::frame::RectI32;
 use gh_core::gamepad::{
@@ -25,13 +26,16 @@ use gh_core::nav_controller::{
 use gh_core::paths::AppPaths;
 use gh_core::protocol::format_hotkey_display_name;
 use gh_core::route_doc::{
-    RouteStopKind, delete_saved_route, list_saved_routes, load_saved_route,
-    parse_hoyolab_route_share_url, parse_route_auto, save_route_to_library,
+    BuildRouteFromPinsOptions, PersistedRouteState, RouteDocument, RoutePinInput, RouteStopKind,
+    build_route_doc_from_pins, delete_saved_route, list_saved_routes, load_persisted_route_state,
+    load_saved_route, merge_route_documents, migrate_legacy_routes_dir,
+    parse_hoyolab_route_share_url, parse_route_auto, save_persisted_route_state,
+    save_route_to_library,
 };
 use gh_core::traits::{ConflictAdvisor, UndergroundOverlaySource};
 use gh_core::{CoreError, CoreResult, DEFAULT_SYNC_HOST};
 use gh_cv::locator::{LocateResult, MapLocator};
-use gh_cv::map_state::MapScreenStateMachine;
+use gh_cv::map_state::{MapScreenStateMachine, MapState};
 use gh_cv::minimap_tracker::HybridMinimapTracker;
 use gh_cv::view_tracker::ViewTransform;
 use gh_hud::mmap_overlay::{
@@ -44,6 +48,11 @@ use gh_hud::radar_map::{
 };
 use gh_hud::toast::{HudToastOverlay, ToastKind};
 use gh_net::community_guide::{CommunitySource, text_for_hud_lang};
+use gh_net::community_routes::{
+    CommunityCatalogRequest, CommunityDownloadProgress, CommunityDownloadRequest,
+    CommunityPreviewRequest, DownloadProgressRegistry, download_community_route_detailed,
+    fetch_community_catalog, preview_community_pack,
+};
 use gh_net::hd_assets::{HoyolabHdTileProvider, UndergroundOverlayProvider};
 use gh_net::lan_companion::LanCompanionServer;
 use gh_net::pin_guide::{
@@ -66,7 +75,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 pub const WINDOW_TITLES: [&str; 2] = ["Genshin Impact", "原神"];
@@ -167,6 +176,17 @@ pub struct GameState {
 pub struct RouteState {
     pub legs: Vec<Value>,
     pub last_route: Option<Value>,
+    pub active_library_filename: Option<String>,
+    pub active_route_key: Option<String>,
+    pub persisted_state: PersistedRouteState,
+    pub download_progress: DownloadProgressRegistry,
+}
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1499,6 +1519,7 @@ impl AppState {
         let Some(evt) = evt else {
             return false;
         };
+        self.persist_active_route_state();
         let st = self
             .nav_controller
             .lock()
@@ -1532,6 +1553,132 @@ impl AppState {
         } else {
             false
         }
+    }
+
+    pub fn init_route_persistence(&self) {
+        if let Some(legacy) = self.paths.legacy_routes_dir() {
+            let _ = migrate_legacy_routes_dir(&legacy, &self.paths.routes_dir());
+        }
+        let auto_pass = self
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .route_auto_pass_farm;
+        {
+            let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            nav.set_auto_pass_farm_collectibles(auto_pass);
+        }
+
+        let loaded = load_persisted_route_state(&self.paths.route_state_path());
+        let restored: Option<(Option<String>, String, RouteDocument)> = loaded
+            .active_filename
+            .as_ref()
+            .and_then(|fname| {
+                load_saved_route(&self.paths.routes_dir(), fname, Some(&self.maps_db))
+                    .ok()
+                    .map(|doc| (Some(fname.clone()), fname.clone(), doc))
+            })
+            .or_else(|| {
+                loaded
+                    .active_inline_doc
+                    .as_ref()
+                    .map(|doc| (None, doc.suggested_filename(), doc.clone()))
+            });
+
+        let saved_entry = restored
+            .as_ref()
+            .and_then(|(_, key, _)| loaded.progress_by_key.get(key).cloned());
+
+        {
+            let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+            rs.persisted_state = loaded;
+            if let Some((lib_fname, key, _)) = restored.as_ref() {
+                rs.active_library_filename = lib_fname.clone();
+                rs.active_route_key = Some(key.clone());
+            }
+        }
+
+        if let Some((_, _, doc)) = restored {
+            let st = {
+                let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                let sec = saved_entry.as_ref().map(|e| e.active_section_idx);
+                let marked = saved_entry
+                    .as_ref()
+                    .map(|e| e.collected_ids.clone())
+                    .unwrap_or_default();
+                nav.load_route_document(doc, sec, &marked);
+                if let Some(ref entry) = saved_entry {
+                    nav.restore_route_progress(
+                        entry.active_section_idx,
+                        &entry.collected_ids,
+                        &entry.passed_waypoints,
+                    );
+                }
+                nav.route_status_json()
+            };
+            self.push_route_state_update(&st);
+        }
+    }
+
+    pub fn persist_active_route_state(&self) {
+        let now_ms = current_epoch_ms();
+        let (doc_opt, prog_opt) = {
+            let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                nav.active_route_doc().map(|(d, _)| d.clone()),
+                nav.export_route_progress(),
+            )
+        };
+        let persisted_snapshot = {
+            let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(doc), Some((sec_idx, collected_ids, passed_waypoints, total_collectibles))) =
+                (doc_opt, prog_opt)
+            {
+                let key = rs
+                    .active_route_key
+                    .clone()
+                    .unwrap_or_else(|| doc.suggested_filename());
+                rs.active_route_key = Some(key.clone());
+                rs.persisted_state.active_filename = rs.active_library_filename.clone();
+                rs.persisted_state.active_inline_doc = if rs.active_library_filename.is_none() {
+                    Some(doc)
+                } else {
+                    None
+                };
+                let entry = rs
+                    .persisted_state
+                    .progress_by_key
+                    .entry(key)
+                    .or_default();
+                entry.active_section_idx = sec_idx;
+                entry.collected_ids = collected_ids;
+                entry.passed_waypoints = passed_waypoints;
+                entry.updated_at_ms = now_ms;
+                entry.total_collectibles = total_collectibles;
+            } else {
+                rs.active_library_filename = None;
+                rs.active_route_key = None;
+                rs.persisted_state.active_filename = None;
+                rs.persisted_state.active_inline_doc = None;
+            }
+            rs.persisted_state.clone()
+        };
+        let _ = save_persisted_route_state(&self.paths.route_state_path(), &persisted_snapshot);
+    }
+
+    fn activate_route_doc(&self, doc: RouteDocument, silent: bool) -> Value {
+        let st = {
+            let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            let marked: Vec<String> = nav.collected_ids.iter().cloned().collect();
+            nav.load_route_document(doc, None, &marked);
+            nav.route_status_json()
+        };
+        self.persist_active_route_state();
+        self.push_route_state_update(&st);
+        if !silent {
+            self.notify_route_loaded_in_game(&st);
+        }
+        st
     }
 
     pub fn handle_route_command(&self, payload: &Value) -> CoreResult<Value> {
@@ -1601,10 +1748,13 @@ impl AppState {
                     }
                 }
 
+                let next_key = doc.suggested_filename();
                 {
                     let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
                     rs.legs.clear();
                     rs.last_route = Some(payload.clone());
+                    rs.active_library_filename = None;
+                    rs.active_route_key = Some(next_key);
                 }
                 let st = {
                     let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
@@ -1621,6 +1771,7 @@ impl AppState {
                     nav.load_route_document(doc, sec_idx, &marked);
                     nav.route_status_json()
                 };
+                self.persist_active_route_state();
                 self.push_route_state_update(&st);
                 self.record_diag_event(
                     "route_load",
@@ -1661,6 +1812,7 @@ impl AppState {
                     .unwrap_or_else(|e| e.into_inner())
                     .route_status_json();
                 if changed && !section_pushed {
+                    self.persist_active_route_state();
                     self.push_route_state_update(&st);
                 }
                 Ok(st)
@@ -1682,6 +1834,7 @@ impl AppState {
                 if lock_cleared {
                     self.broadcast_target_lock_state();
                 }
+                self.persist_active_route_state();
                 self.push_route_state_update(&st);
                 Ok(st)
             }
@@ -1694,6 +1847,16 @@ impl AppState {
                 if !was_reset {
                     return Err(CoreError::InvalidArgument("No active route".to_owned()));
                 }
+                {
+                    let now_ms = current_epoch_ms();
+                    let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(key) = rs.active_route_key.clone()
+                        && let Some(entry) = rs.persisted_state.progress_by_key.get_mut(&key)
+                    {
+                        entry.last_reset_ms = now_ms;
+                    }
+                }
+                self.persist_active_route_state();
                 self.push_route_state_update(&st);
                 self.nav_flash("hud.flash.route_reset", HudPalette::Info, 2.8, &[]);
                 Ok(st)
@@ -1704,17 +1867,28 @@ impl AppState {
                     let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
                     rs.legs.clear();
                     rs.last_route = None;
+                    rs.active_library_filename = None;
+                    rs.active_route_key = None;
                 }
                 let st = {
                     let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
                     nav.clear_route_document();
                     nav.route_status_json()
                 };
+                self.persist_active_route_state();
                 self.push_route_state_update(&st);
                 self.record_diag_event("route_clear", "cleared");
                 Ok(st)
             }
             "export" => {
+                let fname = json_str_trimmed(req.get("filename"));
+                if !fname.is_empty() {
+                    let doc = load_saved_route(&self.paths.routes_dir(), &fname, Some(&self.maps_db))?;
+                    return Ok(json!({
+                        "filename": doc.suggested_filename(),
+                        "doc": doc.to_value()?,
+                    }));
+                }
                 let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
                 let Some((doc, _)) = nav.active_route_doc() else {
                     return Err(CoreError::InvalidArgument("No active route".to_owned()));
@@ -1725,20 +1899,62 @@ impl AppState {
                 }))
             }
             "save" => {
-                let doc = {
+                let is_explicit = req.contains_key("doc")
+                    || req.contains_key("document")
+                    || req.contains_key("raw");
+                let mut doc = if is_explicit {
+                    let candidate = req
+                        .get("doc")
+                        .or_else(|| req.get("document"))
+                        .or_else(|| req.get("raw"))
+                        .unwrap_or(payload);
+                    parse_route_auto(candidate, Some(&self.maps_db))?
+                } else {
                     let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-                    nav.active_route_doc().map(|(d, _)| d.clone())
+                    nav.active_route_doc().map(|(d, _)| d.clone()).ok_or_else(|| {
+                        CoreError::InvalidArgument("No active route".to_owned())
+                    })?
+                };
+                let custom_title = json_str_trimmed(req.get("title"));
+                if !custom_title.is_empty() {
+                    doc.title = custom_title;
+                    doc.normalize_and_enrich(Some(&self.maps_db));
                 }
-                .ok_or_else(|| CoreError::InvalidArgument("No active route".to_owned()))?;
-                let saved_path = save_route_to_library(&self.paths.routes_dir(), &doc)?;
+                let _ = save_route_to_library(&self.paths.routes_dir(), &doc)?;
+                let fname = doc.suggested_filename();
+                if !is_explicit {
+                    {
+                        let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.active_library_filename = Some(fname.clone());
+                        rs.active_route_key = Some(fname.clone());
+                    }
+                    self.persist_active_route_state();
+                }
                 Ok(json!({
                     "saved": true,
-                    "filename": doc.suggested_filename(),
-                    "path": saved_path.to_string_lossy(),
+                    "filename": fname,
+                    "title": doc.title,
                 }))
             }
             "list_saved" => {
-                let routes = list_saved_routes(&self.paths.routes_dir())?;
+                let mut routes = list_saved_routes(&self.paths.routes_dir())?;
+                let (active_fname, active_key, progress_map) = {
+                    let rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                    (
+                        rs.active_library_filename.clone(),
+                        rs.active_route_key.clone(),
+                        rs.persisted_state.progress_by_key.clone(),
+                    )
+                };
+                for r in &mut routes {
+                    r.is_active = active_fname.as_deref() == Some(r.filename.as_str())
+                        || active_key.as_deref() == Some(r.filename.as_str());
+                    if let Some(entry) = progress_map.get(&r.filename) {
+                        r.done_count = entry.collected_ids.len().min(r.collectible_count);
+                        r.active_section_idx = entry.active_section_idx;
+                        r.last_used_ms = entry.updated_at_ms;
+                    }
+                }
                 Ok(json!({ "routes": routes }))
             }
             "load_saved" => {
@@ -1747,15 +1963,417 @@ impl AppState {
                     return Err(CoreError::InvalidArgument("Missing filename".to_owned()));
                 }
                 let doc = load_saved_route(&self.paths.routes_dir(), &fname, Some(&self.maps_db))?;
+                let reset_flag = json_truthy(req.get("reset"), false);
+                let silent = json_truthy(req.get("silent"), false);
+                let saved_entry = if reset_flag {
+                    None
+                } else {
+                    self.route_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .persisted_state
+                        .progress_by_key
+                        .get(&fname)
+                        .cloned()
+                };
+                {
+                    let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                    rs.active_library_filename = Some(fname.clone());
+                    rs.active_route_key = Some(fname.clone());
+                    if reset_flag {
+                        rs.persisted_state.progress_by_key.remove(&fname);
+                    }
+                }
+                let doc_stop_ids: Vec<String> = doc
+                    .sections
+                    .iter()
+                    .flat_map(|s| s.stops.iter().map(|st| st.id.clone()))
+                    .collect();
                 let st = {
                     let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-                    let marked: Vec<String> = nav.collected_ids.iter().cloned().collect();
-                    nav.load_route_document(doc, None, &marked);
+                    for sid in &doc_stop_ids {
+                        nav.collected_ids.remove(sid);
+                        nav.skipped_ids.remove(sid);
+                    }
+                    let sec = saved_entry.as_ref().map(|e| e.active_section_idx);
+                    let marked = saved_entry
+                        .as_ref()
+                        .map(|e| e.collected_ids.clone())
+                        .unwrap_or_default();
+                    nav.load_route_document(doc, sec, &marked);
+                    if let Some(ref entry) = saved_entry {
+                        nav.restore_route_progress(
+                            entry.active_section_idx,
+                            &entry.collected_ids,
+                            &entry.passed_waypoints,
+                        );
+                    }
                     nav.route_status_json()
                 };
+                self.persist_active_route_state();
                 self.push_route_state_update(&st);
-                self.notify_route_loaded_in_game(&st);
+                if !silent {
+                    self.notify_route_loaded_in_game(&st);
+                }
                 Ok(st)
+            }
+            "reset_saved" => {
+                let fname = json_str_trimmed(req.get("filename"));
+                if fname.is_empty() {
+                    return Err(CoreError::InvalidArgument("Missing filename".to_owned()));
+                }
+                let doc = load_saved_route(&self.paths.routes_dir(), &fname, Some(&self.maps_db))?;
+                let doc_stop_ids: Vec<String> = doc
+                    .sections
+                    .iter()
+                    .flat_map(|s| s.stops.iter().map(|st| st.id.clone()))
+                    .collect();
+                let now_ms = current_epoch_ms();
+                let is_cur_active = {
+                    let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = rs
+                        .persisted_state
+                        .progress_by_key
+                        .entry(fname.clone())
+                        .or_default();
+                    entry.active_section_idx = 0;
+                    entry.collected_ids.clear();
+                    entry.passed_waypoints.clear();
+                    entry.last_reset_ms = now_ms;
+                    entry.updated_at_ms = now_ms;
+                    entry.total_collectibles = doc.total_collectibles();
+                    rs.active_library_filename.as_deref() == Some(fname.as_str())
+                        || rs.active_route_key.as_deref() == Some(fname.as_str())
+                };
+                if is_cur_active {
+                    let st = {
+                        let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = nav.reset_route_progress();
+                        nav.route_status_json()
+                    };
+                    self.push_route_state_update(&st);
+                } else {
+                    let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    for sid in &doc_stop_ids {
+                        nav.collected_ids.remove(sid);
+                        nav.skipped_ids.remove(sid);
+                    }
+                }
+                self.persist_active_route_state();
+                Ok(json!({ "reset": true, "filename": fname }))
+            }
+            "set_auto_pass" => {
+                let enabled = json_truthy(req.get("enabled"), true);
+                let (_, _, save_res) = self.mutate_and_save_config(|cfg| {
+                    cfg.route_auto_pass_farm = enabled;
+                });
+                save_res?;
+                let st_opt = {
+                    let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    nav.set_auto_pass_farm_collectibles(enabled);
+                    nav.active_route_doc().map(|_| nav.route_status_json())
+                };
+                if let Some(ref st) = st_opt {
+                    self.push_route_state_update(st);
+                }
+                Ok(json!({
+                    "auto_pass_farm": enabled,
+                    "route": st_opt.unwrap_or(Value::Null),
+                }))
+            }
+            "open_routes_dir" => {
+                let dir = self.paths.routes_dir();
+                create_dir_all_no_reparse(&dir)?;
+                ensure_no_reparse_in_path(&dir)?;
+                let canon = std::fs::canonicalize(&dir)?;
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer.exe").arg(&canon).spawn();
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = std::process::Command::new("xdg-open").arg(&canon).spawn();
+                }
+                Ok(json!({ "opened": true }))
+            }
+            "import_multi" => {
+                let items = req
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| CoreError::InvalidArgument("Missing items array".to_owned()))?;
+                if items.is_empty() {
+                    return Err(CoreError::InvalidArgument("Empty items array".to_owned()));
+                }
+                if items.len() > 200 {
+                    return Err(CoreError::InvalidArgument(
+                        "Too many route files to merge (max 200)".to_owned(),
+                    ));
+                }
+                let mut docs = Vec::with_capacity(items.len());
+                for item in items {
+                    docs.push(parse_route_auto(item, Some(&self.maps_db))?);
+                }
+                let title = json_str_trimmed(req.get("title"));
+                let filter_map = json_i64(req.get("map_id"))
+                    .filter(|&m| m > 0)
+                    .map(|m| m as i32);
+                let merged = merge_route_documents(&title, docs, filter_map, Some(&self.maps_db))?;
+                let saved_filename = if json_truthy(req.get("save"), false) {
+                    let _ = save_route_to_library(&self.paths.routes_dir(), &merged)?;
+                    Some(merged.suggested_filename())
+                } else {
+                    None
+                };
+                let route = if json_truthy(req.get("activate"), true) {
+                    let silent = json_truthy(req.get("silent"), false);
+                    {
+                        let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.active_library_filename = saved_filename.clone();
+                        rs.active_route_key =
+                            Some(saved_filename.clone().unwrap_or_else(|| merged.suggested_filename()));
+                    }
+                    self.activate_route_doc(merged.clone(), silent)
+                } else {
+                    Value::Null
+                };
+                Ok(json!({
+                    "imported": true,
+                    "document": merged.to_value()?,
+                    "route": route,
+                    "saved_filename": saved_filename,
+                }))
+            }
+            "build_from_pins" => {
+                let pins_val = req
+                    .get("pins")
+                    .ok_or_else(|| CoreError::InvalidArgument("Missing pins array".to_owned()))?;
+                let pins: Vec<RoutePinInput> = serde_json::from_value(pins_val.clone())?;
+                if pins.is_empty() {
+                    return Err(CoreError::InvalidArgument("No pins supplied".to_owned()));
+                }
+                let title = json_str_trimmed(req.get("title"));
+                let map_id = json_i64(req.get("map_id"))
+                    .filter(|&m| m > 0)
+                    .map(|m| m as i32)
+                    .unwrap_or(2);
+                let provider = json_str_trimmed(req.get("provider"));
+                let optimize = json_truthy(req.get("optimize"), true);
+                let cluster_by_teleport = json_truthy(req.get("cluster_by_teleport"), true);
+                let max_stops_per_section = req
+                    .get("max_stops_per_section")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(18) as usize;
+                let doc = build_route_doc_from_pins(
+                    &title,
+                    map_id,
+                    &provider,
+                    &pins,
+                    BuildRouteFromPinsOptions {
+                        optimize,
+                        cluster_by_teleport,
+                        max_stops_per_section,
+                    },
+                    Some(&self.maps_db),
+                )?;
+                let saved_filename = if json_truthy(req.get("save"), false) {
+                    let _ = save_route_to_library(&self.paths.routes_dir(), &doc)?;
+                    Some(doc.suggested_filename())
+                } else {
+                    None
+                };
+                let route = if json_truthy(req.get("activate"), true) {
+                    let silent = json_truthy(req.get("silent"), false);
+                    {
+                        let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.active_library_filename = saved_filename.clone();
+                        rs.active_route_key =
+                            Some(saved_filename.clone().unwrap_or_else(|| doc.suggested_filename()));
+                    }
+                    self.activate_route_doc(doc.clone(), silent)
+                } else {
+                    Value::Null
+                };
+                Ok(json!({
+                    "built": true,
+                    "document": doc.to_value()?,
+                    "route": route,
+                    "saved_filename": saved_filename,
+                }))
+            }
+            "community_catalog" => {
+                let lang = {
+                    let raw_lang = json_str_trimmed(req.get("lang"));
+                    if raw_lang.is_empty() {
+                        get_language()
+                    } else {
+                        raw_lang
+                    }
+                };
+                let cat = fetch_community_catalog(
+                    &self.paths.cache_dir,
+                    &CommunityCatalogRequest {
+                        source: json_str_trimmed(req.get("source")),
+                        category: json_str_trimmed(req.get("category")),
+                        map_id: json_i64(req.get("map_id"))
+                            .filter(|&m| m > 0)
+                            .map(|m| m as i32),
+                        lang,
+                        query: json_str_trimmed(req.get("query")),
+                        refresh: json_truthy(req.get("refresh"), false),
+                    },
+                )?;
+                Ok(serde_json::to_value(cat)?)
+            }
+            "community_preview" => {
+                let source = json_str_trimmed(req.get("source"));
+                let pack_id = json_str_trimmed(req.get("pack_id"));
+                if source.is_empty() || pack_id.is_empty() {
+                    return Err(CoreError::InvalidArgument(
+                        "Missing source or pack_id".to_owned(),
+                    ));
+                }
+                let lang = {
+                    let raw_lang = json_str_trimmed(req.get("lang"));
+                    if raw_lang.is_empty() {
+                        get_language()
+                    } else {
+                        raw_lang
+                    }
+                };
+                let prev = preview_community_pack(
+                    &self.paths.cache_dir,
+                    &CommunityPreviewRequest {
+                        source,
+                        pack_id,
+                        map_id: json_i64(req.get("map_id"))
+                            .filter(|&m| m > 0)
+                            .map(|m| m as i32),
+                        lang,
+                        refresh: json_truthy(req.get("refresh"), false),
+                    },
+                )?;
+                Ok(serde_json::to_value(prev)?)
+            }
+            "community_progress" => {
+                let job_id = json_str_trimmed(req.get("job_id"));
+                if job_id.is_empty() {
+                    return Err(CoreError::InvalidArgument("Missing job_id".to_owned()));
+                }
+                let prog = {
+                    let reg = {
+                        let rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        Arc::clone(&rs.download_progress)
+                    };
+                    let guard = reg.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.get(&job_id).cloned()
+                };
+                Ok(serde_json::to_value(prog.unwrap_or(
+                    CommunityDownloadProgress {
+                        job_id,
+                        ..Default::default()
+                    },
+                ))?)
+            }
+            "community_download" => {
+                let source = json_str_trimmed(req.get("source"));
+                let pack_id = json_str_trimmed(req.get("pack_id"));
+                if source.is_empty() || pack_id.is_empty() {
+                    return Err(CoreError::InvalidArgument(
+                        "Missing source or pack_id".to_owned(),
+                    ));
+                }
+                let lang = {
+                    let raw_lang = json_str_trimmed(req.get("lang"));
+                    if raw_lang.is_empty() {
+                        get_language()
+                    } else {
+                        raw_lang
+                    }
+                };
+                let title_raw = json_str_trimmed(req.get("title"));
+                let share_raw = json_str_trimmed(req.get("share_url"));
+                let selected_paths: Vec<String> = req
+                    .get("selected_paths")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let job_id = {
+                    let raw_j = json_str_trimmed(req.get("job_id"));
+                    (!raw_j.is_empty()).then_some(raw_j)
+                };
+                let progress_reg = {
+                    let rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                    Arc::clone(&rs.download_progress)
+                };
+                let out = download_community_route_detailed(
+                    &self.paths.cache_dir,
+                    &CommunityDownloadRequest {
+                        source,
+                        pack_id,
+                        map_id: json_i64(req.get("map_id"))
+                            .filter(|&m| m > 0)
+                            .map(|m| m as i32),
+                        lang,
+                        title_override: (!title_raw.is_empty()).then_some(title_raw),
+                        share_url: (!share_raw.is_empty()).then_some(share_raw),
+                        max_files: req
+                            .get("max_files")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize,
+                        refresh: json_truthy(req.get("refresh"), false),
+                        selected_paths,
+                        job_id,
+                    },
+                    Some(&self.maps_db),
+                    Some(&progress_reg),
+                )?;
+                let doc = out.doc;
+                let saved_filename = if json_truthy(req.get("save"), false) {
+                    let _ = save_route_to_library(&self.paths.routes_dir(), &doc)?;
+                    Some(doc.suggested_filename())
+                } else {
+                    None
+                };
+                let route = if json_truthy(req.get("activate"), true) {
+                    let silent = json_truthy(req.get("silent"), false);
+                    let doc_stop_ids: Vec<String> = doc
+                        .sections
+                        .iter()
+                        .flat_map(|s| s.stops.iter().map(|st| st.id.clone()))
+                        .collect();
+                    {
+                        let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                        for sid in &doc_stop_ids {
+                            nav.collected_ids.remove(sid);
+                            nav.skipped_ids.remove(sid);
+                        }
+                    }
+                    {
+                        let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.active_library_filename = saved_filename.clone();
+                        rs.active_route_key =
+                            Some(saved_filename.clone().unwrap_or_else(|| doc.suggested_filename()));
+                    }
+                    self.activate_route_doc(doc.clone(), silent)
+                } else {
+                    Value::Null
+                };
+                Ok(json!({
+                    "downloaded": true,
+                    "document": doc.to_value()?,
+                    "route": route,
+                    "saved_filename": saved_filename,
+                    "downloaded_files": out.downloaded_files,
+                    "total_selected_files": out.total_selected_files,
+                    "truncated_files": out.truncated_files,
+                }))
             }
             "delete_saved" => {
                 let fname = json_str_trimmed(req.get("filename"));
@@ -1763,6 +2381,18 @@ impl AppState {
                     return Err(CoreError::InvalidArgument("Missing filename".to_owned()));
                 }
                 let deleted = delete_saved_route(&self.paths.routes_dir(), &fname)?;
+                if deleted {
+                    let snapshot = {
+                        let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.persisted_state.progress_by_key.remove(&fname);
+                        if rs.active_library_filename.as_deref() == Some(fname.as_str()) {
+                            rs.active_library_filename = None;
+                            rs.persisted_state.active_filename = None;
+                        }
+                        rs.persisted_state.clone()
+                    };
+                    let _ = save_persisted_route_state(&self.paths.route_state_path(), &snapshot);
+                }
                 Ok(json!({ "deleted": deleted, "filename": fname }))
             }
             "parse_share_url" => {
@@ -1808,7 +2438,13 @@ impl AppState {
                 let done: Vec<Vec<bool>> = doc
                     .sections
                     .iter()
-                    .map(|sec| sec.stops.iter().map(|st| nav.is_route_stop_done(&st.id)).collect())
+                    .enumerate()
+                    .map(|(si, sec)| {
+                        sec.stops
+                            .iter()
+                            .map(|st| nav.is_route_stop_done_in_section(si, &st.id))
+                            .collect()
+                    })
                     .collect();
                 (doc.clone(), active, done)
             }
@@ -2330,7 +2966,7 @@ impl AppState {
         self.nav_hud.flash(&t(key, args), kind, duration_s);
     }
 
-    pub fn apply_guide(self: &Arc<Self>, guide: &PinGuide) {
+    pub fn apply_guide(&self, guide: &PinGuide) {
         let cur_id = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pin) = nav.get_pin_mut(&guide.pin_id) {
@@ -2876,7 +3512,7 @@ impl AppState {
 
     pub fn set_language(self: &Arc<Self>, lang: &str) -> CoreResult<Value> {
         let lower = lang.trim().to_ascii_lowercase();
-        let raw = if matches!(lower.as_str(), "vi" | "en" | "auto") {
+        let raw = if gh_core::config::VALID_LANGUAGES.contains(&lower.as_str()) {
             lower
         } else {
             "auto".to_owned()
@@ -3658,9 +4294,12 @@ impl AppState {
         }
         self.audio.play("success", false);
         let section_pushed = self.maybe_notify_route_section_completion();
-        if !section_pushed && !self.sync_active_route_progress_update() {
-            self.push_lan_snapshot(true);
-            self.broadcast_active_target_state(false);
+        if !section_pushed {
+            self.persist_active_route_state();
+            if !self.sync_active_route_progress_update() {
+                self.push_lan_snapshot(true);
+                self.broadcast_active_target_state(false);
+            }
         }
     }
 
@@ -3668,16 +4307,18 @@ impl AppState {
         if !self.engine_active.load(Ordering::Acquire) {
             return;
         }
-        let (last_action, pin_id, pin_opt) = {
+        let (last_action, pin_id, pin_opt, sec_changed) = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_sec = nav.active_route_section_index();
             match nav.peek_history() {
-                None => (None, String::new(), None),
+                None => (None, String::new(), None, false),
                 Some((act, pid)) => {
                     let act_owned = act.to_owned();
                     let pid_owned = pid.to_owned();
                     let pin = nav.get_pin(&pid_owned).cloned();
                     nav.undo();
-                    (Some(act_owned), pid_owned, pin)
+                    let next_sec = nav.active_route_section_index();
+                    (Some(act_owned), pid_owned, pin, prev_sec != next_sec)
                 }
             }
         };
@@ -3707,6 +4348,19 @@ impl AppState {
             );
             self.audio.play("info", false);
         }
+        if sec_changed {
+            match pin_opt
+                .as_ref()
+                .and_then(|p| self.guide_fetcher.get_cached(&p.id, None))
+            {
+                Some(cached) => self.apply_guide(&cached),
+                None => {
+                    self.nav_hud.set_guide_status("");
+                    self.nav_hud.set_guide_suggestion(None);
+                }
+            }
+        }
+        self.persist_active_route_state();
         if !self.sync_active_route_progress_update() {
             self.push_lan_snapshot(true);
             self.broadcast_active_target_state(false);
@@ -3866,6 +4520,13 @@ impl AppState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .nav_hud_enabled;
+        let mmap_open = self
+            .state_machine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            != MapState::Closed;
+        let show_toast_feedback = !nav_hud_enabled || mmap_open;
         let game_rect = self
             .game_state
             .lock()
@@ -3875,7 +4536,7 @@ impl AppState {
         match step {
             RouteSectionStepResult::NoRoute => {
                 self.nav_flash("hud.flash.route_none", HudPalette::Warning, 2.4, &[]);
-                if !nav_hud_enabled {
+                if show_toast_feedback {
                     self.hud_toast.show_toast(
                         &t("hud.flash.route_none", &[]),
                         "",
@@ -3892,7 +4553,7 @@ impl AppState {
                     2.2,
                     &[("name", &section_name)],
                 );
-                if !nav_hud_enabled {
+                if show_toast_feedback {
                     self.hud_toast.show_toast(
                         &t("hud.flash.route_single_section", &[("name", &section_name)]),
                         "",
@@ -3914,6 +4575,7 @@ impl AppState {
                     self.broadcast_target_lock_state();
                 }
                 if let Some(ref st) = status_opt {
+                    self.persist_active_route_state();
                     self.push_route_state_update(st);
                 }
                 self.ensure_guide(next_target.as_ref());
@@ -3935,7 +4597,7 @@ impl AppState {
                     )
                 };
                 self.nav_hud.flash(&msg, HudPalette::Info, 2.6);
-                if !nav_hud_enabled {
+                if show_toast_feedback {
                     self.hud_toast
                         .show_toast(&msg, "", ToastKind::Info, 2200, game_rect);
                 }
@@ -4644,11 +5306,16 @@ fn make_test_state_full(
     use gh_net::sync_server::SyncServerConfig;
     use std::time::Duration;
 
-    let mut cfg = AppConfig::default();
-    cfg.hoyolab_sync.auto_check_on_startup = false;
-    cfg.hoyolab_sync.auto_update_mode = "off".to_owned();
     let config_path = root.join("config.json");
-    let _ = cfg.save_to_file(&config_path);
+    let mut cfg = if config_path.exists() {
+        AppConfig::load_or_create(&config_path)
+    } else {
+        let mut c = AppConfig::default();
+        c.hoyolab_sync.auto_check_on_startup = false;
+        c.hoyolab_sync.auto_update_mode = "off".to_owned();
+        let _ = c.save_to_file(&config_path);
+        c
+    };
     let disk_ports = (cfg.ws_port, cfg.lan_companion_port);
     if let Some(p) = cli_port
         && p > 0
@@ -4951,7 +5618,7 @@ pub(crate) fn build_radar_route_overlay(
                 from_lng: anchor.lng,
                 to_lat: first.lat,
                 to_lng: first.lng,
-                done: nav.is_route_stop_done(&first.id),
+                done: nav.is_route_stop_done_in_section(si, &first.id),
                 step_index: step_counter,
                 color,
                 emphasized: true,
@@ -4967,7 +5634,8 @@ pub(crate) fn build_radar_route_overlay(
                     from_lng: a.lng,
                     to_lat: b.lat,
                     to_lng: b.lng,
-                    done: nav.is_route_stop_done(&a.id) && nav.is_route_stop_done(&b.id),
+                    done: nav.is_route_stop_done_in_section(si, &a.id)
+                        && nav.is_route_stop_done_in_section(si, &b.id),
                     step_index: step_counter,
                     color,
                     emphasized,
@@ -4982,7 +5650,8 @@ pub(crate) fn build_radar_route_overlay(
                         from_lng: a.lng,
                         to_lat: b.lat,
                         to_lng: b.lng,
-                        done: nav.is_route_stop_done(&a.id) && nav.is_route_stop_done(&b.id),
+                        done: nav.is_route_stop_done_in_section(si, &a.id)
+                            && nav.is_route_stop_done_in_section(si, &b.id),
                         step_index: step_counter,
                         color,
                         emphasized,
@@ -5003,7 +5672,8 @@ pub(crate) fn build_radar_route_overlay(
                 from_lng: last_cur.lng,
                 to_lat: first_next.lat,
                 to_lng: first_next.lng,
-                done: nav.is_route_stop_done(&last_cur.id) && nav.is_route_stop_done(&first_next.id),
+                done: nav.is_route_stop_done_in_section(si, &last_cur.id)
+                    && nav.is_route_stop_done_in_section(si + 1, &first_next.id),
                 step_index: step_counter,
                 color,
                 emphasized,
@@ -5013,7 +5683,7 @@ pub(crate) fn build_radar_route_overlay(
 
         for stop in &sec.stops {
             if stop.kind != RouteStopKind::Collectible
-                || nav.is_route_stop_done(&stop.id)
+                || nav.is_route_stop_done_in_section(si, &stop.id)
                 || !seen_ids.insert(stop.id.as_str())
             {
                 continue;
@@ -5037,7 +5707,7 @@ pub(crate) fn build_radar_route_overlay(
         let has_remaining = sec
             .stops
             .iter()
-            .any(|s| s.kind == RouteStopKind::Collectible && !nav.is_route_stop_done(&s.id));
+            .any(|s| s.kind == RouteStopKind::Collectible && !nav.is_route_stop_done_in_section(active_sec_idx, &s.id));
         if !has_remaining {
             return None;
         }
@@ -7114,6 +7784,211 @@ mod tests {
 
         let _ = set_language(Some(&prev_lang), None);
         state.server.stop().await;
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn route_commands_save_import_multi_and_build_from_pins_work_end_to_end() {
+        use gh_core::multimap::{MapMeta, WaypointEntry};
+
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_route_hub_cmds_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            2,
+            MapMeta {
+                id: 2,
+                name: "Teyvat".to_owned(),
+                priority: 1,
+                waypoints: vec![WaypointEntry {
+                    id: 99001,
+                    label_id: 3,
+                    is_primary: true,
+                    x_pos: 100.0,
+                    y_pos: 200.0,
+                    area_id: 1,
+                    map_id: 2,
+                    z_level: 0,
+                    icon_sign: 0,
+                    point_group: None,
+                }],
+                ..Default::default()
+            },
+        );
+        let db = Arc::new(MultimapDb {
+            maps,
+            ..Default::default()
+        });
+        let state = make_test_state_with_db(&root, None, None, Some(db));
+
+        // 1. import_multi merges BetterGI + HoYoLAB custom pin routes, saves, and activates
+        let imp = state
+            .handle_route_command(&json!({
+                "action": "import_multi",
+                "title": "Combined Artifact Pack",
+                "save": true,
+                "silent": true,
+                "items": [
+                    {
+                        "info": { "name": "BGI Spot", "map_name": "Teyvat" },
+                        "positions": [
+                            { "x": -848.24, "y": 2128.02, "type": "teleport" },
+                            { "x": -880.0, "y": 2100.0, "type": "target", "action": "investigate" }
+                        ]
+                    },
+                    {
+                        "title": "HL Custom",
+                        "map_id": 2,
+                        "raw": {
+                            "retcode": 0,
+                            "data": {
+                                "sections": [{
+                                    "name": "Custom S2",
+                                    "system_points": [],
+                                    "custom_points": [
+                                        { "id": "c_10", "label_id": 0, "x_pos": 150.0, "y_pos": 250.0, "point_name": "Pin 10" }
+                                    ]
+                                }]
+                            }
+                        }
+                    }
+                ]
+            }))
+            .expect("import_multi");
+        assert_eq!(imp["imported"], true);
+        assert_eq!(imp["route"]["section_count"], 2);
+        assert!(imp["saved_filename"].as_str().is_some());
+        assert!(imp.get("path").is_none(), "must not leak filesystem paths");
+
+        // 2. save accepts explicit doc + title override without leaking raw path
+        let saved = state
+            .handle_route_command(&json!({
+                "action": "save",
+                "title": "Renamed Route Copy",
+                "doc": imp["document"]
+            }))
+            .expect("save explicit doc");
+        assert_eq!(saved["saved"], true);
+        assert_eq!(saved["title"], "Renamed Route Copy");
+        assert!(saved.get("path").is_none());
+
+        let listed = state
+            .handle_route_command(&json!({ "action": "list_saved" }))
+            .expect("list_saved");
+        assert!(listed["routes"].as_array().unwrap().len() >= 2);
+
+        // 3. build_from_pins runs TSP optimization + clusters near TP 99001
+        let built = state
+            .handle_route_command(&json!({
+                "action": "build_from_pins",
+                "title": "My Custom TSP Route",
+                "map_id": 2,
+                "provider": "hoyolab",
+                "optimize": true,
+                "cluster_by_teleport": true,
+                "max_stops_per_section": 10,
+                "save": true,
+                "silent": true,
+                "pins": [
+                    { "id": "p_far", "lat": 220.0, "lng": 160.0, "name": "Far Pin", "is_custom": true },
+                    { "id": "p_near", "lat": 205.0, "lng": 108.0, "name": "Near Pin", "is_custom": true }
+                ]
+            }))
+            .expect("build_from_pins");
+        assert_eq!(built["built"], true);
+        assert_eq!(built["route"]["active"], true);
+        let stops = built["document"]["sections"][0]["stops"].as_array().unwrap();
+        assert_eq!(stops[0]["kind"], "teleport");
+        assert_eq!(stops[1]["id"], "p_near");
+        assert_eq!(stops[2]["id"], "p_far");
+
+        // 4. Export by filename reads saved route WITHOUT overwriting active route
+        let active_title_before = state
+            .handle_route_command(&json!({ "action": "status" }))
+            .unwrap()["title"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let copy_fname = saved["filename"].as_str().unwrap().to_owned();
+        let exp_copy = state
+            .handle_route_command(&json!({ "action": "export", "filename": copy_fname }))
+            .expect("export by filename");
+        assert_eq!(exp_copy["doc"]["title"], "Renamed Route Copy");
+        let active_title_after = state
+            .handle_route_command(&json!({ "action": "status" }))
+            .unwrap()["title"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(active_title_after, active_title_before, "export by filename must not overwrite active route");
+
+        // 5. set_auto_pass persists config and updates route status
+        let ap = state
+            .handle_route_command(&json!({ "action": "set_auto_pass", "enabled": false }))
+            .expect("set_auto_pass false");
+        assert_eq!(ap["auto_pass_farm"], false);
+        assert_eq!(
+            state.handle_route_command(&json!({ "action": "status" })).unwrap()["auto_pass_farm"],
+            false
+        );
+
+        // 6. Save & load_saved progress + reset_saved + init_route_persistence across restart
+        let saved_tsp = built["saved_filename"].as_str().unwrap().to_owned();
+        {
+            let mut nav = state.nav_controller.lock().unwrap();
+            nav.mark_collected(Some("p_near"));
+        }
+        state.persist_active_route_state();
+        let listed_prog = state
+            .handle_route_command(&json!({ "action": "list_saved" }))
+            .unwrap();
+        let meta = listed_prog["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["filename"] == saved_tsp)
+            .expect("saved tsp in list");
+        assert_eq!(meta["is_active"], true);
+        assert_eq!(meta["done_count"], 1);
+
+        // Fresh state at same root restores saved route + progress via init_route_persistence
+        let state2 = make_test_state_with_db(&root, None, None, None);
+        state2.init_route_persistence();
+        let st2 = state2
+            .handle_route_command(&json!({ "action": "status" }))
+            .unwrap();
+        assert_eq!(st2["active"], true);
+        assert_eq!(st2["title"], "My Custom TSP Route");
+        assert_eq!(st2["route_done"], 1);
+        assert_eq!(st2["auto_pass_farm"], false, "persisted config auto_pass_farm");
+
+        // reset_saved zeroes active progress
+        let rst = state2
+            .handle_route_command(&json!({ "action": "reset_saved", "filename": saved_tsp }))
+            .expect("reset_saved");
+        assert_eq!(rst["reset"], true);
+        let st2_after = state2
+            .handle_route_command(&json!({ "action": "status" }))
+            .unwrap();
+        assert_eq!(st2_after["route_done"], 0);
+
+        state2.nav_hud.close();
+        state2.hud_toast.close();
+        state2.guide_fetcher.stop();
+        state2.audio.close();
+        state2.capturer.close();
+
         state.nav_hud.close();
         state.hud_toast.close();
         state.guide_fetcher.stop();

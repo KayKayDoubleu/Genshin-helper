@@ -12,7 +12,7 @@
   // (which pinned the HoYoLAB page to English over the app's Vietnamese); dropped on load.
   const LEGACY_LOCAL_KEY_LANG = 'gh_lang';
   const STORAGE_KEY_COMPACT = 'gh_compact_ui';
-  const SUPPORTED_LANGS = ['vi', 'en'];
+  const SUPPORTED_LANGS = ['vi', 'en', 'ja'];
   const DEFAULT_LANG = 'en';
 
   function normalizeLang(raw) {
@@ -23,6 +23,9 @@
     }
     if (cleaned === 'vi' || cleaned.startsWith('vi-') || cleaned.startsWith('vietnamese')) {
       return 'vi';
+    }
+    if (cleaned === 'ja' || cleaned.startsWith('ja-') || cleaned === 'jp' || cleaned.startsWith('japanese')) {
+      return 'ja';
     }
     if (cleaned === 'en' || cleaned.startsWith('en-') || cleaned.startsWith('english')) {
       return 'en';
@@ -61,13 +64,26 @@
     });
   }
 
+  function initBundleMap(initialBundles) {
+    const out = {};
+    for (const lang of SUPPORTED_LANGS) {
+      out[lang] = (initialBundles && initialBundles[lang] && typeof initialBundles[lang] === 'object')
+        ? { ...initialBundles[lang] }
+        : {};
+    }
+    return out;
+  }
+
+  function hasAnyBundleEntries(bundleMap) {
+    return Boolean(
+      bundleMap && SUPPORTED_LANGS.some((lang) => Object.keys(bundleMap[lang] || {}).length > 0)
+    );
+  }
+
   function createI18n(initialBundles, initialLang, sharedListeners) {
-    let bundles = {
-      vi: (initialBundles && initialBundles.vi) ? { ...initialBundles.vi } : {},
-      en: (initialBundles && initialBundles.en) ? { ...initialBundles.en } : {}
-    };
+    let bundles = initBundleMap(initialBundles);
     let currentLang = resolveLanguage(initialLang);
-    let ready = Boolean(Object.keys(bundles.vi).length > 0 || Object.keys(bundles.en).length > 0);
+    let ready = hasAnyBundleEntries(bundles);
     // A shared Set lets listeners survive a re-run of this script (see the MAIN-world core below).
     const listeners = sharedListeners instanceof Set ? sharedListeners : new Set();
 
@@ -81,13 +97,12 @@
 
     function setBundles(nextBundles) {
       if (!nextBundles || typeof nextBundles !== 'object') return;
-      if (nextBundles.vi && typeof nextBundles.vi === 'object') {
-        bundles.vi = { ...nextBundles.vi };
+      for (const lang of SUPPORTED_LANGS) {
+        if (nextBundles[lang] && typeof nextBundles[lang] === 'object') {
+          bundles[lang] = { ...nextBundles[lang] };
+        }
       }
-      if (nextBundles.en && typeof nextBundles.en === 'object') {
-        bundles.en = { ...nextBundles.en };
-      }
-      ready = Boolean(Object.keys(bundles.vi).length > 0 || Object.keys(bundles.en).length > 0);
+      ready = hasAnyBundleEntries(bundles);
       notify();
     }
 
@@ -270,6 +285,7 @@
       "page.route.reset_btn": "Đặt lại",
       "page.route.reset_done": "↺ Đã đặt lại tiến độ tuyến về đầu chặng 1!",
       "page.route.reset_title": "Đi lại tuyến từ đầu (không đụng ghim đã đánh dấu trên HoYoLAB)",
+      "page.route.section_picker_title": "Chọn nhanh đoạn route",
       "page.route.stop_btn": "Dừng",
       "page.sync.already_marked_title": "Đã ghim từ trước",
       "page.sync.already_marked_toast": "ℹ️ Điểm này ĐÃ ĐƯỢC GHIM từ trước!",
@@ -404,6 +420,7 @@
       "page.route.reset_btn": "Reset",
       "page.route.reset_done": "↺ Route progress reset to section 1!",
       "page.route.reset_title": "Restart route from section 1 (does not change HoYoLAB marks)",
+      "page.route.section_picker_title": "Jump to route section",
       "page.route.stop_btn": "Stop",
       "page.sync.already_marked_title": "Already Marked",
       "page.sync.already_marked_toast": "ℹ️ This pin is ALREADY MARKED!",
@@ -441,19 +458,154 @@
       "page.unpin.recenter_title": "Resume auto-following player position",
       "page.unpin.resumed_toast": "🎯 Resumed auto-following player position",
       "page.unpin.toast": "✋ Auto-follow paused — Click button to re-center"
+    },
+    "ja": {
+      "page.area.fallback": "エリア {id}",
+      "page.area.switched": "🗺️ エリアを自動切替: [{name}]",
+      "page.autosync.off": "⏸️ 自動マップ同期 (M): OFF",
+      "page.autosync.on": "⚡ 自動マップ同期 (M): ON",
+      "page.compact.disabled": "✨ HoYoLAB簡易UI: OFF",
+      "page.compact.enabled": "✨ HoYoLAB簡易UI: ON",
+      "page.diag.captured_ok": "📸 診断データを取得: [{folder}]。詳細メモを入力してください。",
+      "page.diag.captured_warn": "📸 診断データを取得: [{folder}]。{reason}",
+      "page.diag.modal.badge_ok": "ワールド座標ロック済",
+      "page.diag.modal.badge_warn": "ランドマーク不足 / 画面外",
+      "page.diag.modal.bundle_prefix": "フォルダ: {folder}",
+      "page.diag.modal.close": "閉じる",
+      "page.diag.modal.copied_discord": "定型文をコピーしました — .zipをドロップして #support-and-bugs に貼り付けてください。",
+      "page.diag.modal.copy_discord": "Discord定型文コピー",
+      "page.diag.modal.discord_footer": "{zip} を添付 (UID・個人情報は消去済)",
+      "page.diag.modal.discord_hint": "スクリーンショットとログをフォルダに保存しました (.zipは未作成)。簡易メモは「メモを保存」、Discord共有時は「保存＆.zipを開く」を押してください。",
+      "page.diag.modal.folder_error": "フォルダを開けません (デスクトップアプリを起動してください)。",
+      "page.diag.modal.folder_opened": "エクスプローラーで診断フォルダを開きました。",
+      "page.diag.modal.offline_error": "デスクトップサーバー (127.0.0.1:8765) に接続できません！",
+      "page.diag.modal.open_folder": "フォルダを開く",
+      "page.diag.modal.placeholder": "状況を入力 (例: フォンテーヌへドラッグしても元の位置に戻る)...",
+      "page.diag.modal.save": "保存＆.zipを開く",
+      "page.diag.modal.save_error": "メモを保存できませんでした。",
+      "page.diag.modal.save_only": "メモを保存",
+      "page.diag.modal.saved_inline": "{zip} を作成し、フォルダ表示＆テンプレートをコピーしました！",
+      "page.diag.modal.saved_only_inline": "{folder}/05_user_note.txt にメモを保存しました (.zip未作成)。",
+      "page.diag.modal.saved_toast": "📝 診断メモを [{folder}]/05_user_note.txt に保存しました",
+      "page.diag.modal.saving": "保存中...",
+      "page.diag.modal.shortcut_hint": "Ctrl + Enter: メモのみ保存 • Esc: 閉じる (キャプチャ保存済)",
+      "page.diag.modal.skip": "閉じる (保存済)",
+      "page.diag.modal.title": "📸 診断キャプチャ保存完了",
+      "page.diag.tag.no_cave_img": "[地下画像なし]",
+      "page.diag.tag.other": "[その他]",
+      "page.diag.tag.panning_no_arrow": "[マップ操作中/矢印なし]",
+      "page.diag.tag.wrong_floor": "[階層誤判定]",
+      "page.diag.tag.wrong_pos": "[位置ずれ]",
+      "page.engine.resumed": "⚡ エンジンを再開しました！",
+      "page.engine.standby": "💤 エンジンを待機状態にしました (CPU 0%)",
+      "page.export.done": "✅ [{format}] 出力完了: 一致 {matched} • 不一致 {unmatched} • 情報不足 {missing}",
+      "page.export.error": "❌ 出力失敗: {error}",
+      "page.export.fetching": "📦 HoYoLABの全ピンと標記状態を取得中 ({format})...",
+      "page.export.login_required": "⚠️ 標記済みピンを出力するにはHoYoLABマップ側でログインしてください。",
+      "page.hotkey.updated": "⚙️ ホットキー [{action}] を変更: [{name}]",
+      "page.layer.activated_floor": "✅ 階層別フロアを有効化: [{label}]",
+      "page.layer.activating": "🗺️ [階層別マップ] を有効化中...",
+      "page.layer.default_underground": "地下",
+      "page.layer.enter_explore": "🗺️ 階層別マップへ移行: [{label}]",
+      "page.layer.exit_surface": "🌤️ 地上階層へ戻りました！",
+      "page.layer.floor_fallback": "第{idx}層",
+      "page.layer.layered_label": "階層別",
+      "page.layer.selected_floor": "✅ 階層別フロアを選択: [{label}]",
+      "page.layer.surface_label": "地上",
+      "page.layer.switch_floor": "🗺️ 地下階層を切替: [{label}]",
+      "page.manual.banner_pick": "📍 マップで階層を選び、キャラの位置をクリックしてください (Escでキャンセル)",
+      "page.manual.btn_cancel": "キャンセル",
+      "page.manual.btn_set": "位置設定",
+      "page.manual.btn_set_title": "クリック後、マップ上の地点を選んで現在地と階層を設定 (Shift + 右クリックでも可)",
+      "page.manual.ctx_set_here": "📍 ここを現在地に設定 ({layer})",
+      "page.manual.ctx_set_lock": "🔒 現在地を設定＆階層固定 ({layer})",
+      "page.manual.ctx_unlock": "🔓 階層固定を解除",
+      "page.manual.lock_floor": "階層を固定",
+      "page.manual.toast_failed": "❌ 手動位置を設定できません — デスクトップアプリを確認してください",
+      "page.manual.toast_set": "📍 手動位置を設定しました ({layer})",
+      "page.manual.toast_set_locked": "🔒 位置設定＆階層を固定しました ({layer})",
+      "page.manual.toast_unlocked": "🔓 階層固定を解除 — 自動判定を再開",
+      "page.manual.unlock_floor_title": "手動階層の固定を解除 (自動階層判定を再開)",
+      "page.marker.title": "現在地 ({lat}, {lng}){floor}",
+      "page.nav.lock_pill_cancel": "解除",
+      "page.nav.marked": "ゲーム内操作で標記: {name}",
+      "page.nav.marked_direct": "HoYoLAB上で直接標記: {name} (フィルター不要)",
+      "page.nav.navigate_btn": "ここへ誘導",
+      "page.nav.navigate_err": "誘導設定に失敗しました — デスクトップアプリが起動中か確認してください。",
+      "page.nav.navigate_locked": "🧭 誘導ターゲット設定: {name}",
+      "page.nav.navigate_title": "このピンをゲーム内ミニHUDへ固定してゲームに戻る",
+      "page.nav.pin_not_found": "Webマップ上でピン「{name}」が見つかりません — 該当カテゴリーのフィルターをONにしてください。",
+      "page.nav.route_local_login": "ルート地点「{name}」をアプリ内で完了 (HoYoLAB未ログイン)。",
+      "page.nav.route_local_only": "ルート地点「{name}」をアプリ内で完了 (ローカル地点)。",
+      "page.nav.unlock_btn": "誘導解除",
+      "page.nav.unlock_title": "固定中の誘導ターゲットを解除",
+      "page.nav.unlocked": "誘導ターゲットの固定を解除しました。",
+      "page.nav.unmarked": "ゲーム内操作で標記解除: {name}",
+      "page.nav.unmarked_direct": "HoYoLAB上で直接標記解除: {name}",
+      "page.route.captured": "🧭 Webルート同期: {title} (全{sections}区間)",
+      "page.route.captured_hint": "🧭 ルート同期: {title} ({sections}区間) — ゲーム内 M キーでオーバーレイ表示",
+      "page.route.cleared": "🧹 Webルートを停止しました。",
+      "page.route.export_btn": "書出",
+      "page.route.focus_btn": "ルート全体",
+      "page.route.next_sec_title": "次の区間",
+      "page.route.prev_sec_title": "前の区間",
+      "page.route.reattach_btn": "現在地へ",
+      "page.route.reattached": "📍 カメラを現在地へ再追従しました",
+      "page.route.reclick_hint": "🧭 ルート欄が開いています — ルートを1回クリックするか再読込で同期します",
+      "page.route.reset_btn": "リセット",
+      "page.route.reset_done": "↺ ルート進捗を区間1へリセットしました！",
+      "page.route.reset_title": "ルート進捗を区間1に戻す (HoYoLABの標記は変更しません)",
+      "page.route.section_picker_title": "区間を直接選択",
+      "page.route.stop_btn": "停止",
+      "page.sync.already_marked_title": "標記済み",
+      "page.sync.already_marked_toast": "ℹ️ このピンはすでに【標記済み】です！",
+      "page.sync.default_pin_title": "マップピン",
+      "page.sync.error_title": "同期エラー",
+      "page.sync.error_toast": "❌ エラー: {error}",
+      "page.sync.low_landmarks": "⚠️ ランドマーク不足！ワープポイントが映るまで少し縮小/移動してください",
+      "page.sync.low_landmarks_detail": "縮小してワープポイントを表示してください",
+      "page.sync.low_landmarks_title": "ランドマーク不足",
+      "page.sync.map_not_found": "❌ Leafletマップが見つかりません。ページの読み込み完了をお待ちください。",
+      "page.sync.map_not_ready_detail": "読み込み完了後にもう一度お試しください",
+      "page.sync.map_not_ready_title": "HoYoLABマップ準備中",
+      "page.sync.map_opened": "✅ マップ [{name}] を開きました！座標へ移動中...",
+      "page.sync.marked_dist": "距離 {dist}m",
+      "page.sync.marked_title": "標記完了: {title}",
+      "page.sync.marked_toast": "✅ 同期＆標記完了: [{title}]！",
+      "page.sync.nearest_opening": "最寄りのピンまで {dist}m。詳細を開いています...",
+      "page.sync.no_mark_btn": "⚠️ 最寄りのピンに標記ボタンが見つかりません。",
+      "page.sync.no_markers": "❌ 表示中のピンがありません！左のフィルターで宝箱や神の瞳をONにしてください。",
+      "page.sync.no_match": "❌ 一致するピンが見つかりません。",
+      "page.sync.no_nearby_title": "近くにピンなし (< 60m)",
+      "page.sync.no_nearby_toast": "✅ 座標＆階層を同期しました！ (60m以内にピンなし)",
+      "page.sync.not_detected": "⚠️ ゲーム内位置を検出できません！マップ (M) を開いて再試行してください。",
+      "page.sync.not_detected_detail": "ゲーム内でマップ (M) を開いて再試行",
+      "page.sync.not_detected_title": "位置を検出できません",
+      "page.sync.panning_to": "Webマップを現在地{map}へ移動中: [{lat}, {lng}]...",
+      "page.sync.switching_map": "🔄 マップを自動切替中: [{name}]...",
+      "page.sync.synced_pos": "✅ 座標を同期しました{floor}！",
+      "page.tsp.cleared": "🧹 マップからTSPルートを消去しました。",
+      "page.tsp.error": "❌ TSPルートエラー: {error}",
+      "page.tsp.no_pins": "⚠️ ルート計算できる未標記ピンが表示されていません。",
+      "page.tsp.planned": "🧭 ルート作成完了: {count}個 (ワープ {teleports}回)！",
+      "page.tsp.planning": "🧭 最適回収ルート (TSP) を計算中...",
+      "page.unpin.recenter_btn": "中央に戻す",
+      "page.unpin.recenter_title": "現在地の自動追従を再開",
+      "page.unpin.resumed_toast": "🎯 現在地の自動追従を再開しました",
+      "page.unpin.toast": "✋ 自動追従を一時停止中 — ボタンで再中央寄せ"
     }
   };
 
   function mergeWithEmbeddedPageBundles(bundles) {
-    const viIn = (bundles && bundles.vi && typeof bundles.vi === 'object') ? bundles.vi : {};
-    const enIn = (bundles && bundles.en && typeof bundles.en === 'object') ? bundles.en : {};
-    if (Object.keys(viIn).length === 0 && Object.keys(enIn).length === 0) {
-      return null;
+    if (!bundles || typeof bundles !== 'object') return null;
+    let any = false;
+    const out = {};
+    for (const lang of SUPPORTED_LANGS) {
+      const incoming = (bundles[lang] && typeof bundles[lang] === 'object') ? bundles[lang] : {};
+      if (Object.keys(incoming).length > 0) any = true;
+      out[lang] = { ...(EMBEDDED_PAGE_BUNDLES[lang] || {}), ...incoming };
     }
-    return {
-      vi: { ...EMBEDDED_PAGE_BUNDLES.vi, ...viIn },
-      en: { ...EMBEDDED_PAGE_BUNDLES.en, ...enIn }
-    };
+    return any ? out : null;
   }
 
   // Export cleanly for Node / offline verification
@@ -499,11 +651,14 @@
   }
 
   async function fetchLocaleBundles(baseUrlResolver) {
-    const [vi, en] = await Promise.all([
-      fetchJsonSafe(baseUrlResolver('locales/vi.json')),
-      fetchJsonSafe(baseUrlResolver('locales/en.json'))
-    ]);
-    return { vi, en };
+    const fetched = await Promise.all(
+      SUPPORTED_LANGS.map((lang) => fetchJsonSafe(baseUrlResolver(`locales/${lang}.json`)))
+    );
+    const out = {};
+    SUPPORTED_LANGS.forEach((lang, idx) => {
+      out[lang] = fetched[idx] || {};
+    });
+    return out;
   }
 
   function storageGet(keys) {
@@ -630,7 +785,7 @@
         }
       } else if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
         const bundles = await fetchLocaleBundles((rel) => rel);
-        if (Object.keys(bundles.vi).length > 0 || Object.keys(bundles.en).length > 0) {
+        if (hasAnyBundleEntries(bundles)) {
           const resolved = resolveLanguage(initialStoredLang || document.documentElement.lang || DEFAULT_LANG);
           core.setLangSync(resolved);
           core.setBundles(bundles);

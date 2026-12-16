@@ -56,9 +56,10 @@
           </svg>
           <span class="btn-label" data-i18n="popup.header.guide_btn">Hướng dẫn</span>
         </button>
-        <button id="btn-lang-toggle" type="button" class="lang-toggle" data-lang="vi" data-i18n-title="popup.lang.toggle_title" data-i18n-aria-label="popup.lang.toggle_title" title="Đổi ngôn ngữ giao diện (Tiếng Việt / English)">
+        <button id="btn-lang-toggle" type="button" class="lang-toggle" data-lang="vi" data-i18n-title="popup.lang.toggle_title" data-i18n-aria-label="popup.lang.toggle_title" title="Đổi ngôn ngữ giao diện (Tiếng Việt / English / 日本語)">
           <span class="lang-opt is-active" data-lang-opt="vi">VI</span>
           <span class="lang-opt" data-lang-opt="en">EN</span>
+          <span class="lang-opt" data-lang-opt="ja">JA</span>
         </button>
       </div>
     </header>
@@ -426,6 +427,7 @@
                 <path d="M8.7 13.0L12 15.0L15.3 13.0L13.1 21.2H10.9Z"/>
               </svg>
               <h2 class="tool-title" data-i18n="popup.route.section">TUYẾN ĐƯỜNG WEB MAP</h2>
+              <button id="btn-open-route-hub" type="button" class="preset-btn preset-btn--brass route-hub-open-btn" data-i18n="popup.route.hub_btn">Trung tâm ↗</button>
             </div>
             <p id="route-status-text" class="tool-desc route-status-text" data-i18n="popup.route.idle">Mở tuyến trên HoYoLAB Map hoặc nạp file .ghroute.json / link.</p>
             <div class="route-overlay-row">
@@ -435,6 +437,12 @@
                 <option value="minimal" data-i18n="popup.route.mmap_minimal">Gọn (Cận cảnh + Mũi tên La bàn)</option>
                 <option value="off" data-i18n="popup.route.mmap_off">Tắt</option>
               </select>
+            </div>
+            <div class="route-quick-row">
+              <select id="select-saved-route" class="select-input select-input--compact route-saved-select" data-i18n-aria-label="popup.route.saved_aria" aria-label="Tuyến đã lưu">
+                <option value="" data-i18n="popup.route.saved_placeholder">-- Tuyến đã lưu --</option>
+              </select>
+              <button id="btn-route-reset" type="button" class="preset-btn route-reset-btn" disabled data-i18n-title="popup.route.reset_tooltip" title="Đặt lại tiến độ tuyến hiện tại về 0%">↺</button>
             </div>
             <div class="tool-btn-row route-btn-row">
               <button id="btn-route-export" type="button" class="pill-btn pill-btn--secondary pill-btn--sm pill-btn--plain pill-btn--flex">
@@ -720,7 +728,7 @@
             <div class="hk-nav-line">
               <span class="recorder-title" data-i18n="popup.hotkeys.route_prev_title">Đoạn Route trước</span>
               <div id="rec-box-route_prev" class="recorder-box is-sky" tabindex="0" role="button" data-i18n-title="popup.hotkeys.box_tooltip" title="Click rồi nhấn phím trên bàn phím (Esc để hủy)">
-                <span id="rec-display-route_prev" class="recorder-value">Alt + [</span>
+                <span id="rec-display-route_prev" class="recorder-value">Alt + F5</span>
                 <span id="rec-badge-route_prev" class="recorder-badge" data-i18n="popup.hotkeys.badge_change">Đổi phím</span>
               </div>
             </div>
@@ -729,7 +737,7 @@
             <div class="hk-nav-line">
               <span class="recorder-title" data-i18n="popup.hotkeys.route_next_title">Đoạn Route sau</span>
               <div id="rec-box-route_next" class="recorder-box is-sky" tabindex="0" role="button" data-i18n-title="popup.hotkeys.box_tooltip" title="Click rồi nhấn phím trên bàn phím (Esc để hủy)">
-                <span id="rec-display-route_next" class="recorder-value">Alt + ]</span>
+                <span id="rec-display-route_next" class="recorder-value">Alt + F6</span>
                 <span id="rec-badge-route_next" class="recorder-badge" data-i18n="popup.hotkeys.badge_change">Đổi phím</span>
               </div>
             </div>

@@ -7,7 +7,7 @@ use crate::state::{
 };
 use gh_core::config::AppConfig;
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
-use gh_core::i18n::{get_language, t};
+use gh_core::i18n::{get_language, t, t_lang};
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::NavState;
 use gh_core::ui_layout::{
@@ -1401,13 +1401,27 @@ pub fn apply_tick_output(
                                 floor_id_str.as_deref(),
                             )
                         };
-                        if adv.is_some() && emit_ui {
-                            let st = state
-                                .nav_controller
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .route_status_json();
-                            state.push_route_state_update(&st);
+                        if let Some(ev) = adv {
+                            let is_collectible_pass =
+                                ev.passed_kind == Some(gh_core::route_doc::RouteStopKind::Collectible);
+                            let section_pushed = if is_collectible_pass {
+                                let pushed = state.maybe_notify_route_section_completion();
+                                if !pushed {
+                                    state.audio.play("info", false);
+                                }
+                                pushed
+                            } else {
+                                false
+                            };
+                            state.persist_active_route_state();
+                            if emit_ui && !section_pushed {
+                                let st = state
+                                    .nav_controller
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .route_status_json();
+                                state.push_route_state_update(&st);
+                            }
                         }
                     }
 
@@ -1697,18 +1711,12 @@ pub fn apply_tick_output(
                                 && !guidance.is_route_mode
                             {
                                 let idle_hint = if !state.server.has_active_client(5.0) {
-                                    if cur_lang == "vi" {
-                                        "Mở / F5 HoYoLAB Map để kết nối"
-                                    } else {
-                                        "Open / F5 HoYoLAB Map to connect"
-                                    }
-                                } else if cur_lang == "vi" {
-                                    "Bật bộ lọc rương/thần đồng trên HoYoLAB"
+                                    t_lang("hud.idle.connect_map", Some(&cur_lang), &[])
                                 } else {
-                                    "Enable pin filters on HoYoLAB Map"
+                                    t_lang("hud.idle.enable_filters", Some(&cur_lang), &[])
                                 };
                                 guidance.delta_deg = None;
-                                guidance.route_target_name = idle_hint.to_owned();
+                                guidance.route_target_name = idle_hint;
                             }
 
                             let (sync_label, guide_label, _, _) = state.resolve_nav_hud_labels();

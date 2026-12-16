@@ -413,6 +413,249 @@ async function main() {
         : `${evalRes.errors.join('; ')}${hasKnownBug ? ` [known_bug: ${fx.known_bug}]` : ''}`;
       console.log(`  [${status}] ${fx.id} (${fx.lang}, ${fx.state}): ${detail}`);
     }
+
+    // Extra Route Hub (routes.html), Popup 520x580 Zero-Scroll & Section Wrap Checks
+    const runExtraCheck = async (id, fn) => {
+      try {
+        await fn();
+        counts.pass++;
+        console.log(`  [pass] ${id}`);
+      } catch (err) {
+        counts.fail++;
+        console.log(`  [fail] ${id}: ${err && err.message ? err.message : err}`);
+      }
+    };
+
+    const extVersion = JSON.parse(readFileSync(join(ROOT, 'extension', 'manifest.json'), 'utf8')).version;
+    const routeHubTabTarget = await http('/json/new?about:blank', 'PUT');
+    const hubPage = new Cdp(routeHubTabTarget.webSocketDebuggerUrl);
+    sessions.push(hubPage);
+    await hubPage.ready;
+    await hubPage.send('Runtime.enable');
+    await hubPage.send('Page.enable');
+    await hubPage.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        window.__ghMockErrors = [];
+        window.__ghRouteCalls = [];
+        window.addEventListener('error', (e) => window.__ghMockErrors.push(e.message || 'error'));
+        window.addEventListener('unhandledrejection', (e) => window.__ghMockErrors.push(String(e.reason || 'rejection')));
+        const store = { gh_lang: 'en', gh_ui_lang: 'en' };
+        window.chrome = {
+          runtime: {
+            lastError: null,
+            id: 'test-ext-id',
+            getURL: (p) => p,
+            sendMessage: (msg, cb) => {
+              const reply = (val) => setTimeout(() => cb && cb(val), 0);
+              if (msg && msg.kind === 'API_REQUEST') {
+                if (msg.path === '/status') return reply({ ok: true, status: 200, data: { ok: true, version: ${JSON.stringify(extVersion)}, route_auto_pass_farm: true } });
+                if (msg.path === '/route') {
+                  window.__ghRouteCalls.push({ method: msg.method || 'GET', body: msg.body || null });
+                  if ((msg.method || 'GET') === 'GET') {
+                    return reply({ ok: true, status: 200, data: { active: true, title: 'Demo Route', active_section: 0, section_count: 2, route_done: 1, route_total: 4, collectibles_done: 1, collectibles_total: 4, section_done: 1, section_total: 2, auto_pass_farm: true, is_repeatable_farm: true } });
+                  }
+                  const act = msg.body && msg.body.action;
+                  if (act === 'list_saved') {
+                    return reply({ ok: true, status: 200, data: { routes: [{ filename: 'demo.ghroute.json', title: 'Demo Saved Route', map_id: 2, section_count: 2, collectible_count: 8, done_count: 2, provider: 'bettergi', is_active: true, repeatable: true }] } });
+                  }
+                  if (act === 'export') {
+                    return reply({ ok: true, status: 200, data: { filename: msg.body.filename || 'demo.ghroute.json', doc: { format_version: 1, title: 'Demo Saved Route', map_id: 2, source: { provider: 'bettergi' }, sections: [{ id: 's1', name: 'S1', stops: [] }] } } });
+                  }
+                  if (act === 'set_auto_pass') {
+                    return reply({ ok: true, status: 200, data: { auto_pass_farm: Boolean(msg.body.enabled) } });
+                  }
+                  if (act === 'reset_saved' || act === 'reset') {
+                    return reply({ ok: true, status: 200, data: { reset: true, filename: msg.body.filename || 'demo.ghroute.json' } });
+                  }
+                  if (act === 'open_routes_dir') {
+                    return reply({ ok: true, status: 200, data: { opened: true } });
+                  }
+                  if (act === 'community_catalog') {
+                    return reply({ ok: true, status: 200, data: { packs: [{ pack_id: 'bgi_mora_elite400', source: 'bettergi', category: 'mora', title: 'Mora / Elite 400 Farming Pack', subtitle: 'Test pack', author: 'BetterGI Community', map_id: 2, section_hint: 4, web_url: 'https://github.com/babalae/bettergi-scripts-list/', has_branches: true, cached: false }] } });
+                  }
+                  if (act === 'community_preview') {
+                    return reply({ ok: true, status: 200, data: { pack_id: 'bgi_mora_elite400', source: 'bettergi', title: 'Mora / Elite 400', map_id: 2, web_url: 'https://github.com/babalae/bettergi-scripts-list/', total_segments: 2, default_selected_count: 1, branches: [{ branch_id: '0_legend', label: '0 - Legend', default_selected: true, segment_count: 1, segments: [{ rel_path: '0-legend/a.json', label: 'A', spot_count_hint: 12, is_recovery: false, default_selected: true }] }, { branch_id: '3_low', label: '3 - Low', default_selected: false, segment_count: 1, segments: [{ rel_path: '3-low/b.json', label: 'B', spot_count_hint: 6, is_recovery: false, default_selected: false }] }] } });
+                  }
+                  if (act === 'community_progress') {
+                    return reply({ ok: true, status: 200, data: { job_id: msg.body.job_id || 'job', title: 'Mora / Elite 400', done: 1, total: 1, phase: 'done', finished: true } });
+                  }
+                  if (act === 'community_download') {
+                    return reply({ ok: true, status: 200, data: { downloaded: true, document: { format_version: 1, title: msg.body.title || 'Mora Custom', map_id: 2, source: { provider: 'bettergi' }, sections: [{ id: 's1', name: 'S1', stops: [] }] }, route: { active: true }, saved_filename: 'mora.ghroute.json' } });
+                  }
+                }
+                return reply({ ok: true, status: 200, data: { ok: true } });
+              }
+              reply({ ok: true });
+            }
+          },
+          storage: {
+            local: {
+              get: (k, cb) => cb && cb(typeof k === 'object' ? { ...k, ...store } : { ...store }),
+              set: (obj, cb) => { Object.assign(store, obj); if (cb) cb(); }
+            }
+          }
+        };
+      })();`
+    });
+
+    await runExtraCheck('routes_hub_tabs_and_zero_innerhtml', async () => {
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: pathToFileURL(join(ROOT, 'extension', 'routes.html')).href });
+      await lp;
+      await sleep(250);
+      const res = await hubPage.eval(`(async () => {
+        const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+        const cardsBefore = document.querySelectorAll('#lib-list .route-item-card').length;
+        const callsBeforeExp = window.__ghRouteCalls.length;
+        const libExpBtn = document.querySelector('#lib-list .route-item-actions .btn-secondary');
+        if (libExpBtn) libExpBtn.click();
+        await sleepMs(120);
+        const expSlice = window.__ghRouteCalls.slice(callsBeforeExp);
+        const exportCall = expSlice.find((c) => c.body && c.body.action === 'export');
+        const spuriousLoad = expSlice.some((c) => c.body && c.body.action === 'load_saved');
+
+        const clickTab = async (name) => {
+          document.querySelector('.hub-tab[data-tab="' + name + '"]').click();
+          await sleepMs(150);
+          return !document.getElementById('panel-' + name).hidden;
+        };
+        const impVis = await clickTab('import');
+        const bldVis = await clickTab('builder');
+        const commVis = await clickTab('community');
+        const commCards = document.querySelectorAll('#comm-list .route-item-card').length;
+        const firstCatalogCall = window.__ghRouteCalls.find((c) => c.body && c.body.action === 'community_catalog');
+        const chipCount = document.querySelectorAll('#comm-quick-chips .quick-chip[data-quick-cat]').length;
+        const moraChip = document.querySelector('#comm-quick-chips .quick-chip[data-quick-cat="mora"]');
+        if (moraChip) moraChip.click();
+        await sleepMs(120);
+        const chipCatalogCall = window.__ghRouteCalls.filter((c) => c.body && c.body.action === 'community_catalog').pop();
+
+        const previewBtn = document.querySelector('#comm-list .route-item-actions .btn-neutral');
+        if (previewBtn) previewBtn.click();
+        await sleepMs(150);
+        const modalVisible = !document.getElementById('preview-modal').hidden;
+        const branchGroups = document.querySelectorAll('#preview-branch-list .branch-group').length;
+        const activateBtn = document.getElementById('btn-preview-activate');
+        if (activateBtn) activateBtn.click();
+        await sleepMs(150);
+        const modalClosedAfter = document.getElementById('preview-modal').hidden;
+        const dlCall = window.__ghRouteCalls.find((c) => c.body && c.body.action === 'community_download');
+
+        return {
+          errors: window.__ghMockErrors,
+          cardsBefore,
+          exportFilename: exportCall && exportCall.body ? exportCall.body.filename : null,
+          spuriousLoad,
+          impVis,
+          bldVis,
+          commVis,
+          commCards,
+          initialMapId: firstCatalogCall && firstCatalogCall.body ? firstCatalogCall.body.map_id : null,
+          chipCount,
+          chipCategory: chipCatalogCall && chipCatalogCall.body ? chipCatalogCall.body.category : null,
+          modalVisible,
+          branchGroups,
+          modalClosedAfter,
+          selectedPaths: dlCall && dlCall.body ? dlCall.body.selected_paths : null
+        };
+      })()`);
+      if (res.errors.length > 0) throw new Error('Uncaught routes.html errors: ' + res.errors.join('; '));
+      if (res.cardsBefore !== 1) throw new Error(`Expected 1 saved route card, got ${res.cardsBefore}`);
+      if (res.exportFilename !== 'demo.ghroute.json' || res.spuriousLoad) {
+        throw new Error(`Expected direct export without load_saved, got filename=${res.exportFilename} spuriousLoad=${res.spuriousLoad}`);
+      }
+      if (!res.impVis || !res.bldVis || !res.commVis) throw new Error('Hub tab panels failed to switch');
+      if (res.commCards !== 1) throw new Error(`Expected 1 community pack card, got ${res.commCards}`);
+      if (res.initialMapId !== 0) throw new Error(`Expected default All Maps map_id=0, got ${res.initialMapId}`);
+      if (res.chipCount !== 6 || res.chipCategory !== 'mora') {
+        throw new Error(`Expected 6 quick chips and mora filter, got chipCount=${res.chipCount} chipCategory=${res.chipCategory}`);
+      }
+      if (!res.modalVisible || res.branchGroups !== 2 || !res.modalClosedAfter) {
+        throw new Error(`Preview modal check failed: visible=${res.modalVisible} branches=${res.branchGroups} closed=${res.modalClosedAfter}`);
+      }
+      if (!Array.isArray(res.selectedPaths) || res.selectedPaths.length !== 1 || res.selectedPaths[0] !== '0-legend/a.json') {
+        throw new Error('Expected selected_paths=["0-legend/a.json"], got ' + JSON.stringify(res.selectedPaths));
+      }
+    });
+
+    await runExtraCheck('popup_tools_tab_520x580_zero_scroll', async () => {
+      const localeBundles = {
+        vi: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'vi.json'), 'utf8')),
+        en: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'en.json'), 'utf8')),
+        ja: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'ja.json'), 'utf8'))
+      };
+      await hubPage.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 580, deviceScaleFactor: 1, mobile: false });
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: pathToFileURL(join(ROOT, 'extension', 'popup.html')).href });
+      await lp;
+      await sleep(250);
+      const res = await hubPage.eval(`(async () => {
+        const bundles = ${JSON.stringify(localeBundles)};
+        if (window.GHI18n && typeof window.GHI18n.setBundles === 'function') {
+          window.GHI18n.setBundles(bundles);
+        }
+        const toolsBtn = document.getElementById('tab-btn-tools');
+        toolsBtn.click();
+        await new Promise((r) => setTimeout(r, 80));
+        const perLang = {};
+        for (const lang of ['vi', 'en', 'ja']) {
+          if (window.GHI18n && typeof window.GHI18n.setLang === 'function') {
+            await window.GHI18n.setLang(lang, { persist: false });
+          }
+          if (window.GHI18n && typeof window.GHI18n.applyDom === 'function') {
+            window.GHI18n.applyDom(document);
+          }
+          await new Promise((r) => setTimeout(r, 30));
+          const hubBtn = document.getElementById('btn-open-route-hub');
+          const selSaved = document.getElementById('select-saved-route');
+          const resetBtn = document.getElementById('btn-route-reset');
+          const rHub = hubBtn ? hubBtn.getBoundingClientRect() : null;
+          const rSel = selSaved ? selSaved.getBoundingClientRect() : null;
+          const rReset = resetBtn ? resetBtn.getBoundingClientRect() : null;
+          perLang[lang] = {
+            hasHubBtn: Boolean(hubBtn && rHub && rHub.width > 0 && rHub.height > 0),
+            hasSavedSelect: Boolean(selSaved && rSel && rSel.width > 0 && rSel.height > 0),
+            hasResetBtn: Boolean(resetBtn && rReset && rReset.width > 0 && rReset.height > 0),
+            savedOptions: selSaved ? selSaved.options.length : 0,
+            scrollHeight: document.documentElement.scrollHeight,
+            clientHeight: document.documentElement.clientHeight
+          };
+        }
+        return {
+          perLang,
+          errors: window.__ghMockErrors
+        };
+      })()`);
+      if (res.errors.length > 0) throw new Error('Uncaught popup errors: ' + res.errors.join('; '));
+      for (const lang of ['vi', 'en', 'ja']) {
+        const cur = res.perLang[lang];
+        if (!cur || !cur.hasHubBtn || !cur.hasSavedSelect || !cur.hasResetBtn) {
+          throw new Error(`Missing/hidden route controls on popup Tools tab [${lang}]: ` + JSON.stringify(cur));
+        }
+        if (cur.scrollHeight > 580) {
+          throw new Error(`Popup Tab 2 overflowed 580px in [${lang}]: scrollHeight=${cur.scrollHeight}`);
+        }
+      }
+    });
+
+    await runExtraCheck('provider_runtime_section_wrap_and_picker', async () => {
+      const prSrc = readFileSync(join(ROOT, 'extension', 'provider_runtime.js'), 'utf8');
+      const wrapFn = extractFunctionSource(prSrc, 'sendRouteSectionSelect');
+      const res = await hubPage.eval(`(() => {
+        let lastBody = null;
+        let activeWebRoute = { active: true, section_count: 3, active_section: 0 };
+        const routeInspecting = false;
+        const setAutoPanPinned = () => {};
+        const extRequest = (_p, opts) => { lastBody = opts.body; return Promise.resolve({ ok: true, data: {} }); };
+        const showLocalizedToast = () => {};
+        ${wrapFn}
+        sendRouteSectionSelect(-1);
+        return lastBody;
+      })()`);
+      if (!res || res.section_index !== 2) {
+        throw new Error('Expected negative wrap-around section_index=2, got ' + JSON.stringify(res));
+      }
+    });
   } finally {
     for (const c of sessions) c.close();
     // Chromium's renderer/crashpad children can outlive the browser process on Windows and keep the

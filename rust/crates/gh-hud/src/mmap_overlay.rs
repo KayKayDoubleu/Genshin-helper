@@ -27,7 +27,7 @@ pub const TIMER_ID_MMAP_LEASE: usize = 201;
 
 /// The window hides itself when no scene arrived for this long (the tracking loop sends one per
 /// captured M-Map frame, up to ~60 Hz).
-pub const LEASE_MS: u64 = 450;
+pub const LEASE_MS: u64 = 1500;
 const LEASE_CHECK_MS: u32 = 150;
 
 const _: () = assert!(WM_APP_MMAP_UPDATE != crate::layered::CAPTURE_AFFINITY_MSG);

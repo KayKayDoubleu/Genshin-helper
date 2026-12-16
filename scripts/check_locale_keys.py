@@ -115,18 +115,27 @@ def rust_sources(root: Path) -> str:
 
 def check(root: Path) -> list[str]:
     errors: list[str] = []
-    vi = load_json(root / "assets" / "locales" / "vi.json")
-    en = load_json(root / "assets" / "locales" / "en.json")
+    locales_dir = root / "assets" / "locales"
+    locale_files = sorted(locales_dir.glob("*.json"))
+    bundles = {p.stem: load_json(p) for p in locale_files}
+    if "en" not in bundles:
+        return ["missing assets/locales/en.json"]
+    en_keys = set(bundles["en"])
     allow_path = root / "scripts" / "locale_unused_allowlist.json"
     allow = load_json(allow_path).get("keys", {}) if allow_path.exists() else {}
 
-    for key in sorted(set(vi) - set(en)):
-        errors.append(f"{key}: in vi.json but missing from en.json")
-    for key in sorted(set(en) - set(vi)):
-        errors.append(f"{key}: in en.json but missing from vi.json")
+    all_keys: set[str] = set(en_keys)
+    for lang, bundle in bundles.items():
+        all_keys |= set(bundle)
+        if lang == "en":
+            continue
+        for key in sorted(set(bundle) - en_keys):
+            errors.append(f"{key}: in {lang}.json but missing from en.json")
+        for key in sorted(en_keys - set(bundle)):
+            errors.append(f"{key}: in en.json but missing from {lang}.json")
 
     src = rust_sources(root)
-    keys = sorted(set(vi) | set(en))
+    keys = sorted(all_keys)
     for key in keys:
         used = f'"{key}"' in src
         if not used and key not in allow:

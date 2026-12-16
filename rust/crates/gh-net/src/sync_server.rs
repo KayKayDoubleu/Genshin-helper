@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 use gh_core::atomic_io::{write_json_atomic, write_str_atomic};
-use gh_core::config::{AppConfig, VALID_MMAP_OVERLAY_MODES};
+use gh_core::config::{AppConfig, VALID_LANGUAGES, VALID_MMAP_OVERLAY_MODES};
 use gh_core::i18n::{resolve_language, set_language};
 use gh_core::map_bridge::{execute_cross_map_export, execute_provider_calibration};
 use gh_core::nav_controller::{
@@ -3607,10 +3607,10 @@ async fn handle_set_language(
         if s.is_empty() { "auto".to_owned() } else { s }
     };
 
-    if !matches!(raw_lang.as_str(), "vi" | "en" | "auto") {
+    if !VALID_LANGUAGES.contains(&raw_lang.as_str()) {
         return json_response(
             StatusCode::BAD_REQUEST,
-            &json!({"ok": false, "error": format!("Invalid language {raw_lang:?}; expected 'vi', 'en', or 'auto'")}),
+            &json!({"ok": false, "error": format!("Invalid language {raw_lang:?}; expected 'vi', 'en', 'ja', or 'auto'")}),
         );
     }
 
@@ -4777,11 +4777,30 @@ async fn handle_route(
                 "status".to_owned()
             }
         });
+    let export_has_filename = action == "export"
+        && req
+            .get("filename")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
     if is_map_tab_caller(&headers)
-        && matches!(
-            action.as_str(),
-            "save" | "list_saved" | "load_saved" | "delete_saved" | "import"
-        )
+        && (export_has_filename
+            || matches!(
+                action.as_str(),
+                "save"
+                    | "list_saved"
+                    | "load_saved"
+                    | "reset_saved"
+                    | "delete_saved"
+                    | "import"
+                    | "import_multi"
+                    | "build_from_pins"
+                    | "community_catalog"
+                    | "community_preview"
+                    | "community_progress"
+                    | "community_download"
+                    | "open_routes_dir"
+                    | "set_auto_pass"
+            ))
     {
         return json_response(
             StatusCode::FORBIDDEN,
@@ -5824,8 +5843,8 @@ mod tests {
         assert_eq!(st_json["radar_enabled"], false);
         assert_eq!(st_json["hotkey_radar_toggle"], "alt+`");
         assert_eq!(st_json["hotkey_nav_unlock"], "alt+f2");
-        assert_eq!(st_json["hotkey_route_prev"], "alt+[");
-        assert_eq!(st_json["hotkey_route_next"], "alt+]");
+        assert_eq!(st_json["hotkey_route_prev"], "alt+f5");
+        assert_eq!(st_json["hotkey_route_next"], "alt+f6");
 
         let r_radar = cli
             .post(format!("{base}/set_radar"))
@@ -8684,8 +8703,24 @@ mod tests {
         assert_eq!(ev["extra"], 42);
         assert_ne!(ev.get("owner_tab_id").and_then(Value::as_str), Some("forged_tab"));
 
-        // 2. X-GH-Caller-Tier: map-tab is forbidden from saved route library actions, allowed on status/clear
-        for forbidden_act in ["save", "list_saved", "load_saved", "delete_saved", "import"] {
+        // 2. X-GH-Caller-Tier: map-tab is forbidden from saved route library / builder / community actions, allowed on status/clear
+        for forbidden_act in [
+            "save",
+            "list_saved",
+            "load_saved",
+            "reset_saved",
+            "delete_saved",
+            "import",
+            "import_multi",
+            "build_from_pins",
+            "community_catalog",
+            "community_preview",
+            "community_progress",
+            "community_download",
+            "open_routes_dir",
+            "set_auto_pass",
+            "export",
+        ] {
             let r = cli
                 .post(format!("{base}/route"))
                 .header("X-GH-Caller-Tier", "map-tab")
@@ -8695,6 +8730,41 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), 403, "action {forbidden_act} must be blocked for map-tab");
         }
+        assert_ne!(
+            cli.post(format!("{base}/route"))
+                .header("X-GH-Caller-Tier", "map-tab")
+                .json(&json!({"action": "export"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403,
+            "parameterless export remains allowed for #gh-route-bar"
+        );
+        assert_ne!(
+            cli.post(format!("{base}/route"))
+                .header("Origin", format!("chrome-extension://{}", gh_core::PINNED_EXTENSION_ID))
+                .json(&json!({"action": "list_saved"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.post(format!("{base}/route"))
+                .header("Origin", format!("chrome-extension://{}", gh_core::PINNED_EXTENSION_ID))
+                .json(&json!({
+                    "action": "import",
+                    "title": "Ext Origin Import",
+                    "raw": { "retcode": 0, "data": { "sections": [{ "name": "S1", "system_points": [{ "id": 1, "label_id": 17, "x_pos": 10.0, "y_pos": 20.0 }] }] } }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
         assert_eq!(
             cli.post(format!("{base}/route"))
                 .header("X-GH-Caller-Tier", "map-tab")

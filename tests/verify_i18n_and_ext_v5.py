@@ -35,34 +35,40 @@ def _read_json(rel_path: str) -> dict:
     return json.loads(_read_text(rel_path))
 
 
-def _assert_locale_pair(label: str, vi_path: str, en_path: str) -> tuple[dict, dict]:
-    vi = _read_json(vi_path)
-    en = _read_json(en_path)
-    assert isinstance(vi, dict) and isinstance(en, dict), f"{label}: locale files must be JSON objects"
-    assert len(vi) > 0 and len(en) > 0, f"{label}: locale files must not be empty"
+def _assert_locale_bundles(label: str, base_dir: str, langs: tuple[str, ...] = ("vi", "en", "ja")) -> dict[str, dict]:
+    bundles: dict[str, dict] = {}
+    for lang in langs:
+        data = _read_json(f"{base_dir}/{lang}.json")
+        assert isinstance(data, dict) and len(data) > 0, f"{label}: {lang}.json must be a non-empty JSON object"
+        bundles[lang] = data
 
-    vi_keys = set(vi.keys())
-    en_keys = set(en.keys())
-    missing_in_en = sorted(vi_keys - en_keys)
-    missing_in_vi = sorted(en_keys - vi_keys)
-    assert not missing_in_en, f"{label}: keys missing in en.json: {missing_in_en}"
-    assert not missing_in_vi, f"{label}: keys missing in vi.json: {missing_in_vi}"
+    base_keys = set(bundles["en"].keys())
+    for lang, data in bundles.items():
+        if lang == "en":
+            continue
+        k = set(data.keys())
+        missing_in_lang = sorted(base_keys - k)
+        extra_in_lang = sorted(k - base_keys)
+        assert not missing_in_lang, f"{label}: keys missing in {lang}.json: {missing_in_lang}"
+        assert not extra_in_lang, f"{label}: keys in {lang}.json missing from en.json: {extra_in_lang}"
 
-    for key in sorted(vi_keys):
-        v_val = vi[key]
-        e_val = en[key]
-        assert isinstance(v_val, str) and v_val.strip() != "", f"{label}: empty vi value for '{key}'"
-        assert isinstance(e_val, str) and e_val.strip() != "", f"{label}: empty en value for '{key}'"
-        v_ph = set(PLACEHOLDER_RE.findall(v_val))
-        e_ph = set(PLACEHOLDER_RE.findall(e_val))
-        assert v_ph == e_ph, f"{label}: placeholder mismatch on '{key}': vi={v_ph} vs en={e_ph}"
+    for key in sorted(base_keys):
+        en_ph = set(PLACEHOLDER_RE.findall(bundles["en"][key]))
+        for lang, data in bundles.items():
+            val = data[key]
+            assert isinstance(val, str) and val.strip() != "", f"{label}: empty {lang} value for '{key}'"
+            ph = set(PLACEHOLDER_RE.findall(val))
+            assert ph == en_ph, f"{label}: placeholder mismatch on '{key}': {lang}={ph} vs en={en_ph}"
 
-    print(f"  [OK] {label} parity & non-empty check passed ({len(vi_keys)} keys)")
-    return vi, en
+    print(f"  [OK] {label} parity & non-empty check passed ({len(base_keys)} keys x {len(langs)} langs)")
+    return bundles
 
 
 def verify_desktop_i18n() -> None:
-    vi, en = _assert_locale_pair("Desktop locales", "assets/locales/vi.json", "assets/locales/en.json")
+    bundles = _assert_locale_bundles("Desktop locales", "assets/locales", ("vi", "en", "ja"))
+    vi = bundles["vi"]
+    en = bundles["en"]
+    ja = bundles["ja"]
 
     # Domain coverage verification
     required_prefixes = (
@@ -80,16 +86,17 @@ def verify_desktop_i18n() -> None:
 
     assert vi["hud.state.floor_mismatch"].format(player_floor="G", target_floor="B1") == "Khác tầng! (G → B1)"
     assert en["hud.state.floor_mismatch"].format(player_floor="G", target_floor="B1") == "Floor mismatch! (G → B1)"
+    assert ja["hud.state.floor_mismatch"].format(player_floor="G", target_floor="B1") == "階層が異なります！ (G → B1)"
     assert en["toast.route.loaded_detail"].format(sections=7) == "Open M-Map in-game to see route guidance (7 sections)"
     assert vi["toast.map_update.updated_detail"].format(count=42) == "Đã tải xong 42 bản đồ mới — có hiệu lực từ lần mở app kế tiếp"
+    assert ja["toast.map_update.updated_detail"].format(count=42) == "42 件の最新マップデータを取得しました — 次回起動時から有効"
 
-    print("  [OK] assets/locales/{vi,en}.json domain coverage & interpolation passed")
+    print("  [OK] assets/locales/{vi,en,ja}.json domain coverage & interpolation passed")
 
 
 def verify_extension_i18n_and_manifest() -> None:
-    ext_vi, ext_en = _assert_locale_pair(
-        "Extension locales", "extension/locales/vi.json", "extension/locales/en.json"
-    )
+    ext_bundles = _assert_locale_bundles("Extension locales", "extension/locales", ("vi", "en", "ja"))
+    ext_vi, ext_en = ext_bundles["vi"], ext_bundles["en"]
 
     manifest = _read_json("extension/manifest.json")
     assert manifest["manifest_version"] == 3
@@ -155,7 +162,7 @@ def verify_extension_i18n_and_manifest() -> None:
     assert not dup_files, f"content_scripts list the same file more than once: {dup_files}"
     war = manifest.get("web_accessible_resources", [])
     war_files = {r for entry in war for r in entry.get("resources", [])}
-    assert "locales/vi.json" in war_files and "locales/en.json" in war_files
+    assert "locales/vi.json" in war_files and "locales/en.json" in war_files and "locales/ja.json" in war_files
 
     # Verify popup.html structure & key coverage
     popup_html = _read_text("extension/popup.html")
@@ -247,6 +254,17 @@ def verify_extension_i18n_and_manifest() -> None:
     importer_js_keys = set(re.findall(r"\bt\(\s*'([a-z0-9_.]+)'", importer_js))
     missing_imp_js = sorted(importer_js_keys - set(ext_en.keys()))
     assert not missing_imp_js, f"Undefined i18n keys referenced in importer.js: {missing_imp_js}"
+
+    routes_html = _read_text("extension/routes.html")
+    assert 'src="i18n.js"' in routes_html and routes_html.index('src="i18n.js"') < routes_html.index('src="routes.js"')
+    routes_html_keys = set(re.findall(r'data-(?:i18n(?:-[a-z]+)?|label-i18n)="([^"]+)"', routes_html))
+    missing_routes_html = sorted(routes_html_keys - set(ext_en.keys()))
+    assert not missing_routes_html, f"Undefined i18n keys referenced in routes.html: {missing_routes_html}"
+    routes_js = _read_text("extension/routes.js")
+    assert ".innerHTML" not in routes_js, "routes.js MUST remain zero-innerHTML"
+    routes_js_keys = set(re.findall(r"\bt\(\s*'([a-z0-9_.]+)'", routes_js))
+    missing_routes_js = sorted(routes_js_keys - set(ext_en.keys()))
+    assert not missing_routes_js, f"Undefined i18n keys referenced in routes.js: {missing_routes_js}"
 
     # Verify zero eval() and zero dynamic innerHTML/outerHTML/insertAdjacentHTML sinks (AMO lint safety)
     ext_dir = os.path.join(PROJECT_ROOT, "extension")
@@ -397,6 +415,7 @@ def verify_js_with_node() -> None:
         "extension/provider_runtime.js",
         "extension/popup.js",
         "extension/importer.js",
+        "extension/routes.js",
         "extension/page_main.js",
         "extension/content_bridge.js",
         "extension/background.js",
@@ -417,21 +436,29 @@ const { resolveLanguage, createI18n, EMBEDDED_PAGE_BUNDLES } = require(path.join
 
 assert.strictEqual(resolveLanguage('vi'), 'vi');
 assert.strictEqual(resolveLanguage('en-US'), 'en');
+assert.strictEqual(resolveLanguage('ja-JP'), 'ja');
+assert.strictEqual(resolveLanguage('ja'), 'ja');
 
 const viJson = JSON.parse(fs.readFileSync(path.join(root, 'extension', 'locales', 'vi.json'), 'utf8'));
 const enJson = JSON.parse(fs.readFileSync(path.join(root, 'extension', 'locales', 'en.json'), 'utf8'));
+const jaJson = JSON.parse(fs.readFileSync(path.join(root, 'extension', 'locales', 'ja.json'), 'utf8'));
 
-assert(EMBEDDED_PAGE_BUNDLES && EMBEDDED_PAGE_BUNDLES.vi && EMBEDDED_PAGE_BUNDLES.en, 'Missing EMBEDDED_PAGE_BUNDLES');
+assert(
+  EMBEDDED_PAGE_BUNDLES && EMBEDDED_PAGE_BUNDLES.vi && EMBEDDED_PAGE_BUNDLES.en && EMBEDDED_PAGE_BUNDLES.ja,
+  'Missing EMBEDDED_PAGE_BUNDLES'
+);
 const pageSrc = fs.readFileSync(path.join(root, 'extension', 'page_main.js'), 'utf8');
 const usedPageKeys = Array.from(new Set(Array.from(pageSrc.matchAll(/\btr\(\s*['"]([a-z0-9_.]+)['"]/g), (m) => m[1])));
 assert(usedPageKeys.length >= 20, 'Expected page tr() keys');
 for (const k of usedPageKeys) {
   assert.strictEqual(EMBEDDED_PAGE_BUNDLES.vi[k], viJson[k], `EMBEDDED_PAGE_BUNDLES.vi mismatch for ${k}`);
   assert.strictEqual(EMBEDDED_PAGE_BUNDLES.en[k], enJson[k], `EMBEDDED_PAGE_BUNDLES.en mismatch for ${k}`);
+  assert.strictEqual(EMBEDDED_PAGE_BUNDLES.ja[k], jaJson[k], `EMBEDDED_PAGE_BUNDLES.ja mismatch for ${k}`);
 }
 const inst = createI18n({
   vi: { ...viJson, 'test.empty': '', 'test.blank': '   ' },
-  en: { ...enJson, 'test.empty': 'EN fallback', 'test.blank': 'EN blank fallback' }
+  en: { ...enJson, 'test.empty': 'EN fallback', 'test.blank': 'EN blank fallback' },
+  ja: { ...jaJson, 'test.empty': '', 'test.blank': '  ' }
 }, 'vi');
 
 assert.strictEqual(inst.t('test.empty'), 'EN fallback');
@@ -440,6 +467,8 @@ assert.strictEqual(inst.t('test.unknown.key'), 'test.unknown.key');
 assert.strictEqual(inst.t('popup.footer.map_tabs', { count: 2 }), 'Tab Map đang kết nối: 2');
 inst.setLangSync('en');
 assert.strictEqual(inst.t('popup.footer.map_tabs', { count: 2 }), 'Connected Map tabs: 2');
+inst.setLangSync('ja');
+assert.strictEqual(inst.t('popup.footer.map_tabs', { count: 2 }), '接続マップタブ: 2');
 
 // Extract unwrapAngle from page_main.js and test 0/360 continuity
 const m = pageSrc.match(/function unwrapAngle\([\s\S]*?\n    \}/);

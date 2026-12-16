@@ -3836,6 +3836,18 @@ mod tests {
             .unwrap();
         assert_eq!(res_vi["floors"][0]["floor_name"], "Cung Điện Băng Phản Chiếu");
 
+        // Japanese query returns Japanese map name and neutral floor code without leaking Vietnamese.
+        let res_ja: Value = cli
+            .get(format!("{base_url}/api/map_meta/2?token={}&lang=ja", info.token))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res_ja["name"], "テイワットマップ");
+        assert_eq!(res_ja["floors"][0]["floor_name"], "B1");
+
         srv.stop().await;
         let _ = std::fs::remove_dir_all(&base_dir);
     }

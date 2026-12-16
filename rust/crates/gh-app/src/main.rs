@@ -595,6 +595,7 @@ async fn main() {
     }));
     gamepad_mgr.start();
     state.refresh_nav_hud_labels();
+    state.init_route_persistence();
 
     // Optional MinimapRecorder (--record-minimap)
     if args.record_minimap > 0.0 {

@@ -11,7 +11,7 @@ use gh_core::atomic_io::{
 };
 use gh_core::config::AppConfig;
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
-use gh_core::i18n::get_language;
+use gh_core::i18n::{get_language, t_lang};
 use gh_core::paths::{AppPaths, RuntimeMode};
 use gh_core::traits::DiagnosticService;
 use gh_core::ui_layout::{compute_ui_layout, detect_hdr_clipping};
@@ -2098,16 +2098,12 @@ impl DiagnosticManager {
             (false, 0)
         };
 
-        let default_reason = if get_language() == "vi" {
-            "Đã chụp chẩn đoán thành công."
-        } else {
-            "Captured successfully"
-        };
+        let default_reason = t_lang("diag.default_reason", Some(&get_language()), &[]);
         let reason_raw = cv_telemetry
             .get("reason")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .unwrap_or(default_reason);
+            .unwrap_or(default_reason.as_str());
         let reason = sanitize_pii(reason_raw);
         let has_world_coords = cv_telemetry
             .get("has_world_coords")

@@ -14,9 +14,14 @@ use tiny_skia::{PixmapMut, PremultipliedColorU8};
 
 type FontBytesPool = OnceLock<Mutex<HashMap<PathBuf, Vec<Arc<Vec<u8>>>>>>;
 static TARGET_FONT_BYTES_CACHE: FontBytesPool = OnceLock::new();
+static CJK_FONT_BYTES_CACHE: FontBytesPool = OnceLock::new();
 
-fn load_cached_target_font_bytes(fonts_dir: &Path) -> Vec<Arc<Vec<u8>>> {
-    let cache = TARGET_FONT_BYTES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+fn load_cached_font_files(
+    pool: &FontBytesPool,
+    fonts_dir: &Path,
+    files: &[&str],
+) -> Vec<Arc<Vec<u8>>> {
+    let cache = pool.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -25,7 +30,7 @@ fn load_cached_target_font_bytes(fonts_dir: &Path) -> Vec<Arc<Vec<u8>>> {
         return hit.clone();
     }
     let mut loaded = Vec::new();
-    for file_name in TARGET_FONT_FILES {
+    for file_name in files {
         let path = fonts_dir.join(file_name);
         if path.is_file()
             && let Ok(bytes) = std::fs::read(&path)
@@ -50,6 +55,40 @@ const TARGET_FONT_FILES: [&str; 8] = [
     "tahomabd.ttf",
     "seguisym.ttf",
 ];
+
+const CJK_FONT_FILES: [&str; 6] = [
+    "YuGothR.ttc",
+    "YuGothM.ttc",
+    "YuGothB.ttc",
+    "meiryo.ttc",
+    "meiryob.ttc",
+    "msgothic.ttc",
+];
+
+#[inline]
+fn is_cjk_or_kana_char(ch: char) -> bool {
+    let u = ch as u32;
+    matches!(
+        u,
+        0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF
+    )
+}
+
+#[inline]
+fn contains_cjk_or_kana(text: &str) -> bool {
+    text.chars().any(is_cjk_or_kana_char)
+}
+
+#[inline]
+fn is_kinsoku_line_start_prohibited(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '、' | '」' | '』' | '）' | '】' | '・' | '！' | '？' | 'ー' | '々'
+            | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'っ'
+            | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ッ'
+            | '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']'
+    )
+}
 
 const MAX_SAFE_DRAW_COORD: f32 = 1.0e6;
 
@@ -160,8 +199,10 @@ pub struct TextMetricsBox {
 pub struct HudFonts {
     font_system: FontSystem,
     swash_cache: SwashCache,
+    fonts_dir: PathBuf,
     loaded_files: usize,
     used_system_fallback: bool,
+    cjk_loaded: bool,
     sans_serif_family: String,
     loaded_families: HashSet<String>,
 }
@@ -169,6 +210,7 @@ pub struct HudFonts {
 impl HudFonts {
     /// Loads targeted `%WINDIR%\Fonts` TTFs via `fontdb::Database::load_font_file`,
     /// falling back to `load_system_fonts()` only if no target font loaded.
+    /// CJK/Japanese fonts are loaded lazily when `locale` starts with `"ja"` or text contains CJK/Kana.
     pub fn new() -> Self {
         let windir = std::env::var_os("WINDIR")
             .map(PathBuf::from)
@@ -176,7 +218,7 @@ impl HudFonts {
         let fonts_dir = windir.join("Fonts");
 
         let mut db = fontdb::Database::new();
-        let cached_fonts = load_cached_target_font_bytes(&fonts_dir);
+        let cached_fonts = load_cached_font_files(&TARGET_FONT_BYTES_CACHE, &fonts_dir, &TARGET_FONT_FILES);
         let mut loaded_files = 0usize;
         for bytes in cached_fonts {
             let src_arc: Arc<dyn AsRef<[u8]> + Sync + Send> = bytes;
@@ -186,10 +228,25 @@ impl HudFonts {
             }
         }
 
+        let locale = detect_windows_locale_name().unwrap_or_else(|| "en-US".to_owned());
+        let mut cjk_loaded = false;
+        if locale.to_ascii_lowercase().starts_with("ja") {
+            let cjk_fonts = load_cached_font_files(&CJK_FONT_BYTES_CACHE, &fonts_dir, &CJK_FONT_FILES);
+            for bytes in cjk_fonts {
+                let src_arc: Arc<dyn AsRef<[u8]> + Sync + Send> = bytes;
+                let ids = db.load_font_source(fontdb::Source::Binary(src_arc));
+                if !ids.is_empty() {
+                    loaded_files += 1;
+                }
+            }
+            cjk_loaded = true;
+        }
+
         let mut used_system_fallback = false;
         if db.is_empty() {
             db.load_system_fonts();
             used_system_fallback = true;
+            cjk_loaded = true;
         }
 
         let mut loaded_families = HashSet::new();
@@ -214,17 +271,40 @@ impl HudFonts {
         };
         db.set_sans_serif_family(&sans_serif_family);
 
-        let locale = detect_windows_locale_name().unwrap_or_else(|| "en-US".to_owned());
         let font_system = FontSystem::new_with_locale_and_db(locale, db);
         let swash_cache = SwashCache::new();
 
         Self {
             font_system,
             swash_cache,
+            fonts_dir,
             loaded_files,
             used_system_fallback,
+            cjk_loaded,
             sans_serif_family,
             loaded_families,
+        }
+    }
+
+    fn ensure_cjk_fonts_for_text(&mut self, text: &str) {
+        if self.cjk_loaded || !contains_cjk_or_kana(text) {
+            return;
+        }
+        self.cjk_loaded = true;
+        let cjk_fonts =
+            load_cached_font_files(&CJK_FONT_BYTES_CACHE, &self.fonts_dir, &CJK_FONT_FILES);
+        let db = self.font_system.db_mut();
+        for bytes in cjk_fonts {
+            let src_arc: Arc<dyn AsRef<[u8]> + Sync + Send> = bytes;
+            let ids = db.load_font_source(fontdb::Source::Binary(src_arc));
+            if !ids.is_empty() {
+                self.loaded_files += 1;
+            }
+        }
+        for face in db.faces() {
+            for (family_name, _) in &face.families {
+                self.loaded_families.insert(family_name.clone());
+            }
         }
     }
 
@@ -267,6 +347,7 @@ impl HudFonts {
         wrap: Wrap,
         ellipsize: Ellipsize,
     ) -> Buffer {
+        self.ensure_cjk_fonts_for_text(text);
         let size_px = if style.size_px.is_finite() {
             style.size_px.max(1.0)
         } else {
@@ -403,7 +484,7 @@ impl HudFonts {
         best
     }
 
-    /// Greedy word wrap across `\n`-separated paragraphs with a global `max_lines` cap,
+    /// Greedy word + CJK-aware wrap across `\n`-separated paragraphs with a global `max_lines` cap,
     /// ellipsizing the final allowed line if any text overflows (`src/nav_hud.py::_wrap_lines`).
     pub fn wrap_lines(
         &mut self,
@@ -415,6 +496,7 @@ impl HudFonts {
         if max_lines == 0 {
             return Vec::new();
         }
+        self.ensure_cjk_fonts_for_text(text);
 
         let normalized = text.replace('\r', "");
         let paragraphs: Vec<String> = normalized
@@ -425,62 +507,91 @@ impl HudFonts {
 
         let mut out: Vec<String> = Vec::new();
         for (p_idx, para) in paragraphs.iter().enumerate() {
-            let mut remaining = para.clone();
-            while !remaining.is_empty() && out.len() < max_lines {
+            let units = tokenize_wrap_units(para);
+            let mut u_idx = 0usize;
+            while u_idx < units.len() && out.len() < max_lines {
                 if out.len() == max_lines - 1 {
-                    let mut rest_parts = vec![remaining];
-                    rest_parts.extend(paragraphs[p_idx + 1..].iter().cloned());
-                    let rest_all = rest_parts.join(" ");
+                    let mut rest_all = join_wrap_units(&units[u_idx..]);
+                    for later in &paragraphs[p_idx + 1..] {
+                        if !rest_all.is_empty() {
+                            rest_all.push(' ');
+                        }
+                        rest_all.push_str(later);
+                    }
                     out.push(self.truncate_line(&rest_all, style, max_width));
                     return out;
                 }
 
-                if self.measure_single_line_width(&remaining, style) <= max_width {
-                    out.push(remaining);
+                let full_rem = join_wrap_units(&units[u_idx..]);
+                if self.measure_single_line_width(&full_rem, style) <= max_width {
+                    out.push(full_rem);
                     break;
                 }
 
-                let words: Vec<&str> = remaining.split(' ').collect();
                 let mut line = String::new();
-                let mut idx = 0usize;
-                while idx < words.len() {
+                let start_idx = u_idx;
+                while u_idx < units.len() {
+                    let u = &units[u_idx];
                     let cand = if line.is_empty() {
-                        words[idx].to_owned()
+                        u.text.clone()
+                    } else if u.space_before {
+                        format!("{line} {}", u.text)
                     } else {
-                        format!("{line} {}", words[idx])
+                        format!("{line}{}", u.text)
                     };
                     if self.measure_single_line_width(&cand, style) <= max_width {
                         line = cand;
-                        idx += 1;
+                        u_idx += 1;
                     } else {
                         break;
                     }
                 }
 
-                if line.is_empty() {
-                    // Single token wider than max_width -> split strictly at char boundaries.
-                    let boundaries: Vec<usize> = remaining
+                if u_idx == start_idx {
+                    // Single atomic token wider than max_width -> split strictly at char boundaries.
+                    let token = units[u_idx].text.clone();
+                    let boundaries: Vec<usize> = token
                         .char_indices()
                         .map(|(i, _)| i)
-                        .chain(std::iter::once(remaining.len()))
+                        .chain(std::iter::once(token.len()))
                         .collect();
                     let mut lo = 1usize;
                     let mut hi = boundaries.len().saturating_sub(1);
-                    let mut best_end = boundaries.get(1).copied().unwrap_or(remaining.len());
+                    let mut best_end = boundaries.get(1).copied().unwrap_or(token.len());
                     while lo <= hi {
                         let mid = lo + (hi - lo) / 2;
                         let end = boundaries[mid];
-                        if self.measure_single_line_width(&remaining[..end], style) <= max_width {
+                        if self.measure_single_line_width(&token[..end], style) <= max_width {
                             best_end = end;
                             lo = mid + 1;
                         } else {
                             hi = mid - 1;
                         }
                     }
-                    line = remaining[..best_end].to_owned();
-                    remaining = remaining[best_end..].trim().to_owned();
-                } else {
-                    remaining = words[idx..].join(" ").trim().to_owned();
+                    line = token[..best_end].to_owned();
+                    let tail = token[best_end..].trim().to_owned();
+                    if tail.is_empty() {
+                        u_idx += 1;
+                    } else {
+                        // Replace remaining piece in place by rebuilding paragraph tail cleanly.
+                        let mut rem_units = vec![WrapUnit {
+                            text: tail,
+                            space_before: false,
+                        }];
+                        rem_units.extend(units[u_idx + 1..].iter().cloned());
+                        out.push(line);
+                        let tail_str = join_wrap_units(&rem_units);
+                        let mut rest_paras = vec![tail_str];
+                        rest_paras.extend(paragraphs[p_idx + 1..].iter().cloned());
+                        let tail_lines = self.wrap_lines(
+                            &rest_paras.join("\n"),
+                            style,
+                            max_width,
+                            max_lines - out.len(),
+                        );
+                        out.extend(tail_lines);
+                        return out;
+                    }
                 }
 
                 out.push(line);
@@ -768,6 +879,71 @@ impl Default for HudFonts {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[derive(Clone)]
+struct WrapUnit {
+    text: String,
+    space_before: bool,
+}
+
+fn tokenize_wrap_units(para: &str) -> Vec<WrapUnit> {
+    let mut units = Vec::new();
+    for (w_idx, word) in para.split(' ').filter(|w| !w.is_empty()).enumerate() {
+        let mut need_space = w_idx > 0;
+        if !contains_cjk_or_kana(word) {
+            units.push(WrapUnit {
+                text: word.to_owned(),
+                space_before: need_space,
+            });
+            continue;
+        }
+
+        let mut latin_buf = String::new();
+        for ch in word.chars() {
+            if is_kinsoku_line_start_prohibited(ch)
+                && latin_buf.is_empty()
+                && let Some(prev) = units.last_mut()
+            {
+                prev.text.push(ch);
+                continue;
+            }
+            if is_cjk_or_kana_char(ch) {
+                if !latin_buf.is_empty() {
+                    units.push(WrapUnit {
+                        text: std::mem::take(&mut latin_buf),
+                        space_before: need_space,
+                    });
+                    need_space = false;
+                }
+                units.push(WrapUnit {
+                    text: ch.to_string(),
+                    space_before: need_space,
+                });
+                need_space = false;
+            } else {
+                latin_buf.push(ch);
+            }
+        }
+        if !latin_buf.is_empty() {
+            units.push(WrapUnit {
+                text: latin_buf,
+                space_before: need_space,
+            });
+        }
+    }
+    units
+}
+
+fn join_wrap_units(units: &[WrapUnit]) -> String {
+    let mut out = String::new();
+    for (idx, u) in units.iter().enumerate() {
+        if idx > 0 && u.space_before {
+            out.push(' ');
+        }
+        out.push_str(&u.text);
+    }
+    out
 }
 
 #[inline]
@@ -1058,6 +1234,73 @@ mod tests {
                 TextEffect::None,
             );
             assert!(ml.width.is_finite() && ml.height.is_finite());
+        }
+    }
+
+    #[test]
+    fn japanese_cjk_glyphs_lazy_load_and_wrap_without_overflow() {
+        let mut fonts = HudFonts::new();
+        let style = TextStyle::new(14.0, FontWeightRole::Semibold, [248, 250, 252, 255])
+            .with_line_height(18.0);
+
+        let jp_text = "ワープポイント — 普通の宝箱 (12m)";
+        let jp_metrics = fonts.measure_text(jp_text, style, None, Wrap::None, Ellipsize::None);
+        assert!(jp_metrics.width > 120.0);
+
+        let mut pm = Pixmap::new(480, 48).expect("jp pixmap");
+        let mut pm_mut = pm.as_mut();
+        fonts.draw_text(
+            &mut pm_mut,
+            jp_text,
+            8.0,
+            8.0,
+            None,
+            TextAlign::Left,
+            Wrap::None,
+            Ellipsize::None,
+            style,
+            TextEffect::None,
+        );
+        assert_premultiplied_invariant(&pm);
+        let (ink_full, _) = ink_bounds_and_count(&pm);
+
+        let mut ascii_pm = Pixmap::new(480, 48).expect("ascii suffix pixmap");
+        let mut ascii_mut = ascii_pm.as_mut();
+        fonts.draw_text(
+            &mut ascii_mut,
+            "—  (12m)",
+            8.0,
+            8.0,
+            None,
+            TextAlign::Left,
+            Wrap::None,
+            Ellipsize::None,
+            style,
+            TextEffect::None,
+        );
+        let (ink_ascii, _) = ink_bounds_and_count(&ascii_pm);
+        assert!(
+            ink_full > ink_ascii + 250,
+            "expected Japanese glyphs to render substantial ink pixels: full={ink_full}, ascii={ink_ascii}"
+        );
+
+        let mixed = "Alt+H ガイドを表示して、近くの宝箱や瞳を確認します。";
+        let wrapped = fonts.wrap_lines(mixed, style, 150.0, 3);
+        assert!(wrapped.len() >= 2 && wrapped.len() <= 3, "wrapped={wrapped:?}");
+        assert!(
+            wrapped[0].chars().count() > "Alt+H ".chars().count() + 1,
+            "mixed Latin+Japanese should fill line 1 instead of breaking right after Alt+H: {wrapped:?}"
+        );
+        for line in &wrapped {
+            let first = line.chars().next().unwrap_or(' ');
+            assert!(
+                !matches!(first, '。' | '、' | '）'),
+                "kinsoku violation on line {line:?}"
+            );
+            let lw = fonts
+                .measure_text(line, style, None, Wrap::None, Ellipsize::None)
+                .width;
+            assert!(lw <= 150.5, "wrapped line exceeded max_width 150: {lw} ({line})");
         }
     }
 }

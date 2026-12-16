@@ -183,11 +183,13 @@ def _build_targets() -> tuple[TargetRule, ...]:
         TargetRule(
             "installer/install_extension.html",
             re.compile(
-                r"(Browser Extension Setup \(v|Cài đặt Browser Extension \(v|Update Extension \(v|Cập nhật Extension \(v|"
-                r"Updated to v|Đã cập nhật lên v|Updated v\{prev\} → v|Đã cập nhật v\{prev\} → v|"
-                r"GenshinHelper-Firefox-v|switch to v|sẽ lên ngay v)(?P<ver>\d+\.\d+\.\d+)()"
+                r"(Browser Extension Setup \(v|Cài đặt Browser Extension \(v|ブラウザ拡張機能セットアップ \(v|"
+                r"Update Extension \(v|Cập nhật Extension \(v|拡張機能を更新 \(v|"
+                r"Updated to v|Đã cập nhật lên v|更新完了: v|"
+                r"Updated v\{prev\} → v|Đã cập nhật v\{prev\} → v|更新完了: v\{prev\} → v|"
+                r"GenshinHelper-Firefox-v|switch to v|sẽ lên ngay v|すぐに v)(?P<ver>\d+\.\d+\.\d+)()"
             ),
-            16,
+            22,
             label="install_extension.html labels",
         ),
         TargetRule(
@@ -221,6 +223,16 @@ def _build_targets() -> tuple[TargetRule, ...]:
             ),
             9,
             label="README.vi.md release references",
+        ),
+        TargetRule(
+            "README.ja.md",
+            re.compile(
+                r'(badge/release-v|alt="リリース v|alt="Genshin-Helper v|セットアップ v|'
+                r"主な特徴 \(`v|GenshinHelper-Setup-v|GenshinHelper-Firefox-v|既定のホットキー \(`v)"
+                r"(?P<ver>\d+\.\d+\.\d+)()"
+            ),
+            9,
+            label="README.ja.md release references",
         ),
         TargetRule(
             ".github/ISSUE_TEMPLATE/01_bug_report_en.yml",

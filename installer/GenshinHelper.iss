@@ -39,6 +39,7 @@ ShowLanguageDialog=yes
 [Languages]
 Name: "vietnamese"; MessagesFile: "compiler:Default.isl,Vietnamese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [CustomMessages]
 vietnamese.TaskGroup=Tùy chọn bổ sung:
@@ -56,6 +57,14 @@ english.IconGuide=Browser Extension Setup Guide
 english.IconUninstall=Uninstall {#MyAppName}
 english.RunLaunchTray=Launch {#MyAppName} in System Tray now
 english.RunOpenGuide=Open Browser Extension setup guide (Chrome / Edge / Brave / Firefox)
+
+japanese.TaskGroup=追加オプション:
+japanese.TaskDesktopIcon=デスクトップにショートカットを作成する
+japanese.TaskAutoStart=Windows起動時にタスクトレイで静かに自動起動する
+japanese.IconGuide=ブラウザ拡張機能セットアップガイド
+japanese.IconUninstall={#MyAppName} をアンインストール
+japanese.RunLaunchTray=今すぐタスクトレイで {#MyAppName} を起動する
+japanese.RunOpenGuide=ブラウザ拡張機能セットアップガイドを開く (Chrome / Edge / Brave / Firefox)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; GroupDescription: "{cm:TaskGroup}"
@@ -128,15 +137,28 @@ var
   GPurgeUserData: Boolean;
   GExtUninstallSignaled: Boolean;
 
-function IsVietnameseUI(): Boolean;
+function GetUILang(): string;
 var
   Lang: string;
+  LangId: Integer;
 begin
   Lang := Lowercase(ActiveLanguage());
-  if Lang <> '' then
-    Result := (Lang = 'vietnamese')
+  if Lang = 'vietnamese' then
+    Result := 'vi'
+  else if Lang = 'japanese' then
+    Result := 'ja'
+  else if Lang <> '' then
+    Result := 'en'
   else
-    Result := (GetUILanguage and $03FF) = $2A;
+  begin
+    LangId := GetUILanguage and $03FF;
+    if LangId = $2A then
+      Result := 'vi'
+    else if LangId = $11 then
+      Result := 'ja'
+    else
+      Result := 'en';
+  end;
 end;
 
 function ShouldRelaunchAfterSilentUpdate(): Boolean;
@@ -231,7 +253,7 @@ begin
   if not GExistingInstall then
     Exit;
 
-  if IsVietnameseUI() then
+  if GetUILang() = 'vi' then
   begin
     WizardForm.WelcomeLabel1.Caption := 'Cập nhật {#MyAppName} {#MyAppVersion}';
     PageTitle := 'Phát hiện bản {#MyAppName} đã cài sẵn';
@@ -247,6 +269,23 @@ begin
     end;
     PageDesc := 'Chọn Cập nhật để nâng cấp nhanh không mất phím tắt, cấu hình HUD hay dữ liệu bản đồ. Sau khi xong, chỉ cần bấm Tải lại (↻) trên Extension trình duyệt.';
     OptCustom := 'Cài đặt tùy chỉnh (chọn lại thư mục cài đặt và tùy chọn khởi động)';
+  end
+  else if GetUILang() = 'ja' then
+  begin
+    WizardForm.WelcomeLabel1.Caption := '{#MyAppName} {#MyAppVersion} の更新';
+    PageTitle := '既存の {#MyAppName} インストールを検出しました';
+    if (GPrevVersion <> '') and (GPrevVersion <> '{#MyAppVersion}') then
+    begin
+      PageSub := '現在: v' + GPrevVersion + ' → 新バージョン: v{#MyAppVersion}';
+      OptUpdate := '{#MyAppName} を更新 (v' + GPrevVersion + ' → v{#MyAppVersion}) — 既存フォルダと設定を保持';
+    end
+    else
+    begin
+      PageSub := 'v{#MyAppVersion} はすでにこのPCにインストールされています';
+      OptUpdate := '{#MyAppName} v{#MyAppVersion} を上書き更新 — 既存フォルダと設定を保持';
+    end;
+    PageDesc := '「更新」を選ぶとホットキー・HUD配置・マップデータを維持したままアップグレードできます。完了後はブラウザ拡張機能で「再読み込み (↻)」を押すだけです。';
+    OptCustom := 'カスタムインストール (インストール先フォルダや起動タスクを再選択)';
   end
   else
   begin
@@ -288,17 +327,23 @@ begin
   begin
     if (GPrevInstallDir <> '') and (WizardForm.DirEdit.Text <> GPrevInstallDir) then
       WizardForm.DirEdit.Text := GPrevInstallDir;
-    if IsVietnameseUI() then
+    if GetUILang() = 'vi' then
       WizardForm.NextButton.Caption := '&Cập nhật'
+    else if GetUILang() = 'ja' then
+      WizardForm.NextButton.Caption := '更新(&U)'
     else
       WizardForm.NextButton.Caption := '&Update';
   end
   else if (CurPageID = wpFinished) and GExistingInstall then
   begin
-    if IsVietnameseUI() then
+    if GetUILang() = 'vi' then
       WizardForm.FinishedLabel.Caption :=
         'Đã cập nhật {#MyAppName} lên phiên bản {#MyAppVersion} thành công!' + #13#10 + #13#10 +
         'Giữ tích trang hướng dẫn trình duyệt bên dưới để xem bước Tải lại (↻) Extension (mất ~5 giây, không cần Load unpacked lại).'
+    else if GetUILang() = 'ja' then
+      WizardForm.FinishedLabel.Caption :=
+        '{#MyAppName} をバージョン {#MyAppVersion} へ正常に更新しました！' + #13#10 + #13#10 +
+        '下の「ブラウザ拡張機能セットアップガイドを開く」にチェックを入れたままにすると、拡張機能の再読み込み (↻) 手順を確認できます (約5秒、フォルダ再指定は不要)。'
     else
       WizardForm.FinishedLabel.Caption :=
         '{#MyAppName} has been updated to version {#MyAppVersion}!' + #13#10 + #13#10 +
@@ -306,11 +351,16 @@ begin
   end
   else if (CurPageID = wpFinished) and (not GExistingInstall) then
   begin
-    if IsVietnameseUI() then
+    if GetUILang() = 'vi' then
       WizardForm.FinishedLabel.Caption :=
         'Đã cài đặt {#MyAppName} {#MyAppVersion} lên máy tính thành công!' + #13#10 + #13#10 +
         'Chỉ còn 1 bước cuối (~20 giây): giữ nguyên dấu tích "Mở hướng dẫn Extension" bên dưới để nạp thư mục "extension" vào Chrome / Edge / Brave / Firefox.' + #13#10 +
         '(Có thể mở lại trang này bất kỳ lúc nào qua Start Menu → Genshin Helper → Hướng dẫn cài đặt Extension trình duyệt.)'
+    else if GetUILang() = 'ja' then
+      WizardForm.FinishedLabel.Caption :=
+        '{#MyAppName} {#MyAppVersion} をPCにインストールしました！' + #13#10 + #13#10 +
+        '残り1ステップです (約20秒): 下の「ブラウザ拡張機能セットアップガイドを開く」にチェックを入れたまま完了し、"extension" フォルダを Chrome / Edge / Brave / Firefox に読み込んでください。' + #13#10 +
+        '(このガイドは スタートメニュー → Genshin Helper → ブラウザ拡張機能セットアップガイド からいつでも再表示できます。)'
     else
       WizardForm.FinishedLabel.Caption :=
         '{#MyAppName} {#MyAppVersion} has been installed on your PC!' + #13#10 + #13#10 +
@@ -437,7 +487,7 @@ var
   PromptMsg, AbortMsg, RetryMsg, SilentFailMsg: string;
 begin
   Result := '';
-  if IsVietnameseUI() then
+  if GetUILang() = 'vi' then
   begin
     PromptMsg :=
       '{#MyAppName} đang chạy nền (hoặc trong khay hệ thống).' + #13#10 + #13#10 +
@@ -445,6 +495,15 @@ begin
     AbortMsg := 'Đã hủy cài đặt vì {#MyAppName} vẫn đang chạy. Hãy thoát ứng dụng rồi chạy lại bộ cài.';
     RetryMsg := 'Không thể tự đóng hoàn toàn {#MyAppName}. Hãy thoát ứng dụng từ khay hệ thống rồi bấm Thử lại.';
     SilentFailMsg := 'Không thể đóng tiến trình {#MyAppName} đang chạy khi cài đặt im lặng.';
+  end
+  else if GetUILang() = 'ja' then
+  begin
+    PromptMsg :=
+      '{#MyAppName} がバックグラウンド (またはタスクトレイ) で実行中です。' + #13#10 + #13#10 +
+      'v{#MyAppVersion} のインストールを続行するため、自動的に終了しますか？';
+    AbortMsg := '{#MyAppName} が起動中のためインストールを中止しました。アプリを終了してから再実行してください。';
+    RetryMsg := '{#MyAppName} を自動終了できませんでした。タスクトレイから手動で終了し「再試行」を押してください。';
+    SilentFailMsg := 'サイレントインストール中に実行中の {#MyAppName} プロセスを終了できませんでした。';
   end
   else
   begin
@@ -546,20 +605,29 @@ begin
   begin
     if (not UninstallSilent()) and (not GPurgeUserData) then
     begin
-      if IsVietnameseUI() then
+      if GetUILang() = 'vi' then
       begin
         PurgeMsg :=
           'Bạn có muốn xóa sạch toàn bộ dữ liệu người dùng không?' + #13#10 + #13#10 +
-          '• Cấu hình phím tắt, ngôn ngữ & bố cục HUD (%APPDATA%\GenshinHelper)' + #13#10 +
+          '• Cấu hình phím tắt, ngôn ngữ, bố cục HUD & Thư viện tuyến đã lưu (%APPDATA%\GenshinHelper)' + #13#10 +
           '• Cache dữ liệu bản đồ HoYoLAB (~15 MB) & bộ nhớ đệm cập nhật (%LOCALAPPDATA%\GenshinHelper)' + #13#10 +
           '• Mở xác nhận gỡ Browser Extension (nếu trình duyệt đang mở)' + #13#10 + #13#10 +
           'Chọn Không (No) nếu bạn chỉ muốn gỡ ra cài lại và giữ nguyên cài đặt cũ.';
+      end
+      else if GetUILang() = 'ja' then
+      begin
+        PurgeMsg :=
+          'ユーザーデータもすべて完全に削除しますか？' + #13#10 + #13#10 +
+          '• ホットキー・言語設定・HUD配置・保存済みルート (%APPDATA%\GenshinHelper)' + #13#10 +
+          '• HoYoLABマップキャッシュ (~15 MB) および更新キャッシュ (%LOCALAPPDATA%\GenshinHelper)' + #13#10 +
+          '• ブラウザ拡張機能の削除確認 (ブラウザ起動時)' + #13#10 + #13#10 +
+          '再インストールして設定を残したい場合は「いいえ (No)」を選択してください。';
       end
       else
       begin
         PurgeMsg :=
           'Do you also want to completely remove all user data?' + #13#10 + #13#10 +
-          '• Hotkeys, language & HUD layout (%APPDATA%\GenshinHelper)' + #13#10 +
+          '• Hotkeys, language, HUD layout & saved route library (%APPDATA%\GenshinHelper)' + #13#10 +
           '• HoYoLAB map cache (~15 MB) & update cache (%LOCALAPPDATA%\GenshinHelper)' + #13#10 +
           '• Prompt to remove the Browser Extension (if your browser is open)' + #13#10 + #13#10 +
           'Choose No if you plan to reinstall and keep your existing settings.';
@@ -579,7 +647,7 @@ begin
 
     if not UninstallSilent() then
     begin
-      if IsVietnameseUI() then
+      if GetUILang() = 'vi' then
       begin
         if GExtUninstallSignaled then
           DoneMsg :=
@@ -589,6 +657,17 @@ begin
           DoneMsg :=
             'Đã xóa sạch hoàn toàn {#MyAppName} cùng toàn bộ dữ liệu người dùng!' + #13#10 + #13#10 +
             'Bước cuối (nếu bạn có cài Extension): mở chrome://extensions (hoặc Edge/Brave, hoặc Firefox about:addons) và bấm Remove thẻ Genshin Helper (hoặc bấm nút Gỡ Extension ngay trong Popup).';
+      end
+      else if GetUILang() = 'ja' then
+      begin
+        if GExtUninstallSignaled then
+          DoneMsg :=
+            '{#MyAppName} とすべてのユーザーデータを完全に削除しました！' + #13#10 + #13#10 +
+            'ブラウザに拡張機能の削除確認が表示されない場合は、chrome://extensions (または Edge/Brave、Firefox は about:addons) を開いて Genshin Helper を削除してください。'
+        else
+          DoneMsg :=
+            '{#MyAppName} とすべてのユーザーデータを完全に削除しました！' + #13#10 + #13#10 +
+            '最終手順 (拡張機能を導入していた場合): chrome://extensions (または Edge/Brave、Firefox は about:addons) を開いて Genshin Helper を削除 (またはポップアップ内の「拡張機能を削除」をクリック) してください。';
       end
       else
       begin
@@ -678,10 +757,7 @@ begin
     else
       InstallMode := 'fresh';
 
-    if IsVietnameseUI() then
-      InstallLang := 'vi'
-    else
-      InstallLang := 'en';
+    InstallLang := GetUILang();
 
     JsText :=
       'window.__GH_EXT_PATH = "' + EscapeJsonPath(ExtDir) + '";' + #13#10 +

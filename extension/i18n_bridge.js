@@ -34,10 +34,11 @@
   const STORAGE_KEY_LANG = 'gh_lang';
   const STORAGE_KEY_COMPACT = 'gh_compact_ui';
 
-  // Stored languages are written already normalised ('vi' / 'en'); anything else is "no
+  // Stored languages are written already normalised ('vi' / 'en' / 'ja'); anything else is "no
   // preference" and is left to the MAIN-world i18n.js (browser language / desktop app).
+  const SUPPORTED_STORED_LANGS = new Set(['vi', 'en', 'ja']);
   function storedLang(raw) {
-    return raw === 'vi' || raw === 'en' ? raw : null;
+    return SUPPORTED_STORED_LANGS.has(raw) ? raw : null;
   }
 
   function storageGet(keys) {
@@ -101,22 +102,29 @@
     });
   }
 
+  function hasAnyBundle(bundles) {
+    return Boolean(
+      bundles && ['vi', 'en', 'ja'].some((l) => Object.keys(bundles[l] || {}).length > 0)
+    );
+  }
+
   async function ensureBundlesLoaded() {
-    if (cachedBundles && (Object.keys(cachedBundles.vi).length > 0 || Object.keys(cachedBundles.en).length > 0)) {
+    if (hasAnyBundle(cachedBundles)) {
       return cachedBundles;
     }
     // Prefer Service Worker delivery first (100% immune to Brave Shields & cross-origin page CSP)
     const bgBundles = await requestBundlesFromBg();
-    if (bgBundles && (Object.keys(bgBundles.vi || {}).length > 0 || Object.keys(bgBundles.en || {}).length > 0)) {
+    if (hasAnyBundle(bgBundles)) {
       cachedBundles = bgBundles;
       return cachedBundles;
     }
-    const [vi, en] = await Promise.all([
+    const [vi, en, ja] = await Promise.all([
       fetchJsonSafe(chrome.runtime.getURL('locales/vi.json')),
-      fetchJsonSafe(chrome.runtime.getURL('locales/en.json'))
+      fetchJsonSafe(chrome.runtime.getURL('locales/en.json')),
+      fetchJsonSafe(chrome.runtime.getURL('locales/ja.json'))
     ]);
-    const fetched = { vi, en };
-    if (Object.keys(vi).length > 0 || Object.keys(en).length > 0) {
+    const fetched = { vi, en, ja };
+    if (hasAnyBundle(fetched)) {
       cachedBundles = fetched;
     }
     return cachedBundles || fetched;

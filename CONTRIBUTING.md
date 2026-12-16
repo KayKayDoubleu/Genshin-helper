@@ -110,3 +110,13 @@ cargo nextest run --manifest-path rust/Cargo.toml --workspace --profile cv-heavy
   3. **Verifies honestly:** never checks off tests that were not run (clearly note checks skipped due to host OS).
   4. **Stays strictly in scope:** avoids unrelated reformatting, lint suppressions, or out-of-scope edits; changes to high-risk areas (`gh-cv/`, `gh-win32/`, `gh-app/src/updater.rs`, `extension/manifest.json`) must include clear rationale and deterministic regression coverage.
 - **Review Triage:** Oversized, unscoped, or unverified drive-by AI PRs may be closed without a full line-by-line review so the work can be resubmitted cleanly in smaller, verified steps.
+
+---
+
+## 6. Adding a New Language (i18n)
+
+Genshin-Helper is structured around an extensible N-language list (`vi`, `en`, `ja`, ...) across Desktop, CV, HUD, Web Map Extension, LAN Companion, Docs, and Inno Setup:
+
+1. **Desktop & Engine (`rust/` & `assets/`):** Add the code to `gh_core::i18n::SUPPORTED_LANGUAGES` and `gh_core::config::VALID_LANGUAGES`; map Win32 `LANG_*` in `gh_win32::locale`; add HoYoLAB `lang` tags and map/area names in `gh_net::pin_guide`; extend `gh_win32::hotkey_conflicts`; add OCR region keywords & normalization in `gh_cv::locator`; verify CJK/script glyph loading and wrapping in `gh_hud::fonts`; add `assets/locales/<lang>.json` (100% key parity checked by `scripts/check_locale_keys.py`), aliases in `assets/data/category_aliases.json`, and `I18N.<lang>` in `rust/crates/gh-net/src/lan_companion_ui.html`.
+2. **Browser Extension (`extension/`):** Add `extension/locales/<lang>.json` (matching `extension/locales/en.json` keys and placeholders), register it in `SUPPORTED_LANGS` / `manifest.json` `web_accessible_resources`, sync `EMBEDDED_PAGE_BUNDLES.<lang>` in `extension/i18n.js`, add `<span class="lang-opt" data-lang-opt="<lang>">` in `popup.html` & `importer.html`, and add `tests/fixtures/hoyolab_popup/<lang>_{unmarked,marked}.html` to `manifest.json`. Verify `extension/popup.html` keeps zero scroll at `520×580px`.
+3. **Installer & Docs:** Register `<lang>.isl` + `[CustomMessages]` in `installer/GenshinHelper.iss` (preserving the UTF-8 BOM `EF BB BF`), add `STR.<lang>` to `installer/install_extension.html`, `I18N.<lang>` to `docs/index.html`, create `README.<lang>.md` (registering any version strings in `scripts/bump_version.py`), and run `scripts/check_locale_keys.py`, `scripts/bump_version.py --check`, `tests/verify_i18n_and_ext_v5.py`, and `node tests/extension_dom_fixtures.mjs`.

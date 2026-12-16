@@ -690,7 +690,10 @@ pub struct TrackerConfig {
     pub distinct_view_px_1440: f64,
     pub distinct_view_zoom: f64,
     pub same_view_min_inliers: usize,
-    /// Drop the track after this many frames without an agreeing registration.
+    /// Maximum consecutive weak-motion frames with small translation tolerated while keeping the
+    /// tracked transform before hiding (`3` = ~50-100 ms brief drag/tooltip dip hysteresis).
+    pub max_weak_streak: u32,
+    /// Drop the track after this many moving frames without an agreeing registration.
     pub max_track_frames: u32,
     /// A hidden transform is forgotten after this many frames.
     pub hidden_max_frames: u32,
@@ -714,6 +717,7 @@ impl Default for TrackerConfig {
             distinct_view_px_1440: 48.0,
             distinct_view_zoom: 0.03,
             same_view_min_inliers: 5,
+            max_weak_streak: 3,
             max_track_frames: 600,
             hidden_max_frames: 90,
             history_len: 240,
@@ -793,6 +797,7 @@ pub struct ViewTracker {
     state: Option<ViewTransform>,
     anchored_this_frame: bool,
     frames_since_anchor: u32,
+    weak_streak: u32,
     /// Shown transform hidden after a weak motion; one agreeing registration restores it.
     hidden: Option<(ViewTransform, u32)>,
     candidate: Option<Candidate>,
@@ -827,6 +832,7 @@ impl ViewTracker {
             state: None,
             anchored_this_frame: false,
             frames_since_anchor: 0,
+            weak_streak: 0,
             hidden: None,
             candidate: None,
             last_velocity: None,
@@ -855,6 +861,7 @@ impl ViewTracker {
         self.last_slider = None;
         self.last_velocity = None;
         self.frames_since_anchor = 0;
+        self.weak_streak = 0;
     }
 
     /// Feeds one captured frame. `slider` = this frame's zoom-slider reading (see
@@ -913,27 +920,46 @@ impl ViewTracker {
                 self.hidden = None;
                 self.candidate = None;
                 self.last_velocity = None;
+                self.weak_streak = 0;
                 return self.seq;
             }
             (_, Some(m)) => m,
         };
         let k = 1440.0 / h.max(1) as f64;
-        self.last_velocity = (m.r == 1.0).then_some((m.ex * k, m.ey * k));
+        let step_px_1440 = m.ex.hypot(m.ey) * k;
         if let Some(c) = self.candidate.as_mut() {
             c.t = c.t.apply_motion(&m);
-            c.moved_px_1440 += m.ex.hypot(m.ey) * k;
+            c.moved_px_1440 += step_px_1440;
             c.zoom *= m.r;
         }
         if let Some((t, age)) = self.hidden {
             self.hidden = (age < self.cfg.hidden_max_frames).then(|| (t.apply_motion(&m), age + 1));
         }
+        if class == MotionClass::Reliable {
+            self.weak_streak = 0;
+            self.last_velocity = (m.r == 1.0).then_some((m.ex * k, m.ey * k));
+        }
         if let Some(s) = self.state {
             let carried = s.apply_motion(&m);
-            self.frames_since_anchor = self.frames_since_anchor.saturating_add(1);
+            // Only burn anchor-age budget when the map actually moves/zooms so staring at a static
+            // M-Map in low-waypoint regions never expires the overlay mid-planning.
+            let is_stationary = m.r == 1.0 && step_px_1440 < 0.75 && m.peak >= self.cfg.min_peak;
+            if !is_stationary {
+                self.frames_since_anchor = self.frames_since_anchor.saturating_add(1);
+            }
             if class == MotionClass::Weak {
-                self.hidden = Some((carried, 0));
-                self.state = None;
+                if self.weak_streak < self.cfg.max_weak_streak && m.r == 1.0 && step_px_1440 <= 60.0 {
+                    self.weak_streak = self.weak_streak.saturating_add(1);
+                    self.state = Some(carried);
+                } else {
+                    self.weak_streak = 0;
+                    self.last_velocity = None;
+                    self.hidden = Some((carried, 0));
+                    self.state = None;
+                }
             } else if self.frames_since_anchor > self.cfg.max_track_frames {
+                self.weak_streak = 0;
+                self.last_velocity = None;
                 self.state = None;
             } else {
                 self.state = Some(carried);
@@ -1061,6 +1087,7 @@ impl ViewTracker {
         self.hidden = None;
         self.candidate = None;
         self.frames_since_anchor = 0;
+        self.weak_streak = 0;
         self.anchored_this_frame = true;
     }
 
@@ -1083,9 +1110,11 @@ impl ViewTracker {
 const DRAWER_BGR: [i16; 3] = [61, 48, 37];
 const DRAWER_TOL: i16 = 8;
 const DRAWER_MIN_FRACTION: f64 = 0.40;
+const DRAWER_THIRD_MIN_FRACTION: f64 = 0.25;
 
 /// Whether the M-Map's map drawer is open (see `DRAWER_BGR`). Samples the strip
-/// x 0.68–0.985 w, y 0.12–0.88 h on a ~8 px @1440p grid.
+/// x 0.68–0.985 w, y 0.12–0.88 h across 3 vertical thirds and excludes Teleport confirmation
+/// panels that share the dark backdrop but place a cream/ivory Teleport CTA at bottom-right.
 pub fn is_map_drawer_open(frame_bgr: ArrayView3<'_, u8>) -> bool {
     let (h, w, c) = frame_bgr.dim();
     if c < 3 || w < 64 || h < 64 {
@@ -1093,31 +1122,72 @@ pub fn is_map_drawer_open(frame_bgr: ArrayView3<'_, u8>) -> bool {
     }
     let (x0, x1) = ((w as f64 * 0.68) as usize, (w as f64 * 0.985) as usize);
     let (y0, y1) = ((h as f64 * 0.12) as usize, (h as f64 * 0.88) as usize);
+    let y_mid1 = (h as f64 * 0.34) as usize;
+    let y_mid2 = (h as f64 * 0.66) as usize;
     let step = (h / 180).max(1);
     let (mut hit, mut n) = (0u32, 0u32);
+    let mut hits = [0u32; 3];
+    let mut counts = [0u32; 3];
     for y in (y0..y1).step_by(step) {
+        let band = if y < y_mid1 {
+            0
+        } else if y < y_mid2 {
+            1
+        } else {
+            2
+        };
         let row = frame_bgr.slice(ndarray::s![y, .., ..]);
         if let Some(px) = row.as_slice() {
             for x in (x0..x1).step_by(step) {
                 let off = x * c;
                 n += 1;
+                counts[band] += 1;
                 if (i16::from(px[off]) - DRAWER_BGR[0]).abs() <= DRAWER_TOL
                     && (i16::from(px[off + 1]) - DRAWER_BGR[1]).abs() <= DRAWER_TOL
                     && (i16::from(px[off + 2]) - DRAWER_BGR[2]).abs() <= DRAWER_TOL
                 {
                     hit += 1;
+                    hits[band] += 1;
                 }
             }
         } else {
             for x in (x0..x1).step_by(step) {
                 n += 1;
+                counts[band] += 1;
                 if (0..3).all(|k| (i16::from(row[[x, k]]) - DRAWER_BGR[k]).abs() <= DRAWER_TOL) {
                     hit += 1;
+                    hits[band] += 1;
                 }
             }
         }
     }
-    n > 0 && f64::from(hit) >= DRAWER_MIN_FRACTION * f64::from(n)
+    if n == 0 || f64::from(hit) < DRAWER_MIN_FRACTION * f64::from(n) {
+        return false;
+    }
+    if counts
+        .iter()
+        .zip(hits.iter())
+        .any(|(&cnt, &h_cnt)| cnt > 0 && f64::from(h_cnt) < DRAWER_THIRD_MIN_FRACTION * f64::from(cnt))
+    {
+        return false;
+    }
+
+    // Reject Teleport confirmation panels that display a wide cream/ivory action button near
+    // bottom-right (`x: 0.74..0.96, y: 0.88..0.96`) absent from the Map Switcher drawer.
+    let (bx0, bx1) = ((w as f64 * 0.74) as usize, (w as f64 * 0.96) as usize);
+    let (by0, by1) = ((h as f64 * 0.88) as usize, (h as f64 * 0.96) as usize);
+    let (mut btn_hit, mut btn_n) = (0u32, 0u32);
+    for y in (by0..by1).step_by(step) {
+        let row = frame_bgr.slice(ndarray::s![y, .., ..]);
+        for x in (bx0..bx1).step_by(step) {
+            btn_n += 1;
+            let (b, g, r) = (row[[x, 0]], row[[x, 1]], row[[x, 2]]);
+            if b >= 170 && g >= 195 && r >= 210 {
+                btn_hit += 1;
+            }
+        }
+    }
+    !(btn_n > 0 && f64::from(btn_hit) >= 0.25 * f64::from(btn_n))
 }
 
 /// Content magnification implied by two consecutive slider readings (`None` across map changes).
@@ -1158,6 +1228,47 @@ mod tests {
             }
         }
         assert!(!is_map_drawer_open(img.view()));
+    }
+
+    #[test]
+    fn teleport_panel_with_cream_cta_is_not_classified_as_map_drawer() {
+        let (w, h) = (1280, 720);
+        let mut img = render(w, h, 0.0, 0.0, 1.0);
+        for y in (h * 8 / 100)..(h * 92 / 100) {
+            for x in (w * 68 / 100)..w {
+                img[[y, x, 0]] = 61;
+                img[[y, x, 1]] = 48;
+                img[[y, x, 2]] = 37;
+            }
+        }
+        for y in (h * 89 / 100)..(h * 95 / 100) {
+            for x in (w * 75 / 100)..(w * 95 / 100) {
+                img[[y, x, 0]] = 195;
+                img[[y, x, 1]] = 225;
+                img[[y, x, 2]] = 236;
+            }
+        }
+        assert!(!is_map_drawer_open(img.view()));
+    }
+
+    #[test]
+    fn static_mmap_does_not_expire_and_short_weak_dip_keeps_track() {
+        let mut tr = ViewTracker::default();
+        let s0 = tr.on_motion(None, W, H);
+        assert_eq!(tr.on_registration(s0, &reg(100.0, 50.0, 9)), RegistrationVerdict::Acquired);
+        for _ in 0..(TrackerConfig::default().max_track_frames + 50) {
+            tr.on_motion(mv(0.0, 0.0, 0.9), W, H);
+        }
+        assert!(tr.output().transform.is_some(), "stationary map view must keep route lines visible");
+
+        // 1-3 brief weak-motion small dips keep state visible; > max_weak_streak hides it.
+        tr.on_motion(mv(20.0, 0.0, 0.06), W, H);
+        tr.on_motion(mv(20.0, 0.0, 0.06), W, H);
+        assert!(tr.output().transform.is_some(), "brief 2-frame weak dip stays visible");
+        tr.on_motion(mv(20.0, 0.0, 0.06), W, H);
+        assert!(tr.output().transform.is_some(), "3rd weak dip within hysteresis stays visible");
+        tr.on_motion(mv(20.0, 0.0, 0.06), W, H);
+        assert!(tr.output().transform.is_none(), "4th weak dip exceeds streak and hides");
     }
 
     #[test]

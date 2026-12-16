@@ -48,7 +48,7 @@ body {
   overflow: hidden;
   background: var(--obs-ground);
   color: var(--obs-ink);
-  font-family: 'Be Vietnam Pro', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+  font-family: 'Be Vietnam Pro', 'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Meiryo', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
   font-size: 12px;
   line-height: 1.35;
   -webkit-font-smoothing: antialiased;
@@ -381,7 +381,7 @@ a:focus-visible,
 }
 
 .lang-opt {
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 500;
@@ -1515,12 +1515,12 @@ a:focus-visible,
 }
 
 .route-card {
-  gap: 6px;
+  gap: 4px;
 }
 
 .route-status-text {
   font-size: 11px;
-  line-height: 1.3;
+  line-height: 1.25;
   color: var(--obs-ink-secondary);
 }
 
@@ -1540,10 +1540,38 @@ a:focus-visible,
 
 .select-input--compact {
   padding: 0 6px;
-  height: 26px;
+  height: 24px;
   font-size: 11px;
   min-width: 0;
   max-width: 146px;
+}
+
+.route-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.route-saved-select {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  height: 24px;
+  font-size: 11px;
+}
+
+.route-reset-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.route-reset-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .route-btn-row {
@@ -3155,4 +3183,12 @@ a:focus-visible,
   display: inline-flex;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.route-hub-open-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
 }

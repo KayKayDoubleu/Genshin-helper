@@ -710,10 +710,10 @@ fn cleanup_non_newer_installers(updates_dir: &Path, current_version: &str) {
 }
 
 fn build_inno_update_arg_list(lang: &str, trigger: InstallTrigger) -> [&'static str; 6] {
-    let inno_lang = if lang.eq_ignore_ascii_case("vi") {
-        "/LANG=vietnamese"
-    } else {
-        "/LANG=english"
+    let inno_lang = match gh_core::i18n::normalize_lang_code(Some(lang)) {
+        Some("vi") => "/LANG=vietnamese",
+        Some("ja") => "/LANG=japanese",
+        _ => "/LANG=english",
     };
     let mode = match trigger {
         InstallTrigger::RestartNow => "/AUTOUPDATE=1",
@@ -2164,6 +2164,11 @@ mod tests {
         assert!(en_exit.contains("/VERYSILENT"));
         assert!(en_exit.contains("/AUTOUPDATE=exit"));
         assert!(en_exit.contains("/LANG=english"));
+
+        let ja_restart = build_inno_update_args("ja", InstallTrigger::RestartNow);
+        assert!(ja_restart.contains("/VERYSILENT"));
+        assert!(ja_restart.contains("/AUTOUPDATE=1"));
+        assert!(ja_restart.contains("/LANG=japanese"));
     }
 
     #[test]

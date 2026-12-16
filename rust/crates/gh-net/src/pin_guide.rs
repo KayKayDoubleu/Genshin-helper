@@ -33,16 +33,18 @@ pub fn short_lang(lang: Option<&str>) -> &'static str {
     let normalized = lang.unwrap_or("vi").trim().to_ascii_lowercase();
     if normalized.starts_with("vi") {
         "vi"
+    } else if normalized == "ja" || normalized.starts_with("ja-") || normalized == "jp" || normalized.starts_with("japanese") {
+        "ja"
     } else {
         "en"
     }
 }
 
 pub fn hoyolab_lang_tag(lang: Option<&str>) -> &'static str {
-    if short_lang(lang) == "vi" {
-        "vi-vn"
-    } else {
-        "en-us"
+    match short_lang(lang) {
+        "vi" => "vi-vn",
+        "ja" => "ja-jp",
+        _ => "en-us",
     }
 }
 
@@ -1399,7 +1401,7 @@ impl Default for LabelCatalogConfig {
     }
 }
 
-fn allowlisted_icon_url(raw: &str) -> Option<String> {
+pub(crate) fn allowlisted_icon_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if is_allowed_image_url(trimmed) {
         Some(trimmed.to_owned())
@@ -1443,7 +1445,7 @@ struct LabelCatalogInner {
 impl LabelCatalogInner {
     fn disk_cache_path(&self, short: &str) -> Option<PathBuf> {
         let dir = self.cache_dir.as_ref()?;
-        let safe = if short == "vi" { "vi" } else { "en" };
+        let safe = short_lang(Some(short));
         Some(dir.join(format!("map_locale_{safe}.json")))
     }
 
@@ -1562,24 +1564,32 @@ impl HoYoLABLabelCatalog {
 
     pub fn known_area_name(area_id: i32, lang: Option<&str>) -> Option<&'static str> {
         let short = short_lang(lang);
-        let (en, vi) = match area_id {
-            1 => ("Mondstadt", "Mondstadt"),
-            2 => ("Liyue", "Liyue"),
-            3 => ("Inazuma", "Inazuma"),
-            4 => ("Sumeru", "Sumeru"),
-            5 => ("Enkanomiya", "Enkanomiya"),
-            6 => ("The Chasm: Underground Mines", "Vực Đá Sâu - Khu Mỏ Ngầm"),
-            8 => ("Fontaine", "Fontaine"),
-            9 => ("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ"),
-            11 => ("Natlan", "Natlan"),
-            12 => ("Ancient Sacred Mountain", "Núi Thánh Viễn Cổ"),
-            13 => ("Nod-Krai", "Nod-Krai"),
-            14 => ("Temple of Space", "Thần Điện Không Gian"),
-            15 => ("Frost Moon", "Sương Nguyệt"),
-            16 => ("Snezhnaya", "Snezhnaya"),
+        let (en, vi, ja) = match area_id {
+            1 => ("Mondstadt", "Mondstadt", "モンド"),
+            2 => ("Liyue", "Liyue", "璃月"),
+            3 => ("Inazuma", "Inazuma", "稲妻"),
+            4 => ("Sumeru", "Sumeru", "スメール"),
+            5 => ("Enkanomiya", "Enkanomiya", "淵下宮"),
+            6 => (
+                "The Chasm: Underground Mines",
+                "Vực Đá Sâu - Khu Mỏ Ngầm",
+                "層岩巨淵・地下鉱区",
+            ),
+            8 => ("Fontaine", "Fontaine", "フォンテーヌ"),
+            9 => ("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ", "往日の海"),
+            11 => ("Natlan", "Natlan", "ナタ"),
+            12 => ("Ancient Sacred Mountain", "Núi Thánh Viễn Cổ", "古の聖山"),
+            13 => ("Nod-Krai", "Nod-Krai", "ナド・クライ"),
+            14 => ("Temple of Space", "Thần Điện Không Gian", "空の神殿"),
+            15 => ("Frost Moon", "Sương Nguyệt", "霜月"),
+            16 => ("Snezhnaya", "Snezhnaya", "スネージナヤ"),
             _ => return None,
         };
-        Some(if short == "vi" { vi } else { en })
+        Some(match short {
+            "vi" => vi,
+            "ja" => ja,
+            _ => en,
+        })
     }
 
     pub fn get_area_name(area_id: i32, lang: Option<&str>, fallback: &str) -> String {
@@ -1596,22 +1606,31 @@ impl HoYoLABLabelCatalog {
 
     pub fn get_map_name(map_id: i32, lang: Option<&str>, fallback: &str) -> String {
         let short = short_lang(lang);
-        let pair: Option<(&str, &str)> = match map_id {
-            2 => Some(("Teyvat Interactive Map", "Bản Đồ Tương Tác Teyvat")),
-            7 => Some(("Enkanomiya", "Enkanomiya")),
+        let triple: Option<(&str, &str, &str)> = match map_id {
+            2 => Some((
+                "Teyvat Interactive Map",
+                "Bản Đồ Tương Tác Teyvat",
+                "テイワットマップ",
+            )),
+            7 => Some(("Enkanomiya", "Enkanomiya", "淵下宮")),
             9 => Some((
                 "The Chasm: Underground Mines",
                 "Vực Đá Sâu - Khu Mỏ Ngầm",
+                "層岩巨淵・地下鉱区",
             )),
-            34 => Some(("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ")),
-            36 => Some(("Ancient Sacred Mountain", "Núi Thánh Cổ Đại")),
-            37 => Some(("Temple of Space", "Đền Thờ Không Gian")),
-            40 => Some(("Nod-Krai", "Nod-Krai")),
+            34 => Some(("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ", "往日の海")),
+            36 => Some(("Ancient Sacred Mountain", "Núi Thánh Cổ Đại", "古の聖山")),
+            37 => Some(("Temple of Space", "Đền Thờ Không Gian", "空の神殿")),
+            40 => Some(("Nod-Krai", "Nod-Krai", "霜月")),
             _ => None,
         };
 
-        if let Some((en, vi)) = pair {
-            let localized = if short == "vi" { vi } else { en };
+        if let Some((en, vi, ja)) = triple {
+            let localized = match short {
+                "vi" => vi,
+                "ja" => ja,
+                _ => en,
+            };
             if !localized.is_empty() {
                 return localized.to_owned();
             }
@@ -1998,7 +2017,7 @@ fn parse_json_i32(val: Option<&Value>) -> Option<i32> {
     }
 }
 
-fn walk_label_tree(nodes: &[Value], out: &mut BTreeMap<i32, String>) {
+pub(crate) fn walk_label_tree(nodes: &[Value], out: &mut BTreeMap<i32, String>) {
     for item in nodes {
         let Some(obj) = item.as_object() else {
             continue;
@@ -2026,7 +2045,7 @@ fn walk_label_tree(nodes: &[Value], out: &mut BTreeMap<i32, String>) {
     }
 }
 
-fn walk_label_icons(nodes: &[Value], out: &mut BTreeMap<i32, String>) {
+pub(crate) fn walk_label_icons(nodes: &[Value], out: &mut BTreeMap<i32, String>) {
     for item in nodes {
         let Some(obj) = item.as_object() else {
             continue;
@@ -4432,6 +4451,23 @@ mod tests {
         assert_eq!(
             HoYoLABLabelCatalog::known_area_name(6, Some("vi")),
             Some("Vực Đá Sâu - Khu Mỏ Ngầm")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::known_area_name(6, Some("ja")),
+            Some("層岩巨淵・地下鉱区")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::known_area_name(8, Some("ja-JP")),
+            Some("フォンテーヌ")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::get_map_name(2, Some("ja"), ""),
+            "テイワットマップ"
+        );
+        assert_eq!(hoyolab_lang_tag(Some("ja")), "ja-jp");
+        assert_eq!(
+            text_for_hud_lang("岩の裏にある宝箱です。", "ja-jp"),
+            "岩の裏にある宝箱です。"
         );
         assert_eq!(
             HoYoLABLabelCatalog::get_area_name(15, Some("en"), "Sương Nguyệt"),

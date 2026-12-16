@@ -114,7 +114,8 @@ function formatRelativeTime(tsVal) {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return t('popup.time.hours_ago', { n: diffHr });
   try {
-    const localeTag = getActiveLang() === 'vi' ? 'vi-VN' : 'en-US';
+    const cur = getActiveLang();
+    const localeTag = cur === 'vi' ? 'vi-VN' : (cur === 'ja' ? 'ja-JP' : 'en-US');
     return new Date(tsMs).toLocaleTimeString(localeTag, { hour: '2-digit', minute: '2-digit' });
   } catch (e) {
     return '';
@@ -173,15 +174,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // Tab 2: Tools (Web Route Companion, Cross-Map Export, LAN Companion QR, Borderless Launch)
   const routeStatusText = document.getElementById('route-status-text');
   const selectMmapOverlayMode = document.getElementById('select-mmap-overlay-mode');
+  const selectSavedRoute = document.getElementById('select-saved-route');
+  const btnRouteReset = document.getElementById('btn-route-reset');
   const btnRouteExport = document.getElementById('btn-route-export');
   const btnRouteImport = document.getElementById('btn-route-import');
   const btnRouteClear = document.getElementById('btn-route-clear');
+  const btnOpenRouteHub = document.getElementById('btn-open-route-hub');
   const routeImportTray = document.getElementById('route-import-tray');
   const inputRouteFile = document.getElementById('input-route-file');
   const btnRoutePickFile = document.getElementById('btn-route-pick-file');
   const inputRouteUrl = document.getElementById('input-route-url');
   const btnRouteOpenUrl = document.getElementById('btn-route-open-url');
   let cachedRouteStatus = null;
+  let cachedSavedRoutes = [];
   let routeStatusInFlight = false;
   let activeTabName = 'control';
   const selectExportFormat = document.getElementById('select-export-format');
@@ -231,8 +236,8 @@ document.addEventListener('DOMContentLoaded', () => {
     nav_layout: ['alt+f3', 'Alt + F3'],
     nav_toggle: ['alt+x', 'Alt + X'],
     radar_toggle: ['alt+`', 'Alt + `'],
-    route_prev: ['alt+[', 'Alt + ['],
-    route_next: ['alt+]', 'Alt + ]'],
+    route_prev: ['alt+f5', 'Alt + F5'],
+    route_next: ['alt+f6', 'Alt + F6'],
     nav_unlock: ['alt+f2', 'Alt + F2']
   };
   for (const [navKey, [navVal, navDisp]] of Object.entries(NAV_HOTKEY_DEFAULTS)) {
@@ -394,7 +399,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderLangToggleUI(lang) {
     if (!btnLangToggle) return;
-    const active = lang === 'en' ? 'en' : 'vi';
+    const active = ['vi', 'en', 'ja'].includes(lang) ? lang : 'en';
     btnLangToggle.setAttribute('data-lang', active);
     const opts = btnLangToggle.querySelectorAll('.lang-opt');
     for (const opt of opts) {
@@ -454,6 +459,7 @@ document.addEventListener('DOMContentLoaded', () => {
       lastSync: currentLastSync,
       tabCount: cachedTabCount
     });
+    renderSavedRoutesSelect();
   }
 
   function showFeedback(text, variant = 'warn', autoHideMs = 0) {
@@ -1084,7 +1090,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const row = document.createElement('div');
       row.className = 'backup-row';
 
-      const desc = (lang === 'en' ? b.desc_en : b.desc_vi) || b.shortcut_id || '';
+      const desc = (
+        lang === 'ja'
+          ? (b.desc_ja || b.desc_en)
+          : (lang === 'en' ? b.desc_en : b.desc_vi)
+      ) || b.shortcut_id || '';
       const origDisp = b.original_display || b.original_hotkey || '';
       const curDisp = b.current_display || b.current_hotkey || '';
       const infoEl = document.createElement('span');
@@ -1402,6 +1412,25 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    if (
+      e.isComposing ||
+      e.key === 'Process' ||
+      e.key === 'Unidentified' ||
+      [
+        'Convert',
+        'NonConvert',
+        'KanaMode',
+        'Zenkaku',
+        'Hankaku',
+        'Alphanumeric',
+        'Hiragana',
+        'Katakana',
+        'HankakuZenkaku'
+      ].includes(e.key)
+    ) {
+      return;
+    }
+
     const modsVal = [];
     const modsDisplay = [];
     if (e.ctrlKey) { modsVal.push('ctrl'); modsDisplay.push('Ctrl'); }
@@ -1471,7 +1500,26 @@ document.addEventListener('DOMContentLoaded', () => {
       };
       const btn = map[e.button];
       if (!btn) return;
-      const modsVal = [];
+      if (
+      e.isComposing ||
+      e.key === 'Process' ||
+      e.key === 'Unidentified' ||
+      [
+        'Convert',
+        'NonConvert',
+        'KanaMode',
+        'Zenkaku',
+        'Hankaku',
+        'Alphanumeric',
+        'Hiragana',
+        'Katakana',
+        'HankakuZenkaku'
+      ].includes(e.key)
+    ) {
+      return;
+    }
+
+    const modsVal = [];
       const modsDisplay = [];
       if (e.ctrlKey) { modsVal.push('ctrl'); modsDisplay.push('Ctrl'); }
       if (e.altKey) { modsVal.push('alt'); modsDisplay.push('Alt'); }
@@ -1992,9 +2040,11 @@ document.addEventListener('DOMContentLoaded', () => {
         ? e.target.closest('.lang-opt')
         : null;
       const curLang = getActiveLang();
-      const targetLang = clickedOpt
-        ? clickedOpt.getAttribute('data-lang-opt')
-        : (curLang === 'vi' ? 'en' : 'vi');
+      const order = ['vi', 'en', 'ja'];
+      const candidate = clickedOpt ? clickedOpt.getAttribute('data-lang-opt') : null;
+      const targetLang = order.includes(candidate)
+        ? candidate
+        : order[(order.indexOf(curLang) + 1) % order.length];
       if (!targetLang || targetLang === curLang) return;
 
       if (window.GHI18n && typeof window.GHI18n.setLang === 'function') {
@@ -2368,6 +2418,53 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function renderSavedRoutesSelect() {
+    if (!selectSavedRoute) return;
+    const prevVal = selectSavedRoute.value;
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = cachedSavedRoutes.length > 0
+      ? t('popup.route.saved_placeholder')
+      : t('popup.route.saved_empty');
+    const opts = [placeholder];
+    let activeFilename = '';
+    for (const r of cachedSavedRoutes) {
+      if (!r || !r.filename) continue;
+      const opt = document.createElement('option');
+      opt.value = String(r.filename);
+      const total = Number(r.collectible_count || 0);
+      const done = Math.min(Number(r.done_count || 0), total);
+      const title = String(r.title || r.filename);
+      opt.textContent = total > 0 ? `${title} (${done}/${total})` : title;
+      if (r.is_active) activeFilename = String(r.filename);
+      opts.push(opt);
+    }
+    selectSavedRoute.replaceChildren(...opts);
+    if (activeFilename) {
+      selectSavedRoute.value = activeFilename;
+    } else if (prevVal && opts.some((o) => o.value === prevVal)) {
+      selectSavedRoute.value = prevVal;
+    } else {
+      selectSavedRoute.value = '';
+    }
+    selectSavedRoute.disabled = !currentConnected || cachedSavedRoutes.length === 0;
+  }
+
+  async function refreshSavedRoutesDropdown() {
+    if (!currentConnected) {
+      cachedSavedRoutes = [];
+      renderSavedRoutesSelect();
+      return;
+    }
+    const res = await apiRequest('/route', 'POST', { action: 'list_saved' });
+    if (res && res.ok && res.data && Array.isArray(res.data.routes)) {
+      cachedSavedRoutes = res.data.routes;
+    } else {
+      cachedSavedRoutes = [];
+    }
+    renderSavedRoutesSelect();
+  }
+
   function renderRouteCardStatus(statusObj) {
     if (statusObj && typeof statusObj === 'object') {
       cachedRouteStatus = statusObj;
@@ -2387,17 +2484,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (btnRouteExport) btnRouteExport.disabled = !active;
     if (btnRouteClear) btnRouteClear.disabled = !active;
+    if (btnRouteReset) btnRouteReset.disabled = !active;
   }
 
   async function refreshRouteStatus() {
     if (!currentConnected) {
       renderRouteCardStatus({ active: false });
+      renderSavedRoutesSelect();
       return;
     }
     if (routeStatusInFlight) return;
     routeStatusInFlight = true;
     try {
-      const res = await apiRequest('/route', 'GET');
+      const [res] = await Promise.all([
+        apiRequest('/route', 'GET'),
+        refreshSavedRoutesDropdown()
+      ]);
       if (res && res.ok && res.data && typeof res.data === 'object') {
         renderRouteCardStatus(res.data);
       }
@@ -2429,6 +2531,41 @@ document.addEventListener('DOMContentLoaded', () => {
         selectMmapOverlayMode.value = res.data.mmap_overlay_mode;
       } else {
         showFeedback(t('popup.modes.offline_error'), 'error');
+      }
+    });
+  }
+
+  if (selectSavedRoute) {
+    selectSavedRoute.addEventListener('change', async () => {
+      const fname = String(selectSavedRoute.value || '').trim();
+      if (!fname) return;
+      selectSavedRoute.disabled = true;
+      showFeedback('');
+      const res = await apiRequest('/route', 'POST', { action: 'load_saved', filename: fname });
+      selectSavedRoute.disabled = false;
+      if (res && res.ok && res.data && res.data.active) {
+        renderRouteCardStatus(res.data);
+        await sendBg({ kind: 'GH_CMD_ROUTE_IMPORT', payload: { fit: true } }).catch(() => {});
+        await refreshSavedRoutesDropdown();
+        showFeedback(t('popup.route.imported', { title: String(res.data.title || fname) }), 'success', 2400);
+      } else {
+        await refreshSavedRoutesDropdown();
+        showFeedback((res && res.error) || t('popup.modes.offline_error'), 'error');
+      }
+    });
+  }
+
+  if (btnRouteReset) {
+    btnRouteReset.addEventListener('click', async () => {
+      btnRouteReset.disabled = true;
+      showFeedback('');
+      const res = await apiRequest('/route', 'POST', { action: 'reset' });
+      if (res && res.ok) {
+        await refreshRouteStatus();
+        showFeedback(t('popup.route.reset_ok'), 'success', 2200);
+      } else {
+        renderRouteCardStatus(cachedRouteStatus);
+        showFeedback((res && res.error) || t('popup.modes.offline_error'), 'error');
       }
     });
   }
@@ -2514,6 +2651,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (res && res.ok) {
         renderRouteCardStatus({ active: false });
         await sendBg({ kind: 'GH_CMD_ROUTE_CLEAR' }).catch(() => {});
+        await refreshSavedRoutesDropdown();
         showFeedback(t('popup.route.cleared'), 'success', 2000);
       } else {
         showFeedback(t('popup.modes.offline_error'), 'error');
@@ -2524,6 +2662,13 @@ document.addEventListener('DOMContentLoaded', () => {
   if (selectExportFormat) {
     selectExportFormat.addEventListener('change', () => {
       writeLocalStorage({ gh_export_format: selectExportFormat.value });
+    });
+  }
+
+  if (btnOpenRouteHub) {
+    btnOpenRouteHub.addEventListener('click', async () => {
+      await sendBg({ kind: 'OPEN_ROUTE_HUB' });
+      window.close();
     });
   }
 
@@ -3300,7 +3445,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (btnGuideOpen) {
     btnGuideOpen.addEventListener('click', () => {
-      const lang = getActiveLang() === 'en' ? 'en' : 'vi';
+      const lang = getActiveLang();
       openExternalTab(`https://tuanminh26596.github.io/Genshin-helper/?lang=${lang}`);
     });
   }

@@ -398,10 +398,10 @@ mod tests {
         assert_eq!(obj["hotkey_radar_toggle"], "alt+`");
         assert_eq!(obj["hotkey_nav_unlock"], "alt+f2");
         assert_eq!(obj["display_name_nav_unlock"], "Alt + F2");
-        assert_eq!(obj["hotkey_route_prev"], "alt+[");
-        assert_eq!(obj["display_name_route_prev"], "Alt + [");
-        assert_eq!(obj["hotkey_route_next"], "alt+]");
-        assert_eq!(obj["display_name_route_next"], "Alt + ]");
+        assert_eq!(obj["hotkey_route_prev"], "alt+f5");
+        assert_eq!(obj["display_name_route_prev"], "Alt + F5");
+        assert_eq!(obj["hotkey_route_next"], "alt+f6");
+        assert_eq!(obj["display_name_route_next"], "Alt + F6");
         assert!(obj["radar_rect"].is_null());
         assert_eq!(obj["mmap_overlay_mode"], "full");
         assert_eq!(obj["status"], "connected");

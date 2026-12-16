@@ -75,9 +75,9 @@ pub const DEFAULT_AREA_NAMES: &[(i32, &str)] = &[
 ];
 
 const SUBMAP_KEYWORDS: &[(i32, &[&str])] = &[
-    (9, &["khu mo ngam", "vuc da sau", "mo ngam", "chasm"]),
-    (7, &["enkanomiya"]),
-    (34, &["ky nguyen cu", "bien ky", "remiuria", "remuria"]),
+    (9, &["khu mo ngam", "vuc da sau", "mo ngam", "chasm", "層岩巨淵", "地下鉱区"]),
+    (7, &["enkanomiya", "淵下宮", "大日御輿", "蛇腸の道", "常夜霊廟", "狭間の街"]),
+    (34, &["ky nguyen cu", "bien ky", "remiuria", "remuria", "往日の海", "レムリア", "色褪せた城", "褪せた城", "カピトリウム"]),
     (
         36,
         &[
@@ -86,9 +86,12 @@ const SUBMAP_KEYWORDS: &[(i32, &[&str])] = &[
             "nui thanh",
             "vien co",
             "te dan tu lua",
+            "古の聖山",
+            "炎の祭壇",
+            "トゥラン大火山",
         ],
     ),
-    (37, &["bien lang vo chu", "bien lang"]),
+    (37, &["bien lang vo chu", "bien lang", "空の神殿"]),
     (
         40,
         &[
@@ -118,6 +121,9 @@ const SUBMAP_KEYWORDS: &[(i32, &[&str])] = &[
             "ibni",
             "belum",
             "va cham lu khach",
+            "霜月",
+            "月の裏側",
+            "凍月",
         ],
     ),
 ];
@@ -144,6 +150,14 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "fleuve",
             "marcotte",
             "opera",
+            "フォンテーヌ",
+            "ベリル",
+            "ブロー",
+            "リフィー",
+            "モルテ",
+            "エリニュス",
+            "ノストイ",
+            "ペトリコール",
         ],
     ),
     (
@@ -163,6 +177,16 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "tru cot",
             "xoi mon",
             "gio lang",
+            "スメール",
+            "アビディア",
+            "ローカパーラ",
+            "アルダラビ",
+            "アシャヴァン",
+            "ヴィシュッダ",
+            "ヴァナラーナ",
+            "大赤砂海",
+            "千尋の砂漠",
+            "蒼漠の囿土",
         ],
     ),
     (
@@ -181,6 +205,13 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "chenyu",
             "quynh co",
             "song quynh",
+            "璃月",
+            "沈玉の谷",
+            "碧水の原",
+            "珉林",
+            "璃沙郊",
+            "雲来の海",
+            "瓊璣野",
         ],
     ),
     (
@@ -194,6 +225,12 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "phong tieu",
             "doi phong",
             "falcon",
+            "モンド",
+            "ドラゴンスパイン",
+            "風立ちの地",
+            "蒼風の高地",
+            "星落ちの谷",
+            "明冠峡谷",
         ],
     ),
     (
@@ -206,6 +243,13 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "watatsumi",
             "seirai",
             "tsurumi",
+            "稲妻",
+            "鳴神島",
+            "神無塚",
+            "ヤシオリ",
+            "海祇島",
+            "セイライ",
+            "鶴観",
         ],
     ),
     (
@@ -231,6 +275,22 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "atocpan",
             "ochkanatlan",
             "tieng vang",
+            "ナタ",
+            "こだまの子",
+            "懸木の民",
+            "流泉の衆",
+            "花翼の集",
+            "謎煙の主",
+            "豊穣の邦",
+            "万火の甌穴",
+            "テケメカン",
+            "コアテペック",
+            "トヤック",
+            "オシカ",
+            "アトクパン",
+            "テペアカク",
+            "クァワカン",
+            "硫晶",
         ],
     ),
     (
@@ -244,6 +304,10 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "paha",
             "tro phu",
             "nodkrai",
+            "ナドクライ",
+            "レンポ島",
+            "ヒーシ島",
+            "パハ島",
         ],
     ),
     (
@@ -278,6 +342,10 @@ const AREA_KEYWORDS: &[(i32, &[&str])] = &[
             "frostmoon",
             "permafrost",
             "icebound",
+            "スネージナヤ",
+            "永久凍土",
+            "ノヴォキテジグラード",
+            "キテジ",
         ],
     ),
 ];
@@ -715,9 +783,33 @@ fn fold_latin_char(c: char) -> char {
     }
 }
 
+#[inline]
+fn is_japanese_ocr_char(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0x3040..=0x309F | 0x30A0..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+    )
+}
+
+#[inline]
+fn fold_fullwidth_ascii(c: char) -> char {
+    let u = c as u32;
+    if (0xFF10..=0xFF19).contains(&u) {
+        char::from_u32(u - 0xFF10 + b'0' as u32).unwrap_or(c)
+    } else if (0xFF21..=0xFF3A).contains(&u) {
+        char::from_u32(u - 0xFF21 + b'a' as u32).unwrap_or(c)
+    } else if (0xFF41..=0xFF5A).contains(&u) {
+        char::from_u32(u - 0xFF41 + b'a' as u32).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
 /// Normalizes OCR region strings matching `src/locator.py::_normalize_region_text`:
-/// strips diacritics, preserves spaces (mapping non-alnum/whitespace to `' '`),
-/// applies `"ciru" -> "cuu"`, `"cir" -> "cuu"`, `"cb" -> "co"`, and leaves `"me"` intact.
+/// strips diacritics, folds fullwidth ASCII, keeps Japanese Kana/Kanji intact, preserves spaces
+/// (mapping non-alnum/whitespace to `' '`), applies `"ciru" -> "cuu"`, `"cir" -> "cuu"`,
+/// `"cb" -> "co"`, and leaves `"me"` intact.
 pub fn normalize_region_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
@@ -727,7 +819,12 @@ pub fn normalize_region_text(text: &str) -> String {
         if is_combining_mark(c) {
             continue;
         }
-        folded.push(fold_latin_char(c));
+        let c_fw = fold_fullwidth_ascii(c);
+        if is_japanese_ocr_char(c_fw) {
+            folded.push(c_fw);
+        } else {
+            folded.push(fold_latin_char(c_fw));
+        }
     }
     let replaced = folded
         .replace("ciru", "cuu")
@@ -736,7 +833,11 @@ pub fn normalize_region_text(text: &str) -> String {
 
     let mut out = String::with_capacity(replaced.len());
     for c in replaced.chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || c.is_whitespace() {
+        if c.is_ascii_lowercase()
+            || c.is_ascii_digit()
+            || c.is_whitespace()
+            || is_japanese_ocr_char(c)
+        {
             out.push(c);
         } else {
             out.push(' ');
@@ -1372,13 +1473,25 @@ impl MapLocator {
             return (None, None);
         }
         let norm = normalize_region_text(raw_text);
+        // WinRT Japanese OCR often inserts spaces or middots between Kanji/Katakana words.
+        let compact_jp: String = norm
+            .chars()
+            .filter(|&c| !c.is_whitespace() && c != '・')
+            .collect();
+        let matches_kw = |kw: &str| {
+            if kw.is_ascii() {
+                norm.contains(kw)
+            } else {
+                compact_jp.contains(kw)
+            }
+        };
         for &(mid, kws) in SUBMAP_KEYWORDS {
-            if kws.iter().any(|k| norm.contains(k)) {
+            if kws.iter().any(|k| matches_kw(k)) {
                 return (Some(mid), None);
             }
         }
         for &(aid, kws) in AREA_KEYWORDS {
-            if kws.iter().any(|k| norm.contains(k)) {
+            if kws.iter().any(|k| matches_kw(k)) {
                 return (Some(2), Some(aid));
             }
         }
@@ -8741,6 +8854,8 @@ mod tests {
         assert_eq!(normalize_region_text("Sumeru"), "sumeru");
         assert_eq!(normalize_region_text("Remuria"), "remuria");
         assert_eq!(normalize_region_text("Khu Morte"), "khu morte");
+        assert_eq!(normalize_region_text("淵 下 宮"), "淵 下 宮");
+        assert_eq!(normalize_region_text("Ｆｏｎｔａｉｎｅ・廷"), "fontaine・廷");
     }
 
     #[test]
@@ -8781,6 +8896,25 @@ mod tests {
             let (m40_id, m40_aid, _) = loc_m40.detect_region_name(frame.view());
             assert_eq!(m40_id, Some(40), "expected Map 40 for OCR sample {sample:?}");
             assert_eq!(m40_aid, None);
+        }
+
+        for (sample, exp_mid, exp_aid) in [
+            ("淵 下 宮", 7, None),
+            ("層岩 巨淵・地下鉱区", 9, None),
+            ("往日の海", 34, None),
+            ("古の聖山", 36, None),
+            ("空の神殿", 37, None),
+            ("霜月", 40, None),
+            ("フォンテーヌ 廷", 2, Some(8)),
+            ("ナド・クライ", 2, Some(13)),
+            ("稲 妻", 2, Some(3)),
+            ("璃 月", 2, Some(2)),
+        ] {
+            let loc_jp =
+                MapLocator::with_paths(paths.clone(), Some(Arc::new(FixedOcrProvider(sample))));
+            let (j_mid, j_aid, _) = loc_jp.detect_region_name(frame.view());
+            assert_eq!(j_mid, Some(exp_mid), "unexpected map_id for JP sample {sample:?}");
+            assert_eq!(j_aid, exp_aid, "unexpected area_id for JP sample {sample:?}");
         }
 
         let _ = std::fs::remove_dir_all(&missing_dir);

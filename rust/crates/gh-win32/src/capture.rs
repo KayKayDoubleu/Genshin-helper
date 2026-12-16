@@ -116,11 +116,12 @@ pub const GAME_IGNORED_TITLE_SUBSTRINGS: [&str; 6] = [
 pub const GAME_IGNORED_CLASSES: [&str; 2] =
     ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
 
-pub const BROWSER_KEYWORDS: [&str; 10] = [
+pub const BROWSER_KEYWORDS: [&str; 11] = [
     "hoyolab",
     "interactive map",
     "interactive world map",
     "bản đồ tương tác",
+    "テイワットマップ",
     "genshin helper",
     "appsample",
     "yuanshen",
@@ -339,6 +340,7 @@ pub fn provider_browser_keywords(provider: &str) -> &'static [&'static str] {
             "hoyolab",
             "bản đồ tương tác",
             "teyvat interactive map",
+            "テイワットマップ",
             "interactive map",
         ],
         "appsample" => &["appsample", "genshin impact interactive world map"],
@@ -1884,8 +1886,16 @@ mod tests {
     #[test]
     fn provider_window_classification_prioritizes_active_provider_across_browsers() {
         let chrome_hl = "Teyvat Interactive Map - HoYoLAB - Google Chrome";
+        let chrome_hl_ja = "『原神』テイワットマップ - Google Chrome";
         let edge_as = "Genshin Impact Interactive World Map - AppSample - Microsoft Edge";
         let brave_ky = "原神地图 - 空荧酒馆 - Brave";
+
+        assert!(is_browser_window_from_meta("chrome.exe", &chrome_hl_ja.to_lowercase(), false));
+        assert!(
+            provider_browser_keywords("hoyolab")
+                .iter()
+                .any(|kw| chrome_hl_ja.to_lowercase().contains(kw))
+        );
 
         // Active provider = AppSample -> Edge gets PreferredProvider, Chrome/Brave stay Specific
         assert_eq!(

@@ -735,11 +735,15 @@
 
       if (rawId) {
         const m = (ctx.catalog && typeof ctx.catalog.get === 'function') ? ctx.catalog.get(rawId) : null;
-        const typeCode = String(pt.markerType || (m && m.type) || '');
+        const mineMatch = (!m && Array.isArray(st.mine))
+          ? st.mine.find((it) => it && String(it.id) === rawId)
+          : null;
+        const pinMeta = m || mineMatch;
+        const typeCode = String(pt.markerType || (pinMeta && pinMeta.type) || '');
         const lid = appsampleParseLabelId(typeCode) || 0;
         const isTeleport = APPSAMPLE_TELEPORT_TYPES.has(typeCode);
-        const ugFloor = (m && m.layer && typeof m.layer === 'object' && Number(m.layer.floorId) > 0)
-          ? Number(m.layer.floorId)
+        const ugFloor = (pinMeta && pinMeta.layer && typeof pinMeta.layer === 'object' && Number(pinMeta.layer.floorId) > 0)
+          ? Number(pinMeta.layer.floorId)
           : 0;
         let imgUrl = '';
         try {
@@ -773,8 +777,8 @@
           floor_id: ugFloor > 0 ? String(ugFloor) : null,
           floor_name: ugFloor > 0 ? 'B1' : '',
           is_underground: ugFloor > 0,
-          name: String((m && (m.title || m.name)) || catName || (isTeleport ? 'Teleport' : `Pin ${rawId}`)),
-          note: (m && typeof m.description === 'string') ? m.description.trim() : '',
+          name: String((pinMeta && (pinMeta.title || pinMeta.name)) || catName || (isTeleport ? 'Teleport' : `Pin ${rawId}`)),
+          note: (pinMeta && typeof pinMeta.description === 'string') ? pinMeta.description.trim() : '',
           img_url: imgUrl,
           video_url: '',
           icon_url: iconUrl
@@ -804,6 +808,11 @@
     let hasNonTeleport = false;
     const pushSection = (stopsList) => {
       if (!stopsList || stopsList.length === 0) return;
+      if (!stopsList.some((s) => s.kind === 'collectible')) {
+        for (const s of stopsList) {
+          if (s.kind === 'waypoint') s.kind = 'collectible';
+        }
+      }
       const edges = [];
       for (let i = 0; i < stopsList.length - 1; i++) {
         edges.push([i, i + 1]);
@@ -1652,6 +1661,48 @@
       #gh-route-bar .gh-route-sec {
         display: inline-flex; align-items: baseline; gap: 5px; min-width: 74px; justify-content: center;
         font-size: 12px; white-space: nowrap; font-variant-numeric: lining-nums tabular-nums;
+      }
+      #gh-route-bar .gh-route-sec-wrap {
+        position: relative; display: inline-flex; align-items: center;
+      }
+      #gh-route-bar .gh-route-sec-btn {
+        height: 28px; padding: 0 9px; border-radius: 7px;
+        border: 1px solid rgba(211, 188, 142, 0.24); background: rgba(34, 40, 54, 0.72);
+        cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease;
+      }
+      #gh-route-bar .gh-route-sec-btn:hover:not(:disabled) {
+        border-color: rgba(211, 188, 142, 0.68); background: #2B3244;
+      }
+      #gh-route-bar .gh-route-sec-caret {
+        font-size: 10px; color: #D3BC8E; margin-left: 1px;
+      }
+      #gh-route-sec-popover {
+        position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+        min-width: 240px; max-width: 340px; max-height: 280px; overflow-y: auto;
+        padding: 6px; border-radius: 9px; background: rgba(20, 24, 34, 0.98);
+        border: 1px solid rgba(211, 188, 142, 0.52); box-shadow: 0 12px 32px rgba(4, 6, 12, 0.75);
+        z-index: 2147483002; display: flex; flex-direction: column; gap: 4px;
+      }
+      #gh-route-sec-popover .gh-route-sec-opt {
+        display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px;
+        border: 1px solid transparent; border-radius: 6px; background: transparent;
+        color: #ECEFF4; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
+      }
+      #gh-route-sec-popover .gh-route-sec-opt:hover {
+        background: #262E40; border-color: rgba(211, 188, 142, 0.32);
+      }
+      #gh-route-sec-popover .gh-route-sec-opt.is-active {
+        background: rgba(211, 188, 142, 0.16); border-color: rgba(228, 207, 159, 0.65);
+      }
+      #gh-route-sec-popover .gh-route-sec-opt.is-done { opacity: 0.72; }
+      #gh-route-sec-popover .gh-route-sec-swatch {
+        width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+      }
+      #gh-route-sec-popover .gh-route-sec-name {
+        flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      #gh-route-sec-popover .gh-route-sec-count {
+        flex-shrink: 0; font-size: 11px; color: #B0A89A; font-variant-numeric: lining-nums tabular-nums;
       }
       #gh-route-bar .gh-route-sec b { font-weight: 700; color: #E4CF9F; }
       #gh-route-bar .gh-route-sec span { font-weight: 500; color: #B0A89A; }
@@ -3303,13 +3354,19 @@
     }, 4000);
   }
 
-  function sendRouteSectionSelect(targetIdx) {
+  let routeSecPickerOpen = false;
+
+  function sendRouteSectionSelect(nextIdx, opts = {}) {
+    if (!activeWebRoute || !activeWebRoute.active) return;
+    const count = Math.max(1, Number(activeWebRoute.section_count || 1));
+    const targetIdx = ((Number(nextIdx) % count) + count) % count;
+    const shouldFocus = Boolean((opts && opts.focus) || routeInspecting);
     extRequest('/route', {
       method: 'POST',
       body: { action: 'section', section_index: targetIdx }
     }).then((resp) => {
       const res = resp && resp.ok ? resp.data : null;
-      if (res && res.active) handleRouteUpdatedEvent(res, { fit: false });
+      if (res && res.active) handleRouteUpdatedEvent(res, { fit: shouldFocus });
     }).catch(() => {});
   }
 
@@ -3417,6 +3474,7 @@
 
   function renderRouteBar(routeStatus) {
     if (!routeStatus || !routeStatus.active) {
+      routeSecPickerOpen = false;
       if (routeBarEl) {
         try { routeBarEl.remove(); } catch (e) {}
         routeBarEl = null;
@@ -3479,19 +3537,91 @@
 
     const prevBtn = iconBtn('chevron-left', tr('page.route.prev_sec_title', null, 'Previous section'));
     prevBtn.disabled = secCount <= 1;
-    prevBtn.addEventListener('click', () => sendRouteSectionSelect(secIdx - 1));
+    prevBtn.addEventListener('click', () => {
+      routeSecPickerOpen = false;
+      sendRouteSectionSelect(secIdx - 1);
+    });
 
-    const secLabel = document.createElement('span');
-    secLabel.className = 'gh-route-sec';
+    const secWrap = document.createElement('span');
+    secWrap.className = 'gh-route-sec-wrap';
+    const secBtn = document.createElement('button');
+    secBtn.type = 'button';
+    secBtn.className = 'gh-route-sec gh-route-sec-btn';
+    secBtn.title = tr('page.route.section_picker_title', null, 'Jump to route section');
+    secBtn.setAttribute('aria-expanded', routeSecPickerOpen ? 'true' : 'false');
     const secMain = document.createElement('b');
     secMain.textContent = `S${secIdx + 1}/${secCount}`;
     const secProgress = document.createElement('span');
     secProgress.textContent = `· ${secDone}/${secTotal}`;
-    secLabel.append(secMain, secProgress);
+    const secCaret = document.createElement('span');
+    secCaret.className = 'gh-route-sec-caret';
+    secCaret.setAttribute('aria-hidden', 'true');
+    secCaret.textContent = '▾';
+    secBtn.append(secMain, secProgress, secCaret);
+
+    const summaries = Array.isArray(routeStatus.sections_summary) ? routeStatus.sections_summary : [];
+    secBtn.disabled = summaries.length === 0 && secCount <= 1;
+    secBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      routeSecPickerOpen = !routeSecPickerOpen;
+      renderRouteBar(activeWebRoute);
+    });
+    secWrap.appendChild(secBtn);
+
+    if (routeSecPickerOpen && summaries.length > 0) {
+      const pop = document.createElement('div');
+      pop.id = 'gh-route-sec-popover';
+      pop.setAttribute('role', 'listbox');
+      summaries.forEach((sec, idx) => {
+        const sIdx = Number(sec && sec.index !== undefined ? sec.index : idx);
+        const sDone = Number((sec && sec.done) || 0);
+        const sTotal = Number((sec && sec.total) || 0);
+        const isDone = sTotal > 0 && sDone >= sTotal;
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'gh-route-sec-opt'
+          + (sIdx === secIdx ? ' is-active' : '')
+          + (isDone ? ' is-done' : '');
+        const swatch = document.createElement('span');
+        swatch.className = 'gh-route-sec-swatch';
+        const col = sec && typeof sec.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(sec.color)
+          ? sec.color
+          : '#38bdf8';
+        swatch.style.background = col;
+        const nameEl = document.createElement('span');
+        nameEl.className = 'gh-route-sec-name';
+        const secTitle = sec && sec.name ? String(sec.name) : `Section ${sIdx + 1}`;
+        nameEl.textContent = `S${sIdx + 1} · ${secTitle}`;
+        const cntEl = document.createElement('span');
+        cntEl.className = 'gh-route-sec-count';
+        cntEl.textContent = isDone ? `${sDone}/${sTotal} ✓` : `${sDone}/${sTotal}`;
+        opt.append(swatch, nameEl, cntEl);
+        opt.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          routeSecPickerOpen = false;
+          sendRouteSectionSelect(sIdx, { focus: true });
+        });
+        pop.appendChild(opt);
+      });
+      secWrap.appendChild(pop);
+      const onDocClick = (ev) => {
+        if (!routeBarEl || !secWrap.contains(ev.target)) {
+          document.removeEventListener('click', onDocClick, true);
+          if (routeSecPickerOpen) {
+            routeSecPickerOpen = false;
+            if (activeWebRoute) renderRouteBar(activeWebRoute);
+          }
+        }
+      };
+      setTimeout(() => document.addEventListener('click', onDocClick, true), 0);
+    }
 
     const nextBtn = iconBtn('chevron-right', tr('page.route.next_sec_title', null, 'Next section'));
     nextBtn.disabled = secCount <= 1;
-    nextBtn.addEventListener('click', () => sendRouteSectionSelect(secIdx + 1));
+    nextBtn.addEventListener('click', () => {
+      routeSecPickerOpen = false;
+      sendRouteSectionSelect(secIdx + 1);
+    });
 
     const viewRouteBtn = document.createElement('button');
     viewRouteBtn.type = 'button';
@@ -3560,7 +3690,7 @@
     routeBarEl.append(
       group(dot, titleEl),
       sep(),
-      group(prevBtn, secLabel, nextBtn),
+      group(prevBtn, secWrap, nextBtn),
       sep(),
       group(viewRouteBtn, followBtn, expBtn, resetBtn, stopBtn)
     );
@@ -4836,6 +4966,91 @@
     syncInitialRouteState();
   });
 
+  function readProviderPinsForRoute(mode = 'visible') {
+    const ctx = getLiveContext();
+    if (!ctx) return { ok: false, provider: activeAdapter.id, error: 'Map context not ready', pins: [] };
+    ensureCalibrated(ctx, false);
+    const mapId = activeAdapter.getCurrentMapId(ctx);
+    const tf = CT.getTransform(activeAdapter.id, mapId);
+    if (!tf) return { ok: false, provider: activeAdapter.id, map_id: mapId, error: 'Map transform not calibrated', pins: [] };
+    const normMode = String(mode || 'visible').trim().toLowerCase() === 'custom' ? 'custom' : 'visible';
+
+    if (activeAdapter.id === 'appsample') {
+      if (normMode === 'custom') {
+        const st = ctx.store && typeof ctx.store.getState === 'function' ? (ctx.store.getState() || {}) : {};
+        const mineList = Array.isArray(st.mine) ? st.mine : [];
+        const pins = [];
+        for (const m of mineList) {
+          if (!m || m.id === undefined || m.type === 'route') continue;
+          if (m.mapId !== undefined && Number(m.mapId) !== mapId) continue;
+          const x = m.position && Number(m.position.x);
+          const y = m.position && Number(m.position.y);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          const canon = CT.leafletToCanonical(tf, y, x);
+          if (!canon) continue;
+          const rawId = String(m.id);
+          const ugFloor = (m.layer && typeof m.layer === 'object' && Number(m.layer.floorId) > 0) ? Number(m.layer.floorId) : 0;
+          pins.push({
+            id: `appsample:${rawId}`,
+            lat: canon.lat,
+            lng: canon.lng,
+            name: String(m.title || m.name || 'Custom Pin').trim(),
+            note: typeof m.description === 'string' ? m.description.trim() : '',
+            label_id: appsampleParseLabelId(String(m.type || '')) || 0,
+            floor_id: ugFloor > 0 ? String(ugFloor) : null,
+            floor_name: ugFloor > 0 ? 'B1' : '',
+            is_underground: ugFloor > 0,
+            img_url: '',
+            icon_url: '',
+            is_custom: true
+          });
+          if (pins.length >= 500) break;
+        }
+        return { ok: true, provider: 'appsample', map_id: mapId, mode: 'custom', pins };
+      }
+      const visible = activeAdapter.collectVisiblePins(ctx, tf)
+        .filter((p) => !p.marked)
+        .slice(0, 500)
+        .map((p) => ({
+          id: p.id,
+          lat: p.lat,
+          lng: p.lng,
+          name: p.name,
+          note: p.description || '',
+          label_id: Number(p.label_id || 0),
+          floor_id: p.floor_id || null,
+          floor_name: p.floor_name || '',
+          is_underground: Boolean(p.is_underground),
+          img_url: p.image_url || '',
+          icon_url: p.icon_url || '',
+          is_custom: false
+        }));
+      return { ok: true, provider: 'appsample', map_id: mapId, mode: 'visible', pins: visible };
+    }
+
+    if (normMode === 'custom') {
+      return { ok: true, provider: activeAdapter.id, map_id: mapId, mode: 'custom', pins: [] };
+    }
+    const visible = activeAdapter.collectVisiblePins(ctx, tf)
+      .filter((p) => !p.marked)
+      .slice(0, 500)
+      .map((p) => ({
+        id: p.id,
+        lat: p.lat,
+        lng: p.lng,
+        name: p.name,
+        note: p.description || '',
+        label_id: Number(p.label_id || 0),
+        floor_id: p.floor_id || null,
+        floor_name: p.floor_name || '',
+        is_underground: Boolean(p.is_underground),
+        img_url: p.image_url || '',
+        icon_url: p.icon_url || '',
+        is_custom: false
+      }));
+    return { ok: true, provider: activeAdapter.id, map_id: mapId, mode: 'visible', pins: visible };
+  }
+
   // Expose diagnostic & E2E verification bridge (mirrors HoYoLAB window.__GH_BRIDGE__)
   window.__GH_BRIDGE__ = {
     tabId: GH_TAB_ID,
@@ -4859,6 +5074,7 @@
       const tf = CT.getTransform(activeAdapter.id, activeAdapter.getCurrentMapId(ctx));
       return tf ? activeAdapter.collectVisiblePins(ctx, tf).filter((p) => !p.marked) : [];
     },
+    readRoutePins: (mode = 'visible') => readProviderPinsForRoute(mode),
     getActiveRoute: () => activeWebRoute,
     getActiveTarget: () => (activeNavTarget ? { ...activeNavTarget } : null),
     isRouteInspecting: () => routeInspecting,

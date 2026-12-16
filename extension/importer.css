@@ -35,7 +35,7 @@ body {
     radial-gradient(circle at bottom left, rgba(181, 153, 99, 0.08), transparent 40%),
     var(--obs-ground);
   color: var(--obs-ink);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Meiryo', Roboto, Arial, sans-serif;
   font-size: 13px;
   line-height: 1.45;
   font-variant-numeric: lining-nums tabular-nums;
