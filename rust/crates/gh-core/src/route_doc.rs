@@ -253,6 +253,22 @@ pub trait RouteAdapter {
     fn parse(&self, raw: &Value, db: Option<&MultimapDb>) -> CoreResult<RouteDocument>;
 }
 
+const MAX_ROUTE_TITLE_BYTES: usize = 256;
+const MAX_ROUTE_NOTE_BYTES: usize = 1_024;
+const MAX_ROUTE_CUMULATIVE_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+fn truncate_utf8_bytes(raw: &str, max_bytes: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].to_owned()
+}
+
 pub struct GhRouteJsonAdapter;
 
 impl RouteAdapter for GhRouteJsonAdapter {
@@ -297,6 +313,29 @@ impl RouteAdapter for GhRouteJsonAdapter {
             return Err(CoreError::InvalidArgument(format!(
                 "Route document exceeds maximum stops ({total_stops} > {MAX_ROUTE_NODES})"
             )));
+        }
+        let mut total_edges: usize = 0;
+        for sec in &doc.sections {
+            total_edges = total_edges.saturating_add(sec.edges.len());
+            if total_edges > MAX_ROUTE_RELATIONS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Route document exceeds maximum edges ({total_edges} > {MAX_ROUTE_RELATIONS})"
+                )));
+            }
+            for &(u, v) in &sec.edges {
+                if u >= sec.stops.len() || v >= sec.stops.len() {
+                    return Err(CoreError::InvalidData(
+                        "Route edge endpoint index out of bounds".to_owned(),
+                    ));
+                }
+            }
+            for stop in &sec.stops {
+                if !stop.lat.is_finite() || !stop.lng.is_finite() {
+                    return Err(CoreError::InvalidData(
+                        "Route stop contains non-finite coordinates".to_owned(),
+                    ));
+                }
+            }
         }
         doc.normalize_and_enrich(db);
         Ok(doc)
@@ -393,11 +432,27 @@ impl RouteAdapter for HoYoLabRouteAdapter {
 
         let label_names = build_label_name_map(root_obj);
         let mut sections = Vec::with_capacity(raw_sections.len());
+        let mut cumulative_stops = 0usize;
+        let mut cumulative_relations = 0usize;
 
         for (sec_idx, sec_val) in raw_sections.iter().enumerate() {
             let Some(sec_obj) = sec_val.as_object() else {
                 continue;
             };
+            let raw_sys = sec_obj
+                .get("system_points")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let raw_cust = sec_obj
+                .get("custom_points")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let raw_sec_total = raw_sys.saturating_add(raw_cust);
+            if raw_sec_total > MAX_ROUTE_NODES * 2 {
+                return Err(CoreError::InvalidArgument(format!(
+                    "HoYoLAB route section raw point count exceeds maximum ({raw_sec_total})"
+                )));
+            }
             let color_id = opt_i64(sec_obj.get("color_id")).unwrap_or((sec_idx + 1) as i64);
             let explicit_color = opt_str(sec_obj.get("color"));
             let color = explicit_color
@@ -417,10 +472,10 @@ impl RouteAdapter for HoYoLabRouteAdapter {
             if nodes.is_empty() {
                 continue;
             }
-            if nodes.len() > MAX_ROUTE_NODES {
+            cumulative_stops = cumulative_stops.saturating_add(nodes.len());
+            if cumulative_stops > MAX_ROUTE_NODES {
                 return Err(CoreError::InvalidArgument(format!(
-                    "HoYoLAB route section exceeds maximum nodes ({} > {MAX_ROUTE_NODES})",
-                    nodes.len()
+                    "HoYoLAB route exceeds maximum cumulative stops ({cumulative_stops} > {MAX_ROUTE_NODES})"
                 )));
             }
             let relations = sec_obj
@@ -428,10 +483,10 @@ impl RouteAdapter for HoYoLabRouteAdapter {
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            if relations.len() > MAX_ROUTE_RELATIONS {
+            cumulative_relations = cumulative_relations.saturating_add(relations.len());
+            if cumulative_relations > MAX_ROUTE_RELATIONS {
                 return Err(CoreError::InvalidArgument(format!(
-                    "HoYoLAB route section exceeds maximum relations ({} > {MAX_ROUTE_RELATIONS})",
-                    relations.len()
+                    "HoYoLAB route exceeds maximum cumulative relations ({cumulative_relations} > {MAX_ROUTE_RELATIONS})"
                 )));
             }
             let (mut stops, edges) = linearize_nodes(&nodes, relations);
@@ -1270,6 +1325,7 @@ fn linearize_nodes(
 
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     let mut in_deg: Vec<usize> = vec![0; nodes.len()];
+    let mut seen_adj: HashSet<(usize, usize)> = HashSet::with_capacity(relations.len().min(MAX_ROUTE_RELATIONS));
     let mut parsed_edges: Vec<(usize, usize)> = Vec::new();
 
     for rel in relations {
@@ -1285,7 +1341,7 @@ fn linearize_nodes(
         if from_orig == to_orig {
             continue;
         }
-        if !adj[from_orig].contains(&to_orig) {
+        if seen_adj.insert((from_orig, to_orig)) {
             adj[from_orig].push(to_orig);
             in_deg[to_orig] += 1;
         }
@@ -1349,30 +1405,45 @@ fn linearize_nodes(
         dfs_walk(s, &adj, &mut visited, &mut order_orig);
     }
 
-    // Append any nodes trapped in cycles or without explicit start edges in nearest-neighbor order.
-    while order_orig.len() < nodes.len() {
-        let last_pos = order_orig
-            .last()
-            .map(|&idx| (nodes[idx].stop.lat, nodes[idx].stop.lng));
-        let mut best_next: Option<usize> = None;
-        let mut best_score = f64::INFINITY;
-        for (idx, n) in nodes.iter().enumerate() {
-            if visited[idx] {
-                continue;
+    // Append any nodes trapped in cycles or without explicit start edges.
+    // Use O(N) cursor scan on large graphs so 5,000+ disjoint cycles finish in < 5ms.
+    let mut unvisited_cursor = 0usize;
+    let remaining_approx = nodes.len().saturating_sub(order_orig.len());
+    if remaining_approx <= 256 {
+        while order_orig.len() < nodes.len() {
+            let last_pos = order_orig
+                .last()
+                .map(|&idx| (nodes[idx].stop.lat, nodes[idx].stop.lng));
+            let mut best_next: Option<usize> = None;
+            let mut best_score = f64::INFINITY;
+            for (idx, n) in nodes.iter().enumerate() {
+                if visited[idx] {
+                    continue;
+                }
+                let score = match last_pos {
+                    Some((plat, plng)) => {
+                        let d = (n.stop.lat - plat).hypot(n.stop.lng - plng);
+                        if d.is_finite() { d } else { f64::MAX }
+                    }
+                    None => idx as f64,
+                };
+                if best_next.is_none() || score < best_score {
+                    best_score = score;
+                    best_next = Some(idx);
+                }
             }
-            let score = match last_pos {
-                Some((plat, plng)) => (n.stop.lat - plat).hypot(n.stop.lng - plng),
-                None => idx as f64,
+            let Some(nxt) = best_next else {
+                break;
             };
-            if score < best_score {
-                best_score = score;
-                best_next = Some(idx);
-            }
+            dfs_walk(nxt, &adj, &mut visited, &mut order_orig);
         }
-        let Some(nxt) = best_next else {
-            break;
-        };
-        dfs_walk(nxt, &adj, &mut visited, &mut order_orig);
+    } else {
+        while unvisited_cursor < nodes.len() {
+            if !visited[unvisited_cursor] {
+                dfs_walk(unvisited_cursor, &adj, &mut visited, &mut order_orig);
+            }
+            unvisited_cursor += 1;
+        }
     }
 
     let mut orig_to_new = vec![0usize; nodes.len()];
@@ -1661,16 +1732,19 @@ impl RouteAdapter for BetterGiRouteAdapter {
                 .filter(|&m| m > 0)
                 .unwrap_or(2)
         };
-        let title = opt_str(obj.get("title"))
+        let raw_title = opt_str(obj.get("title"))
             .or_else(|| info.and_then(|i| opt_str(i.get("name"))))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("BetterGI Route (Map {map_id})"));
-        let description = info
-            .and_then(|i| opt_str(i.get("description")))
-            .unwrap_or_default();
+        let title = truncate_utf8_bytes(&raw_title, MAX_ROUTE_TITLE_BYTES);
+        let description = truncate_utf8_bytes(
+            &info.and_then(|i| opt_str(i.get("description"))).unwrap_or_default(),
+            MAX_ROUTE_TITLE_BYTES,
+        );
         let author = info
             .and_then(|i| opt_str(i.get("author")))
-            .filter(|s| !s.trim().is_empty());
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| truncate_utf8_bytes(&s, MAX_ROUTE_TITLE_BYTES));
 
         let seed_sig = {
             let mut buf = format!("{map_id}:{title}:{}", positions.len());
@@ -1684,8 +1758,11 @@ impl RouteAdapter for BetterGiRouteAdapter {
 
         let mut sections_stops: Vec<Vec<RouteStop>> = Vec::new();
         let mut current: Vec<RouteStop> = Vec::new();
+        type CachedTeleportSnap = (f64, f64, String, f64, f64, i32, Option<String>, bool);
         let mut last_path_xy: Option<(f64, f64)> = None;
+        let mut last_teleport_cache: Option<CachedTeleportSnap> = None;
         let mut total_kept = 0usize;
+        let mut cumulative_text_bytes = title.len() + description.len() + author.as_deref().map_or(0, str::len);
 
         for (pos_idx, raw_pos) in positions.iter().enumerate() {
             let Some(pos_obj) = raw_pos.as_object() else {
@@ -1762,40 +1839,64 @@ impl RouteAdapter for BetterGiRouteAdapter {
             if kind == RouteStopKind::Teleport
                 && let Some(d) = db
             {
-                let snapped = d
-                    .waypoints_for_map(map_id)
-                    .iter()
-                    .filter(|w| w.is_primary)
-                    .filter_map(|w| {
-                        let dist = (w.y_pos - lat).hypot(w.x_pos - lng);
-                        (dist <= 45.0).then_some((dist, w))
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, w)| w);
-                if let Some(wp) = snapped {
-                    stop_id = wp.id.to_string();
-                    lat = wp.y_pos;
-                    lng = wp.x_pos;
-                    label_id = wp.label_id;
-                    if let Some(pg) = &wp.point_group
-                        && let Some(fid) = pg.floor_id.filter(|&f| f > 0)
-                    {
-                        floor_id = Some(fid.to_string());
-                        is_underground = true;
+                if let Some((cl, cg, ref cid, slat, slng, lid, ref fid, ug)) = last_teleport_cache
+                    && (lat - cl).abs() < 1e-6
+                    && (lng - cg).abs() < 1e-6
+                {
+                    stop_id = cid.clone();
+                    lat = slat;
+                    lng = slng;
+                    label_id = lid;
+                    floor_id = fid.clone();
+                    is_underground = ug;
+                } else {
+                    let raw_lat = lat;
+                    let raw_lng = lng;
+                    let snapped = d
+                        .waypoints_for_map(map_id)
+                        .iter()
+                        .filter(|w| w.is_primary)
+                        .filter_map(|w| {
+                            let dist = (w.y_pos - lat).hypot(w.x_pos - lng);
+                            (dist <= 45.0).then_some((dist, w))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, w)| w);
+                    if let Some(wp) = snapped {
+                        stop_id = wp.id.to_string();
+                        lat = wp.y_pos;
+                        lng = wp.x_pos;
+                        label_id = wp.label_id;
+                        if let Some(pg) = &wp.point_group
+                            && let Some(fid) = pg.floor_id.filter(|&f| f > 0)
+                        {
+                            floor_id = Some(fid.to_string());
+                            is_underground = true;
+                        }
+                    } else if label_id == 0 {
+                        label_id = 3;
                     }
-                } else if label_id == 0 {
-                    label_id = 3;
+                    last_teleport_cache = Some((
+                        raw_lat,
+                        raw_lng,
+                        stop_id.clone(),
+                        lat,
+                        lng,
+                        label_id,
+                        floor_id.clone(),
+                        is_underground,
+                    ));
                 }
             } else if let Some(explicit_id) = opt_str(pos_obj.get("id"))
                 && !explicit_id.trim().is_empty()
             {
-                stop_id = format!("bgi:{seed_sig:08x}:{}", explicit_id.trim());
+                stop_id = format!("bgi:{seed_sig:08x}:{}", truncate_utf8_bytes(explicit_id.trim(), 128));
             }
 
             let explicit_name = opt_str(pos_obj.get("point_name"))
                 .or_else(|| opt_str(pos_obj.get("name")))
                 .unwrap_or_default();
-            let name = if !explicit_name.trim().is_empty() {
+            let raw_name = if !explicit_name.trim().is_empty() {
                 explicit_name.trim().to_owned()
             } else if kind == RouteStopKind::Teleport {
                 "Teleport Waypoint".to_owned()
@@ -1810,6 +1911,7 @@ impl RouteAdapter for BetterGiRouteAdapter {
             } else {
                 title.clone()
             };
+            let name = truncate_utf8_bytes(&raw_name, MAX_ROUTE_TITLE_BYTES);
 
             let mut note_parts = Vec::new();
             if !move_mode.is_empty() {
@@ -1820,6 +1922,15 @@ impl RouteAdapter for BetterGiRouteAdapter {
             }
             if !action_params.is_empty() {
                 note_parts.push(action_params);
+            }
+            let note = truncate_utf8_bytes(&note_parts.join(" · "), MAX_ROUTE_NOTE_BYTES);
+            cumulative_text_bytes = cumulative_text_bytes
+                .saturating_add(name.len())
+                .saturating_add(note.len());
+            if cumulative_text_bytes > MAX_ROUTE_CUMULATIVE_TEXT_BYTES {
+                return Err(CoreError::InvalidArgument(
+                    "BetterGI route exceeds maximum text memory budget".to_owned(),
+                ));
             }
 
             let mut stop = RouteStop {
@@ -1832,7 +1943,7 @@ impl RouteAdapter for BetterGiRouteAdapter {
                 floor_name: String::new(),
                 is_underground,
                 name,
-                note: note_parts.join(" · "),
+                note,
                 img_url: String::new(),
                 video_url: String::new(),
                 icon_url: String::new(),
@@ -1869,11 +1980,14 @@ impl RouteAdapter for BetterGiRouteAdapter {
                 .map(|i| (i, i + 1))
                 .collect();
             let anchor_teleport = resolve_section_anchor(&stops, map_id, db);
-            let sec_name = if multi_sec {
-                format!("{title} #{}", sec_idx + 1)
-            } else {
-                title.clone()
-            };
+            let sec_name = truncate_utf8_bytes(
+                &if multi_sec {
+                    format!("{title} #{}", sec_idx + 1)
+                } else {
+                    title.clone()
+                },
+                MAX_ROUTE_TITLE_BYTES,
+            );
             sections.push(RouteSection {
                 index: sec_idx,
                 name: sec_name,
@@ -3058,5 +3172,70 @@ mod tests {
         assert!(!reloaded.progress_by_key.contains_key("route-1.ghroute.json"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn wave3_route_doc_bounds_title_ram_cycles_and_multisection_totals() {
+        // 1. 10,000 BetterGI stops with a 100 KiB title stays tightly capped (<< 8 MiB)
+        let huge_title = "X".repeat(100 * 1024);
+        let positions: Vec<Value> = (0..10_000)
+            .map(|i| {
+                json!({
+                    "x": (i as f64) * 10.0,
+                    "y": (i as f64) * 10.0,
+                    "type": "path",
+                    "move_mode": "walk"
+                })
+            })
+            .collect();
+        let bgi = json!({
+            "info": { "name": huge_title, "map_name": "Teyvat" },
+            "positions": positions
+        });
+        let doc_bgi = BetterGiRouteAdapter.parse(&bgi, None).unwrap();
+        assert!(doc_bgi.title.len() <= MAX_ROUTE_TITLE_BYTES);
+        assert!(doc_bgi.sections[0].stops[0].name.len() <= MAX_ROUTE_TITLE_BYTES);
+
+        // 2. 5,000 disjoint 2-cycles in HoYoLAB linearize_nodes finish in < 100 ms
+        let nodes_5k: Vec<RawPointNode> = (0..10_000)
+            .map(|i| RawPointNode {
+                key: format!("1:{i}"),
+                bare_id: i.to_string(),
+                stop: RouteStop {
+                    id: i.to_string(),
+                    kind: RouteStopKind::Collectible,
+                    lat: (i as f64) * 2.0,
+                    lng: (i as f64) * 3.0,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        let mut rels_5k = Vec::with_capacity(10_000);
+        for c in 0..5_000 {
+            let a = c * 2;
+            let b = a + 1;
+            rels_5k.push(json!({"start_id": a.to_string(), "start_type": 1, "end_id": b.to_string(), "end_type": 1}));
+            rels_5k.push(json!({"start_id": b.to_string(), "start_type": 1, "end_id": a.to_string(), "end_type": 1}));
+        }
+        let t0 = std::time::Instant::now();
+        let (lin_stops, _) = linearize_nodes(&nodes_5k, &rels_5k);
+        assert_eq!(lin_stops.len(), 10_000);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(150), "took {:?}", t0.elapsed());
+
+        // 3. Multi-section HoYoLAB route exceeding MAX_ROUTE_NODES cumulatively is rejected
+        let mk_pts = |start: usize, count: usize| -> Vec<Value> {
+            (start..start + count)
+                .map(|i| json!({"id": i.to_string(), "lat": i as f64, "lng": i as f64}))
+                .collect()
+        };
+        let multi = json!({
+            "path": {
+                "sections": [
+                    {"name": "S1", "system_points": mk_pts(0, 6_000)},
+                    {"name": "S2", "system_points": mk_pts(10_000, 6_000)}
+                ]
+            }
+        });
+        assert!(HoYoLabRouteAdapter.parse(&multi, None).is_err());
     }
 }

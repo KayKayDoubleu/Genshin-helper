@@ -13,6 +13,7 @@ pub mod lan_companion;
 pub mod pin_guide;
 pub mod sync_server;
 pub mod update_check;
+pub mod wish_validator;
 
 pub use gh_core::traits::{
     ConflictAdvisor, DatasetSyncRunner, DiagnosticService, ServerCallbacks, TileProvider,

@@ -46,6 +46,7 @@ const MAP_TAB_ALLOWED_ROUTE_ACTIONS = new Set([
   'step_prev',
   'step_next',
   'set_section',
+  'section',
   'mark_stop',
   'unmark_stop',
   'parse_share_url'
@@ -145,6 +146,329 @@ function isTrustedExtensionPageSender(sender) {
   return !url && tabUrl.startsWith(extBase);
 }
 
+const PAIMON_IMPORT_URL = 'https://paimon.moe/wish/import';
+const PAIMON_ALLOWED_PATHS = new Set(['/wish', '/wish/import', '/timeline', '/achievement']);
+
+function isTrustedPaimonImportSender(sender) {
+  if (!sender || typeof sender !== 'object') return false;
+  if (sender.id && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id && sender.id !== chrome.runtime.id) {
+    return false;
+  }
+  if (sender.frameId !== 0) return false;
+  const tab = sender.tab;
+  if (!tab || typeof tab.id !== 'number') return false;
+  const rawUrl = (typeof sender.url === 'string' && sender.url) || (typeof tab.url === 'string' ? tab.url : '');
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && parsed.hostname === 'paimon.moe' && parsed.pathname.startsWith('/wish/import');
+  } catch (_) {
+    return false;
+  }
+}
+
+function isPaimonImportUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && parsed.hostname === 'paimon.moe' && parsed.pathname.startsWith('/wish/import');
+  } catch (_) {
+    return false;
+  }
+}
+
+function waitForTabComplete(tabId, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const done = (tabObj) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      } catch (_) {}
+      resolve(tabObj || null);
+    };
+    const onUpdated = (id, changeInfo, tabObj) => {
+      if (id !== tabId) return;
+      if (changeInfo && changeInfo.status === 'complete' && tabObj && isPaimonImportUrl(tabObj.url)) {
+        done(tabObj);
+      }
+    };
+    try {
+      chrome.tabs.onUpdated.addListener(onUpdated);
+    } catch (_) {}
+    timer = setTimeout(() => {
+      chrome.tabs.get(tabId, (tabObj) => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        done(tabObj || null);
+      });
+    }, timeoutMs);
+    chrome.tabs.get(tabId, (tabObj) => {
+      const err = chrome.runtime && chrome.runtime.lastError;
+      if (!err && tabObj && tabObj.status === 'complete' && isPaimonImportUrl(tabObj.url)) {
+        done(tabObj);
+      }
+    });
+  });
+}
+
+async function findOrOpenPaimonTab(targetUrl, preferredTabId = null) {
+  let targetTab = null;
+  if (typeof preferredTabId === 'number') {
+    targetTab = await new Promise((res) => {
+      chrome.tabs.get(preferredTabId, (t) => {
+        const err = chrome.runtime && chrome.runtime.lastError;
+        res(!err && t ? t : null);
+      });
+    });
+    if (targetTab && typeof targetTab.url === 'string') {
+      try {
+        const u = new URL(targetTab.url);
+        if (u.protocol !== 'https:' || u.hostname !== 'paimon.moe') {
+          targetTab = null;
+        }
+      } catch (_) {
+        targetTab = null;
+      }
+    } else {
+      targetTab = null;
+    }
+  }
+
+  if (!targetTab) {
+    const tabs = await new Promise((res) => {
+      chrome.tabs.query({ url: 'https://paimon.moe/*' }, (list) => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        res(Array.isArray(list) ? list : []);
+      });
+    });
+    targetTab =
+      tabs.find((t) => t && t.active && isPaimonImportUrl(t.url)) ||
+      tabs.find((t) => t && isPaimonImportUrl(t.url)) ||
+      tabs.find((t) => t && t.active) ||
+      tabs[0] ||
+      null;
+  }
+
+  if (targetTab && typeof targetTab.id === 'number') {
+    const alreadyExact = (() => {
+      try {
+        const cur = new URL(targetTab.url || '');
+        const want = new URL(targetUrl);
+        return cur.origin === want.origin && cur.pathname === want.pathname;
+      } catch (_) {
+        return false;
+      }
+    })();
+    if (typeof targetTab.windowId === 'number') {
+      await new Promise((res) => {
+        chrome.windows.update(targetTab.windowId, { focused: true }, () => {
+          void (chrome.runtime && chrome.runtime.lastError);
+          res();
+        });
+      });
+    }
+    const updated = await new Promise((res) => {
+      const props = alreadyExact ? { active: true } : { url: targetUrl, active: true };
+      chrome.tabs.update(targetTab.id, props, (t) => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        res(t || targetTab);
+      });
+    });
+    return updated;
+  }
+
+  return await new Promise((res) => {
+    chrome.tabs.create({ url: targetUrl, active: true }, (created) => {
+      void (chrome.runtime && chrome.runtime.lastError);
+      res(created || null);
+    });
+  });
+}
+
+// Executed strictly inside top-frame ISOLATED world of https://paimon.moe/wish/import.
+async function automatePaimonImportOnPage(wishUrl, targetServer, autoSave, expectedOrigin = 'https://paimon.moe') {
+  const isSafeImportLocation = () => (
+    window.location.origin === expectedOrigin &&
+    window.location.pathname.startsWith('/wish/import')
+  );
+  if (!isSafeImportLocation()) {
+    wishUrl = '';
+    return { ok: false, error_code: 'unexpected_tab_url' };
+  }
+
+  const sleepLocal = (ms) => new Promise((r) => setTimeout(r, ms));
+  const rootScope = () => document.querySelector('div.max-w-screen-lg') || document;
+
+  const waitUntil = async (fn, timeoutMs = 8000, stepMs = 80) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const val = fn();
+      if (val) return val;
+      await sleepLocal(stepMs);
+    }
+    return fn();
+  };
+
+  // Wait for Svelte hydration.
+  const hydrated = await waitUntil(
+    () => rootScope().querySelector('.content button.h-14') || rootScope().querySelector('.content button.pill'),
+    8000,
+    80
+  );
+  if (!hydrated) {
+    return { ok: false, error_code: 'page_not_ready' };
+  }
+
+  // Ensure Platform = PC and Method = Auto Importer (Method 1) so text input is mounted.
+  const allPills = Array.from(rootScope().querySelectorAll('.content button.pill'));
+  const pcPill = allPills.find((b) => (b.textContent || '').trim().toUpperCase() === 'PC');
+  if (pcPill && !pcPill.classList.contains('active') && !pcPill.disabled) {
+    pcPill.click();
+    await sleepLocal(90);
+  }
+  const pillGroups = Array.from(rootScope().querySelectorAll('.content')).filter((c) => c.querySelector('button.pill'));
+  if (pillGroups.length >= 2) {
+    const methodPills = Array.from(pillGroups[1].querySelectorAll('button.pill'));
+    if (methodPills.length > 0 && !methodPills[0].classList.contains('active') && !methodPills[0].disabled) {
+      methodPills[0].click();
+      await sleepLocal(90);
+    }
+  }
+
+  // Step 1: Select matching server if needed.
+  const normWant = String(targetServer || 'Asia').trim().toLowerCase();
+  const selectBtn = rootScope().querySelector('.content button.h-14');
+  if (selectBtn && !selectBtn.disabled) {
+    const curLabel = (selectBtn.textContent || '').trim().toLowerCase();
+    const alreadyMatches = curLabel.includes(normWant);
+    if (!alreadyMatches) {
+      selectBtn.click();
+      await sleepLocal(60);
+      const selectContainer = selectBtn.parentElement;
+      const optionEl = await waitUntil(() => {
+        if (!selectContainer) return null;
+        const opts = Array.from(selectContainer.querySelectorAll('span.cursor-pointer'));
+        return opts.find((el) => (el.textContent || '').trim().toLowerCase().includes(normWant)) || null;
+      }, 600, 40);
+      if (optionEl) {
+        optionEl.click();
+        await sleepLocal(110);
+      }
+    }
+  }
+
+  // Locate URL input.
+  const urlInput = await waitUntil(
+    () =>
+      rootScope().querySelector('.content input[type="text"]') ||
+      rootScope().querySelector('input[placeholder*="http"]'),
+    2500,
+    60
+  );
+  if (!urlInput) {
+    return { ok: false, error_code: 'input_not_found' };
+  }
+  if (!isSafeImportLocation()) {
+    wishUrl = '';
+    return { ok: false, error_code: 'unexpected_tab_url' };
+  }
+
+  // Fill URL via native prototype setter and notify Svelte binding.
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+  if (setter) setter.call(urlInput, wishUrl);
+  else urlInput.value = wishUrl;
+  wishUrl = '';
+  urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+  urlInput.dispatchEvent(new Event('change', { bubbles: true }));
+  await sleepLocal(60);
+
+  // Locate Import button structurally (works across every Paimon.moe locale).
+  const inputBlock = urlInput.closest('.content') || rootScope();
+  const importBtn =
+    inputBlock.querySelector('button.text-green-400.rounded-l-xl') ||
+    inputBlock.querySelector('button.text-green-400') ||
+    rootScope().querySelector('button.text-green-400.rounded-l-xl');
+  if (!importBtn || importBtn.disabled) {
+    return { ok: false, error_code: 'import_btn_not_found' };
+  }
+
+  importBtn.click();
+  if (typeof inputBlock.scrollIntoView === 'function') {
+    inputBlock.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  if (typeof window.__ghPaimonUpdateStatus === 'function') {
+    window.__ghPaimonUpdateStatus({ phase: 'importing' });
+  }
+
+  // Start clean completion / auto-save watcher in isolated world.
+  if (window.__ghPaimonWatcherTimer) {
+    clearInterval(window.__ghPaimonWatcherTimer);
+    window.__ghPaimonWatcherTimer = null;
+  }
+  const watchToken = (window.__ghPaimonWatcherToken = (window.__ghPaimonWatcherToken || 0) + 1);
+  let ticks = 0;
+  const maxTicks = 450; // 180 seconds max
+
+  window.__ghPaimonWatcherTimer = setInterval(() => {
+    if (window.__ghPaimonWatcherToken !== watchToken || !window.location.pathname.startsWith('/wish/import')) {
+      clearInterval(window.__ghPaimonWatcherTimer);
+      window.__ghPaimonWatcherTimer = null;
+      return;
+    }
+    ticks += 1;
+    if (ticks > maxTicks) {
+      clearInterval(window.__ghPaimonWatcherTimer);
+      window.__ghPaimonWatcherTimer = null;
+      return;
+    }
+
+    const scope = rootScope();
+    const errBox = scope.querySelector('.content div.bg-red-400, div.bg-red-400');
+    if (errBox && (errBox.textContent || '').trim()) {
+      clearInterval(window.__ghPaimonWatcherTimer);
+      window.__ghPaimonWatcherTimer = null;
+      if (typeof window.__ghPaimonUpdateStatus === 'function') {
+        window.__ghPaimonUpdateStatus({ phase: 'error', text: errBox.textContent.trim() });
+      }
+      return;
+    }
+
+    const saveBtn = scope.querySelector('button.text-green-400:not(.rounded-l-xl)');
+    if (saveBtn && !saveBtn.disabled) {
+      clearInterval(window.__ghPaimonWatcherTimer);
+      window.__ghPaimonWatcherTimer = null;
+      if (typeof saveBtn.scrollIntoView === 'function') {
+        saveBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (autoSave) {
+        saveBtn.click();
+        if (typeof window.__ghPaimonUpdateStatus === 'function') {
+          window.__ghPaimonUpdateStatus({ phase: 'saved' });
+        }
+      } else if (typeof window.__ghPaimonUpdateStatus === 'function') {
+        window.__ghPaimonUpdateStatus({ phase: 'ready_to_save' });
+      }
+      return;
+    }
+
+    const importStillPresent = Boolean(scope.querySelector('button.text-green-400.rounded-l-xl'));
+    const hasProgressTable = Boolean(scope.querySelector('table.progress'));
+    const hasSpinningIcon = Boolean(scope.querySelector('.step-number svg g[style*="animation"]'));
+    if (!importStillPresent && !hasProgressTable && !hasSpinningIcon && ticks > 2) {
+      clearInterval(window.__ghPaimonWatcherTimer);
+      window.__ghPaimonWatcherTimer = null;
+      if (typeof window.__ghPaimonUpdateStatus === 'function') {
+        window.__ghPaimonUpdateStatus({ phase: 'no_new_data' });
+      }
+    }
+  }, 400);
+
+  return { ok: true, stage: 'importing', paimon_server: targetServer, auto_save: Boolean(autoSave) };
+}
+
 function getConnectedProvidersSummary() {
   const providerCounts = {};
   let activeProvider = null;
@@ -165,6 +489,7 @@ function getConnectedProvidersSummary() {
 
 const ports = new Set();
 let primaryMapTabId = null;
+let focusedWindowId = null;
 let lastEventSeq = -1;
 let connected = false;
 let engineActive = true;
@@ -274,12 +599,20 @@ function broadcastToTabs(payload) {
             );
           }) ||
           targetPorts.find((p) => {
-            const url = p && p.sender && p.sender.tab && p.sender.tab.url;
-            return GHMapProviders.detectProviderFromUrl(url) === targetProv;
+            const tab = p && p.sender && p.sender.tab;
+            return tab && tab.active && GHMapProviders.detectProviderFromUrl(tab.url) === targetProv;
           }) ||
-          null;
+          (targetPorts.length === 1 &&
+          GHMapProviders.detectProviderFromUrl(
+            targetPorts[0] && targetPorts[0].sender && targetPorts[0].sender.tab && targetPorts[0].sender.tab.url
+          ) === targetProv
+            ? targetPorts[0]
+            : null);
       } else {
-        chosen = getConnectedPortForTab(primaryId) || targetPorts[targetPorts.length - 1] || null;
+        chosen =
+          getConnectedPortForTab(primaryId) ||
+          targetPorts.find((p) => p && p.sender && p.sender.tab && p.sender.tab.active) ||
+          (targetPorts.length === 1 ? targetPorts[0] : null);
       }
       targetPorts = chosen ? [chosen] : [];
     } else if (targetProv) {
@@ -1153,8 +1486,24 @@ try {
     });
   }
   if (typeof chrome !== 'undefined' && chrome.windows && chrome.windows.onFocusChanged) {
+    try {
+      if (typeof chrome.windows.getLastFocused === 'function') {
+        chrome.windows.getLastFocused({}, (win) => {
+          void (chrome.runtime && chrome.runtime.lastError);
+          if (win && win.focused && typeof win.id === 'number' && win.id >= 0) {
+            focusedWindowId = win.id;
+          } else if (win) {
+            focusedWindowId = -1;
+          }
+        });
+      }
+    } catch (e) {}
     chrome.windows.onFocusChanged.addListener((winId) => {
-      if (typeof winId !== 'number' || winId < 0) return;
+      if (typeof winId !== 'number' || winId < 0) {
+        focusedWindowId = -1;
+        return;
+      }
+      focusedWindowId = winId;
       try {
         chrome.tabs.query({ active: true, windowId: winId }, (tabs) => {
           void (chrome.runtime && chrome.runtime.lastError);
@@ -1661,6 +2010,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
   const trustedExt = isTrustedExtensionPageSender(sender);
 
+  if (msg.kind === 'GET_BROWSER_INSTANCE_ID') {
+    if (!trustedExt) {
+      sendResponse({ ok: false, error: 'Forbidden' });
+      return false;
+    }
+    sendResponse({ ok: true, browserInstanceId: BROWSER_INSTANCE_ID });
+    return false;
+  }
+
   if (msg.kind === 'GET_I18N_BUNDLES') {
     loadI18nBundlesInSw().then((bundles) => {
       sendResponse({ ok: true, bundles });
@@ -1730,20 +2088,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           path === '/nearby_pins' ||
           path === '/lan_pins' ||
           path === '/report_state' ||
-          path === '/nav_command'
+          path === '/nav_command' ||
+          (path === '/route' && method === 'POST')
         ) {
           const authTabId = getAuthoritativeTabId(senderTabId);
           const authProvider = (typeof senderTab.url === 'string' && GHMapProviders.detectProviderFromUrl(senderTab.url)) || 'hoyolab';
+          const senderFocused =
+            senderActive && (focusedWindowId === null || senderTab.windowId === focusedWindowId);
           const cloned = (requestBody && typeof requestBody === 'object' && !Array.isArray(requestBody))
             ? { ...requestBody }
             : {};
           if (authTabId) cloned.tab_id = authTabId;
           cloned.provider_id = authProvider;
-          if (!senderActive) {
-            if ('visible' in cloned || path === '/tab_visibility') cloned.visible = false;
-            if ('tab_visible' in cloned || path !== '/tab_visibility') cloned.tab_visible = false;
-            if ('focused' in cloned) cloned.focused = false;
-            if ('tab_focused' in cloned) cloned.tab_focused = false;
+          if (!senderActive || !senderFocused) {
+            if ('visible' in cloned || path === '/tab_visibility') cloned.visible = senderActive;
+            cloned.tab_visible = senderActive;
+            cloned.focused = false;
+            cloned.tab_focused = false;
+            cloned.user_initiated = false;
+            if (path === '/nav_command') cloned.auto_switch = false;
             if (path === '/tab_visibility') cloned.interacted = false;
           }
           requestBody = cloned;
@@ -1769,15 +2132,151 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ? 30000
           : ((path.startsWith('/trigger_diagnostic') || path.startsWith('/attach_diagnostic_browser'))
               ? 25000
-              : (path.startsWith('/app_update') || path.startsWith('/cross_map_import_history') ? 20000 : 12000)));
+              : (path.startsWith('/app_update') || path.startsWith('/cross_map_import_history') || path.startsWith('/wish_url') ? 25000 : 12000)));
     const extraHeaders = trustedExt ? null : { 'X-GH-Caller-Tier': 'map-tab' };
     fetchApi(path, method, requestBody, timeoutMs, extraHeaders).then(sendResponse);
+    return true;
+  }
+
+  if (msg.kind === 'PAIMON_CACHE_STATUS') {
+    const trustedPaimon = isTrustedPaimonImportSender(sender);
+    if (!trustedExt && !trustedPaimon) {
+      sendResponse({ ok: false, error: 'Forbidden' });
+      return false;
+    }
+    const serverHint = typeof msg.serverHint === 'string' ? msg.serverHint : 'auto';
+    fetchApi('/wish_url', 'POST', { action: 'status', server_hint: serverHint }, 8000).then((res) => {
+      if (!res || res.status === 0) {
+        sendResponse({ ok: false, engineOffline: true, game_found: false, cache_found: false });
+        return;
+      }
+      const d = (res.data && typeof res.data === 'object') ? res.data : {};
+      sendResponse({
+        ok: Boolean(res.ok && d.ok),
+        engineOffline: false,
+        game_found: Boolean(d.game_found),
+        cache_found: Boolean(d.cache_found),
+        cache_age_secs: typeof d.cache_age_secs === 'number' ? d.cache_age_secs : null,
+        edition: typeof d.edition === 'string' ? d.edition : null,
+        game_running: Boolean(d.game_running)
+      });
+    });
+    return true;
+  }
+
+  if (msg.kind === 'PAIMON_ONE_TAP_IMPORT') {
+    const trustedPaimon = isTrustedPaimonImportSender(sender);
+    if (!trustedExt && !trustedPaimon) {
+      sendResponse({ ok: false, error: 'Forbidden' });
+      return false;
+    }
+    const fromInPage = !trustedExt && trustedPaimon;
+    const preferredTabId = fromInPage && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
+    const serverHint = typeof msg.serverHint === 'string' ? msg.serverHint : 'auto';
+    const autoSave = Boolean(msg.autoSave);
+
+    (async () => {
+      const extRes = await fetchApi('/wish_url', 'POST', { action: 'extract', server_hint: serverHint }, 25000);
+      if (!extRes || extRes.status === 0) {
+        return { ok: false, engineOffline: true, error_code: 'engine_offline' };
+      }
+      const d = (extRes.data && typeof extRes.data === 'object') ? extRes.data : {};
+      if (!extRes.ok || !d.ok || typeof d.url !== 'string' || !d.url.startsWith('https://')) {
+        return {
+          ok: false,
+          error_code: typeof d.error_code === 'string' ? d.error_code : 'no_wish_url',
+          game_running: Boolean(d.game_running),
+          cache_found: Boolean(d.cache_found),
+          cache_age_secs: typeof d.cache_age_secs === 'number' ? d.cache_age_secs : null
+        };
+      }
+
+      const wishUrl = d.url;
+      const targetServer = typeof d.paimon_server === 'string' && d.paimon_server ? d.paimon_server : 'Asia';
+
+      const tab = await findOrOpenPaimonTab(PAIMON_IMPORT_URL, preferredTabId);
+      if (!tab || typeof tab.id !== 'number') {
+        return { ok: false, error_code: 'tab_open_failed' };
+      }
+      const loadedTab = await waitForTabComplete(tab.id, 15000);
+      const finalUrl = (loadedTab && loadedTab.url) || tab.url || '';
+      if (!isPaimonImportUrl(finalUrl)) {
+        return { ok: false, error_code: 'unexpected_tab_url' };
+      }
+
+      const execTarget = { tabId: tab.id, frameIds: [0] };
+      const results = await EXT.scripting.executeScript({
+        target: execTarget,
+        world: 'ISOLATED',
+        func: automatePaimonImportOnPage,
+        args: [wishUrl, targetServer, autoSave, 'https://paimon.moe']
+      });
+      const out = results && results[0] && results[0].result;
+      if (!out || !out.ok) {
+        return {
+          ok: false,
+          error_code: (out && out.error_code) || 'page_automate_failed',
+          paimon_server: targetServer
+        };
+      }
+      return {
+        ok: true,
+        stage: out.stage || 'importing',
+        paimon_server: targetServer,
+        auto_save: autoSave,
+        tabId: tab.id
+      };
+    })().then(sendResponse).catch((err) => {
+      sendResponse({ ok: false, error: (err && err.message) || 'Paimon import failed', error_code: 'internal_error' });
+    });
     return true;
   }
 
   if (!trustedExt) {
     sendResponse({ ok: false, error: 'Forbidden message from web tab' });
     return false;
+  }
+
+  if (msg.kind === 'PAIMON_COPY_WISH_URL') {
+    const serverHint = typeof msg.serverHint === 'string' ? msg.serverHint : 'auto';
+    fetchApi('/wish_url', 'POST', { action: 'extract', server_hint: serverHint }, 25000).then((res) => {
+      if (!res || res.status === 0) {
+        sendResponse({ ok: false, engineOffline: true, error_code: 'engine_offline' });
+        return;
+      }
+      const d = (res.data && typeof res.data === 'object') ? res.data : {};
+      if (!res.ok || !d.ok || typeof d.url !== 'string') {
+        sendResponse({
+          ok: false,
+          error_code: typeof d.error_code === 'string' ? d.error_code : 'no_wish_url',
+          game_running: Boolean(d.game_running),
+          cache_found: Boolean(d.cache_found),
+          cache_age_secs: typeof d.cache_age_secs === 'number' ? d.cache_age_secs : null
+        });
+        return;
+      }
+      sendResponse({
+        ok: true,
+        url: d.url,
+        region: typeof d.region === 'string' ? d.region : null,
+        paimon_server: typeof d.paimon_server === 'string' ? d.paimon_server : 'Asia',
+        cache_age_secs: typeof d.cache_age_secs === 'number' ? d.cache_age_secs : null,
+        game_running: Boolean(d.game_running)
+      });
+    });
+    return true;
+  }
+
+  if (msg.kind === 'OPEN_PAIMON_PAGE') {
+    const reqPath = typeof msg.path === 'string' ? msg.path.trim() : '/wish';
+    const safePath = PAIMON_ALLOWED_PATHS.has(reqPath) ? reqPath : '/wish';
+    const targetUrl = `https://paimon.moe${safePath}`;
+    findOrOpenPaimonTab(targetUrl, null).then((tab) => {
+      sendResponse(tab && typeof tab.id === 'number' ? { ok: true, tabId: tab.id } : { ok: false });
+    }).catch((err) => {
+      sendResponse({ ok: false, error: (err && err.message) || 'Failed to open Paimon.moe' });
+    });
+    return true;
   }
 
   if (msg.kind === 'TRIGGER_DIAGNOSTIC_FLOW') {
@@ -2045,6 +2544,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
 
           let loggedIn = false;
+          let accountId = null;
           try {
             if (
               appCtx &&
@@ -2056,6 +2556,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               const user = cloud && typeof cloud.currentUser === 'function' ? cloud.currentUser() : null;
               if (user && user.uid) {
                 loggedIn = true;
+                try {
+                  const raw = `appsample:${String(user.uid).trim()}`;
+                  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+                  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+                  accountId = `appsample:${hex.slice(0, 16)}`;
+                } catch (e) {}
                 if (foundIds.length === 0 && typeof cloud.loadFound === 'function') {
                   const cloudFound = await cloud.loadFound(user.uid);
                   const ids = toIntList(cloudFound);
@@ -2087,6 +2593,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return {
               ok: true,
               loggedIn,
+              accountId,
               sourceMode,
               foundCount: foundIds.length,
               foundIds,
@@ -2262,12 +2769,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           res(Array.isArray(list) ? list : []);
         });
       });
-      const tab =
-        (typeof msg.tabId === 'number' && tabs.find((t) => t && t.id === msg.tabId)) ||
-        tabs.find((t) => t && t.active) ||
-        tabs[0];
+      const hasPinnedTabId = typeof msg.tabId === 'number';
+      const tab = hasPinnedTabId
+        ? tabs.find((t) => t && t.id === msg.tabId)
+        : (tabs.find((t) => t && t.active) || tabs[0]);
       if (!tab || typeof tab.id !== 'number') {
-        return { ok: false, noTab: true, error: 'Appsample tab was closed' };
+        return { ok: false, noTab: true, error: hasPinnedTabId ? 'tab_closed' : 'Appsample tab was closed' };
       }
       const markerIds = Array.isArray(msg.markerIds)
         ? Array.from(
@@ -2277,14 +2784,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           )
         : [];
       const isDelete = Boolean(msg.isDelete);
+      const expectedAccountId = typeof msg.expectedAccountId === 'string' && msg.expectedAccountId.trim()
+        ? msg.expectedAccountId.trim()
+        : null;
       if (markerIds.length === 0) {
         return { ok: true, appliedCount: 0 };
       }
       const results = await EXT.scripting.executeScript({
         target: { tabId: tab.id },
         world: 'MAIN',
-        args: [markerIds, isDelete],
-        func: async (ids, del) => {
+        args: [markerIds, isDelete, expectedAccountId],
+        func: async (ids, del, expectedAcct) => {
           const findAppContext = () => {
             const lc = document.querySelector('.leaflet-container');
             if (lc) {
@@ -2354,6 +2864,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               error: 'Please sign in on the Appsample tab first'
             };
           }
+          if (expectedAcct) {
+            let curAcct = null;
+            try {
+              const raw = `appsample:${String(user.uid).trim()}`;
+              const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+              const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+              curAcct = `appsample:${hex.slice(0, 16)}`;
+            } catch (e) {}
+            if (!curAcct || curAcct !== expectedAcct) {
+              return { ok: false, error: 'account_mismatch' };
+            }
+          }
           const existing = typeof cloud.loadFound === 'function' ? await cloud.loadFound(user.uid) : [];
           const nextSet = new Set(Array.from(existing || [], (x) => String(x)));
           const idStrings = ids.map(String);
@@ -2407,12 +2929,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           res(Array.isArray(list) ? list : []);
         });
       });
-      const tab =
-        (typeof msg.tabId === 'number' && tabs.find((t) => t && t.id === msg.tabId)) ||
-        tabs.find((t) => t && t.active) ||
-        tabs[0];
+      const hasPinnedTabId = typeof msg.tabId === 'number';
+      const tab = hasPinnedTabId
+        ? tabs.find((t) => t && t.id === msg.tabId)
+        : (tabs.find((t) => t && t.active) || tabs[0]);
       if (!tab || typeof tab.id !== 'number') {
-        return { ok: false, noTab: true, error: 'Kongying Tavern tab was closed' };
+        return { ok: false, noTab: true, error: hasPinnedTabId ? 'tab_closed' : 'Kongying Tavern tab was closed' };
       }
       const markerIds = Array.isArray(msg.markerIds)
         ? Array.from(
@@ -2532,7 +3054,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }
             markedByMap[String(mid)] = clean;
           }
-          return { ok: true, loggedIn: true, markedByMap };
+          let accountId = null;
+          try {
+            const cookiePairs = (document.cookie || '').split(';');
+            let rawUid = '';
+            for (const key of ['ltuid_v2', 'account_id_v2', 'ltuid', 'account_id', 'ltmid_v2']) {
+              const found = cookiePairs.find((p) => p.trim().startsWith(`${key}=`));
+              if (found) {
+                rawUid = decodeURIComponent(found.trim().slice(key.length + 1)).trim();
+                if (rawUid) break;
+              }
+            }
+            if (rawUid) {
+              const digest = await crypto.subtle.digest(
+                'SHA-256',
+                new TextEncoder().encode(`hoyolab:${rawUid}`)
+              );
+              const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+              accountId = `hoyolab:${hex.slice(0, 16)}`;
+            }
+          } catch (e) {}
+          return { ok: true, loggedIn: true, accountId, markedByMap };
         }
       });
       const payload = results && results[0] && results[0].result;
@@ -2552,33 +3094,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           res(Array.isArray(list) ? list : []);
         });
       });
-      const mapTab =
-        (typeof msg.tabId === 'number' &&
-          tabs.find(
+      const hasPinnedTabId = typeof msg.tabId === 'number';
+      const mapTab = hasPinnedTabId
+        ? tabs.find(
             (t) =>
               t &&
               t.id === msg.tabId &&
               typeof t.url === 'string' &&
               t.url.includes('/interactive-map/')
-          )) ||
-        tabs.find((t) => t && t.active && typeof t.url === 'string' && t.url.includes('/interactive-map/')) ||
-        tabs.find((t) => t && typeof t.url === 'string' && t.url.includes('/interactive-map/'));
+          )
+        : (tabs.find((t) => t && t.active && typeof t.url === 'string' && t.url.includes('/interactive-map/')) ||
+          tabs.find((t) => t && typeof t.url === 'string' && t.url.includes('/interactive-map/')));
       if (!mapTab || typeof mapTab.id !== 'number') {
-        return { ok: false, noTab: true, error: 'HoYoLAB Interactive Map tab was closed' };
+        return { ok: false, noTab: true, error: hasPinnedTabId ? 'tab_closed' : 'HoYoLAB Interactive Map tab was closed' };
       }
       const mapId = Number(msg.mapId) || 2;
       const pointIds = Array.isArray(msg.pointIds)
         ? msg.pointIds.map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
         : [];
       const isDelete = Boolean(msg.isDelete);
+      const expectedAccountId = typeof msg.expectedAccountId === 'string' && msg.expectedAccountId.trim()
+        ? msg.expectedAccountId.trim()
+        : null;
       if (pointIds.length === 0) {
         return { ok: true, status: 200, retcode: 0, message: 'OK', ms: 0 };
       }
       const results = await EXT.scripting.executeScript({
         target: { tabId: mapTab.id },
         world: 'MAIN',
-        args: [mapId, pointIds, isDelete],
-        func: async (mid, ids, del) => {
+        args: [mapId, pointIds, isDelete, expectedAccountId],
+        func: async (mid, ids, del, expectedAcct) => {
+          if (expectedAcct) {
+            let curAcct = null;
+            try {
+              const cookiePairs = (document.cookie || '').split(';');
+              let rawUid = '';
+              for (const key of ['ltuid_v2', 'account_id_v2', 'ltuid', 'account_id', 'ltmid_v2']) {
+                const found = cookiePairs.find((p) => p.trim().startsWith(`${key}=`));
+                if (found) {
+                  rawUid = decodeURIComponent(found.trim().slice(key.length + 1)).trim();
+                  if (rawUid) break;
+                }
+              }
+              if (rawUid) {
+                const digest = await crypto.subtle.digest(
+                  'SHA-256',
+                  new TextEncoder().encode(`hoyolab:${rawUid}`)
+                );
+                const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+                curAcct = `hoyolab:${hex.slice(0, 16)}`;
+              }
+            } catch (e) {}
+            if (!curAcct || curAcct !== expectedAcct) {
+              return { ok: false, error: 'account_mismatch' };
+            }
+          }
           const t0 = performance.now();
           const resp = await fetch(
             'https://sg-public-api.hoyolab.com/common/map_user/ys_obc/v1/map/point/batch_mark_map_point?app_sn=ys_obc&lang=en-us',

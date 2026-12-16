@@ -7,29 +7,45 @@ use std::ffi::c_void;
 use std::io::Read;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ELEVATION_REQUIRED, GetLastError, HANDLE, HWND,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY,
+    TokenElevation, TokenPrimary,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize, IDispatch, IServiceProvider,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
     RegOpenKeyExW, RegQueryValueExW,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_MITIGATION_POLICY,
-    PROCESS_QUERY_LIMITED_INFORMATION, ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy,
+    CreateProcessWithTokenW, GetCurrentProcess, INFINITE, LOGON_WITH_PROFILE, OpenProcess,
+    OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, ProcessRedirectionTrustPolicy,
+    STARTUPINFOW, SetProcessMitigationPolicy, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Variant::{
+    VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR, VT_I4, VariantClear,
+};
+use windows::Win32::UI::Shell::{
+    IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellView, IShellWindows,
+    SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW,
+    ShellWindows,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNORMAL, SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY,
+    GetShellWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowThreadProcessId,
+    IsWindow, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SetWindowDisplayAffinity,
+    WINDOW_DISPLAY_AFFINITY,
 };
-use windows::core::{HRESULT, PCWSTR, w};
+use windows::core::{BSTR, HRESULT, Interface, PCWSTR, PWSTR, w};
 
 pub use gh_core::ui_layout::{
     AspectLabel, HdrClippingReport, UiLayout, build_borderless_launch_args, compute_ui_layout,
@@ -40,6 +56,9 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SCHTASKS_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_HKCU_STRING_BYTES: u32 = 32 * 1024;
+const MAX_PLUGIN_SCAN_DEPTH: usize = 3;
+const MAX_PLUGIN_DLL_LOCKS: usize = 256;
 
 /// Ordered HoYoPlay HKCU registry subkeys and candidate executable names (`src/game_settings.py`).
 pub const HOYOPLAY_REGISTRY_CANDIDATES: &[(&str, &[&str])] = &[
@@ -526,7 +545,7 @@ fn read_hkcu_string_value(subkey: &str, value_name: &str) -> Option<String> {
             Some(&mut byte_len),
         )
     };
-    if size_res.is_err() || byte_len == 0 {
+    if size_res.is_err() || byte_len == 0 || byte_len > MAX_HKCU_STRING_BYTES {
         return None;
     }
     if reg_type != REG_SZ && reg_type != REG_EXPAND_SZ {
@@ -560,6 +579,17 @@ fn read_hkcu_string_value(subkey: &str, value_name: &str) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
+fn is_unc_or_relative_install_dir(base: &Path) -> bool {
+    let raw = base.to_string_lossy();
+    let upper = raw.to_ascii_uppercase();
+    upper.starts_with(r"\\?\UNC\")
+        || upper.starts_with(r"\\.\")
+        || (raw.starts_with(r"\\") && !raw.starts_with(r"\\?\"))
+        || raw.starts_with("//")
+        || base.components().any(|c| matches!(c, Component::ParentDir))
+        || gh_core::atomic_io::ensure_no_reparse_in_path(base).is_err()
+}
+
 /// Testable HoYoPlay executable resolver using a caller-provided registry lookup closure.
 pub fn find_genshin_executable_with<F>(mut read_install_path: F) -> Option<PathBuf>
 where
@@ -572,9 +602,16 @@ where
                 continue;
             }
             let base = Path::new(trimmed);
+            if is_unc_or_relative_install_dir(base) {
+                continue;
+            }
             for exe_name in *exe_names {
                 let candidate = base.join(exe_name);
-                if candidate.is_file() {
+                if gh_core::atomic_io::ensure_no_reparse_in_path(&candidate).is_ok()
+                    && std::fs::symlink_metadata(&candidate).is_ok_and(|m| {
+                        !gh_core::atomic_io::is_reparse_or_symlink(&m) && m.is_file()
+                    })
+                {
                     return Some(candidate);
                 }
             }
@@ -586,6 +623,30 @@ where
 /// Discovers the Genshin Impact executable path from HoYoPlay HKCU registry entries.
 pub fn find_genshin_executable() -> Option<PathBuf> {
     find_genshin_executable_with(|subkey| read_hkcu_string_value(subkey, "GameInstallPath"))
+}
+
+/// Discovers all existing HoYoPlay Genshin Impact install directories from HKCU registry entries,
+/// tagged with `(is_china, install_dir)`.
+pub(crate) fn find_all_genshin_install_dirs() -> Vec<(bool, PathBuf)> {
+    let mut out = Vec::new();
+    for (subkey, _) in HOYOPLAY_REGISTRY_CANDIDATES {
+        if let Some(install_dir) = read_hkcu_string_value(subkey, "GameInstallPath") {
+            let trimmed = install_dir.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let base = PathBuf::from(trimmed);
+            if !is_unc_or_relative_install_dir(&base)
+                && std::fs::symlink_metadata(&base).is_ok_and(|m| {
+                    !gh_core::atomic_io::is_reparse_or_symlink(&m) && m.is_dir()
+                })
+            {
+                let is_china = subkey.ends_with("hk4e_cn");
+                out.push((is_china, base));
+            }
+        }
+    }
+    out
 }
 
 fn parse_x500_rdn_fields(subject: &str) -> Vec<(String, String)> {
@@ -675,23 +736,93 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
-/// Verifies and locks the target Genshin Impact executable (and root-directory DLLs) against
-/// tampering, HKCU hijack, UNC/WebDAV paths, and TOCTOU replacement prior to spawning.
+fn verify_and_lock_trusted_dll(path: &Path, context: &str) -> Result<std::fs::File, String> {
+    let dll_lock = gh_core::atomic_io::open_file_no_follow_locked_read(path)
+        .map_err(|e| format!("Failed to lock {context} DLL: {e}"))?;
+    match verify_authenticode_file_handle(path, &dll_lock) {
+        AuthenticodeStatus::Valid { signer_subject } => {
+            if !is_trusted_genshin_publisher(&signer_subject) {
+                return Err(format!(
+                    "Refusing untrusted {context} DLL signer ({}): {signer_subject}",
+                    path.file_name().and_then(|s| s.to_str()).unwrap_or("")
+                ));
+            }
+            Ok(dll_lock)
+        }
+        other => Err(format!(
+            "Refusing untrusted/unsigned DLL in {context} ({}): {other:?}",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("")
+        )),
+    }
+}
+
+fn lock_and_verify_plugin_dlls(
+    dir: &Path,
+    depth: usize,
+    locks: &mut Vec<std::fs::File>,
+    plugin_count: &mut usize,
+) -> Result<(), String> {
+    if depth > MAX_PLUGIN_SCAN_DEPTH {
+        return Err("Plugins directory exceeds maximum scan depth.".to_owned());
+    }
+    gh_core::atomic_io::ensure_no_reparse_in_path(dir)
+        .map_err(|e| format!("Refusing reparse/junction in Plugins directory: {e}"))?;
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed to inspect Plugins directory: {e}"))?;
+    if gh_core::atomic_io::is_reparse_or_symlink(&meta) || !meta.is_dir() {
+        return Err("Refusing symlink/reparse Plugins directory.".to_owned());
+    }
+
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("Failed to inspect Plugins directory: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read Plugins entry: {e}"))?;
+        let path = entry.path();
+        let entry_meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Failed to inspect Plugins entry metadata: {e}"))?;
+        if gh_core::atomic_io::is_reparse_or_symlink(&entry_meta) {
+            return Err("Refusing symlink/reparse entry inside Plugins directory.".to_owned());
+        }
+        if entry_meta.is_dir() {
+            lock_and_verify_plugin_dlls(&path, depth + 1, locks, plugin_count)?;
+            continue;
+        }
+        let is_dll = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"));
+        if !is_dll {
+            continue;
+        }
+        *plugin_count += 1;
+        if *plugin_count > MAX_PLUGIN_DLL_LOCKS {
+            return Err("Plugins directory exceeds maximum DLL verification limit.".to_owned());
+        }
+        locks.push(verify_and_lock_trusted_dll(&path, "game Plugins")?);
+    }
+    Ok(())
+}
+
+/// Verifies and locks the target Genshin Impact executable, root-directory DLLs, and
+/// `*_Data/Plugins` DLLs against tampering, HKCU hijack, UNC/WebDAV paths, sidecars, and
+/// TOCTOU replacement prior to launching.
 pub fn verify_and_lock_trusted_genshin_exe(
     exe: &Path,
 ) -> Result<(PathBuf, Vec<std::fs::File>), String> {
+    if is_unc_or_relative_install_dir(exe) {
+        return Err("Refusing UNC, relative traversal, or reparse path for Genshin executable.".to_owned());
+    }
+    gh_core::atomic_io::ensure_no_reparse_in_path(exe)
+        .map_err(|e| format!("Refusing pre-canonical reparse/junction in Genshin executable path: {e}"))?;
     let pre_meta = std::fs::symlink_metadata(exe)
         .map_err(|e| format!("Failed to inspect Genshin executable: {e}"))?;
-    if pre_meta.file_type().is_symlink() || !pre_meta.is_file() {
-        return Err("Refusing symlink or non-regular Genshin executable.".to_owned());
+    if gh_core::atomic_io::is_reparse_or_symlink(&pre_meta) || !pre_meta.is_file() {
+        return Err("Refusing symlink, reparse point, or non-regular Genshin executable.".to_owned());
     }
 
     let canon_exe = std::fs::canonicalize(exe)
         .map_err(|e| format!("Failed to canonicalize Genshin executable: {e}"))?;
-    let canon_str = canon_exe.to_string_lossy();
-    if canon_str.to_ascii_uppercase().starts_with(r"\\?\UNC\")
-        || canon_str.starts_with(r"\\") && !canon_str.starts_with(r"\\?\")
-    {
+    if is_unc_or_relative_install_dir(&canon_exe) {
         return Err("Refusing UNC/network path for Genshin executable.".to_owned());
     }
 
@@ -732,16 +863,18 @@ pub fn verify_and_lock_trusted_genshin_exe(
             break;
         }
     }
-    if matched_data_dir.is_none() {
+    let Some(data_dir) = matched_data_dir else {
         return Err("Genshin game data directory (*_Data) not found next to executable.".to_owned());
-    }
+    };
 
     if let Some(exe_name) = canon_exe.file_name().and_then(|s| s.to_str()) {
-        let dot_local = parent.join(format!("{exe_name}.local"));
-        if std::fs::symlink_metadata(&dot_local).is_ok() {
-            return Err(format!(
-                "Refusing executable with DLL redirection sidecar ({exe_name}.local)."
-            ));
+        for suffix in ["local", "manifest", "config"] {
+            let sidecar = parent.join(format!("{exe_name}.{suffix}"));
+            if std::fs::symlink_metadata(&sidecar).is_ok() {
+                return Err(format!(
+                    "Refusing executable with DLL/manifest redirection sidecar ({exe_name}.{suffix})."
+                ));
+            }
         }
     }
 
@@ -773,12 +906,16 @@ pub fn verify_and_lock_trusted_genshin_exe(
     let mut locks = Vec::new();
     locks.push(exe_lock);
 
+    let plugins_dir = data_dir.join("Plugins");
+    if std::fs::symlink_metadata(&plugins_dir).is_ok() {
+        let mut plugin_count = 0usize;
+        lock_and_verify_plugin_dlls(&plugins_dir, 0, &mut locks, &mut plugin_count)?;
+    }
+
     let entries = std::fs::read_dir(parent)
         .map_err(|e| format!("Failed to inspect Genshin directory for DLLs: {e}"))?;
     for entry in entries {
-        let Ok(entry) = entry else {
-            continue;
-        };
+        let entry = entry.map_err(|e| format!("Failed to read Genshin directory entry: {e}"))?;
         let path = entry.path();
         let is_dll = path
             .extension()
@@ -787,20 +924,286 @@ pub fn verify_and_lock_trusted_genshin_exe(
         if !is_dll {
             continue;
         }
-        let dll_lock = gh_core::atomic_io::open_file_no_follow_locked_read(&path)
-            .map_err(|e| format!("Failed to lock root DLL: {e}"))?;
-        match verify_authenticode_file_handle(&path, &dll_lock) {
-            AuthenticodeStatus::Valid { .. } => locks.push(dll_lock),
-            other => {
-                return Err(format!(
-                    "Refusing untrusted/unsigned DLL in game directory ({}): {other:?}",
-                    path.file_name().and_then(|s| s.to_str()).unwrap_or("")
-                ));
-            }
-        }
+        locks.push(verify_and_lock_trusted_dll(&path, "game directory")?);
     }
 
     Ok((canon_exe, locks))
+}
+
+struct ComApartmentGuard;
+
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        // SAFETY: Matches successful `CoInitializeEx` on this thread.
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+struct VariantGuard(VARIANT);
+
+impl VariantGuard {
+    fn empty() -> Self {
+        Self(VARIANT::default())
+    }
+
+    fn bstr(text: &str) -> Self {
+        let bstr = BSTR::from(text);
+        let inner = VARIANT_0_0 {
+            vt: VT_BSTR,
+            wReserved1: 0,
+            wReserved2: 0,
+            wReserved3: 0,
+            Anonymous: VARIANT_0_0_0 {
+                bstrVal: std::mem::ManuallyDrop::new(bstr),
+            },
+        };
+        Self(VARIANT {
+            Anonymous: VARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(inner),
+            },
+        })
+    }
+
+    fn i4(val: i32) -> Self {
+        let inner = VARIANT_0_0 {
+            vt: VT_I4,
+            wReserved1: 0,
+            wReserved2: 0,
+            wReserved3: 0,
+            Anonymous: VARIANT_0_0_0 { lVal: val },
+        };
+        Self(VARIANT {
+            Anonymous: VARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(inner),
+            },
+        })
+    }
+}
+
+impl Drop for VariantGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was initialized as empty, `VT_I4`, or owned `VT_BSTR`.
+        unsafe {
+            let _ = VariantClear(&mut self.0);
+        }
+    }
+}
+
+fn spawn_via_desktop_shell_token(
+    exe: &str,
+    cmd_args: &[String],
+    cwd: Option<&Path>,
+) -> Result<(u32, HANDLE), (Option<u32>, String)> {
+    // SAFETY: `GetShellWindow` is thread-safe and returns explorer.exe desktop shell HWND.
+    let shell_hwnd = unsafe { GetShellWindow() };
+    if shell_hwnd.0.is_null() {
+        return Err((
+            None,
+            "Desktop shell window is unavailable for de-elevated launch.".to_owned(),
+        ));
+    }
+
+    let mut shell_pid = 0u32;
+    // SAFETY: `shell_hwnd` was checked non-null.
+    unsafe {
+        GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
+    }
+    if shell_pid == 0 {
+        return Err((
+            None,
+            "Failed to resolve desktop shell process for de-elevated launch.".to_owned(),
+        ));
+    }
+
+    // SAFETY: Opening shell process read/query handle, wrapped in `HandleGuard`.
+    let shell_proc = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, false, shell_pid) }.map_err(
+        |e| (None, format!("Failed to inspect desktop shell process: {e}")),
+    )?;
+    let _proc_guard = HandleGuard(shell_proc);
+
+    let mut shell_tok = HANDLE::default();
+    // SAFETY: `shell_proc` is open with `PROCESS_QUERY_INFORMATION`.
+    unsafe { OpenProcessToken(shell_proc, TOKEN_DUPLICATE | TOKEN_QUERY, &mut shell_tok) }
+        .map_err(|e| (None, format!("Failed to open desktop shell token: {e}")))?;
+    let _shell_tok_guard = HandleGuard(shell_tok);
+
+    let mut primary_tok = HANDLE::default();
+    // SAFETY: Duplicates Explorer's Medium-IL token as a primary token, wrapped in `HandleGuard`.
+    unsafe {
+        DuplicateTokenEx(
+            shell_tok,
+            TOKEN_ASSIGN_PRIMARY
+                | TOKEN_DUPLICATE
+                | TOKEN_QUERY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary_tok,
+        )
+    }
+    .map_err(|e| (None, format!("Failed to duplicate desktop shell token: {e}")))?;
+    let _primary_guard = HandleGuard(primary_tok);
+
+    let exe_w: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut parts = Vec::with_capacity(1 + cmd_args.len());
+    parts.push(quote_win32_arg(exe));
+    for arg in cmd_args {
+        parts.push(quote_win32_arg(arg));
+    }
+    let mut cmdline_w: Vec<u16> = parts
+        .join(" ")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let cwd_w: Option<Vec<u16>> = cwd
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| {
+            p.as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut proc_info = PROCESS_INFORMATION::default();
+    // SAFETY: `exe_w`, `cmdline_w`, optional `cwd_w`, and `startup` are properly initialized.
+    if let Err(err) = unsafe {
+        CreateProcessWithTokenW(
+            primary_tok,
+            LOGON_WITH_PROFILE,
+            PCWSTR(exe_w.as_ptr()),
+            Some(PWSTR(cmdline_w.as_mut_ptr())),
+            PROCESS_CREATION_FLAGS(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP),
+            None,
+            cwd_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            &startup,
+            &mut proc_info,
+        )
+    } {
+        // SAFETY: `GetLastError` retrieves exact Win32 error (`ERROR_ELEVATION_REQUIRED` when UAC needed).
+        let code = unsafe { GetLastError() }.0;
+        return Err((Some(code), format!("CreateProcessWithTokenW failed: {err}")));
+    }
+
+    if !proc_info.hThread.is_invalid() {
+        // SAFETY: `hThread` handle is owned by this caller and not needed once started.
+        unsafe {
+            let _ = CloseHandle(proc_info.hThread);
+        }
+    }
+    Ok((proc_info.dwProcessId, proc_info.hProcess))
+}
+
+fn spawn_via_explorer_com(exe: &str, cmd_args: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    // SAFETY: Initializes STA COM apartment on this request thread, balanced by `ComApartmentGuard` when S_OK/S_FALSE.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com_guard = if hr.is_ok() {
+        Some(ComApartmentGuard)
+    } else {
+        None
+    };
+
+    // SAFETY: Invokes standard Explorer `ShellWindows` COM object to execute from Medium-IL shell context.
+    unsafe {
+        let shell_windows: IShellWindows =
+            CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)
+                .map_err(|e| format!("CoCreateInstance(ShellWindows) failed: {e}"))?;
+        let empty1 = VariantGuard::empty();
+        let empty2 = VariantGuard::empty();
+        let mut hwnd = 0i32;
+        let desktop_disp = shell_windows
+            .FindWindowSW(&empty1.0, &empty2.0, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)
+            .map_err(|e| format!("IShellWindows::FindWindowSW failed: {e}"))?;
+        let sp: IServiceProvider = desktop_disp
+            .cast()
+            .map_err(|e| format!("Desktop QueryInterface(IServiceProvider) failed: {e}"))?;
+        let browser: IShellBrowser = sp
+            .QueryService(&SID_STopLevelBrowser)
+            .map_err(|e| format!("IServiceProvider::QueryService(SID_STopLevelBrowser) failed: {e}"))?;
+        let view: IShellView = browser
+            .QueryActiveShellView()
+            .map_err(|e| format!("IShellBrowser::QueryActiveShellView failed: {e}"))?;
+        let folder_disp: IDispatch = view
+            .GetItemObject(SVGIO_BACKGROUND)
+            .map_err(|e| format!("IShellView::GetItemObject failed: {e}"))?;
+        let folder_view: IShellFolderViewDual = folder_disp
+            .cast()
+            .map_err(|e| format!("QueryInterface(IShellFolderViewDual) failed: {e}"))?;
+        let app_disp = folder_view
+            .Application()
+            .map_err(|e| format!("IShellFolderViewDual::Application failed: {e}"))?;
+        let shell_disp: IShellDispatch2 = app_disp
+            .cast()
+            .map_err(|e| format!("QueryInterface(IShellDispatch2) failed: {e}"))?;
+
+        let args_str = cmd_args
+            .iter()
+            .map(|a| quote_win32_arg(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let file_bstr = BSTR::from(exe);
+        let v_args = VariantGuard::bstr(&args_str);
+        let cwd_text = cwd.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let v_dir = VariantGuard::bstr(&cwd_text);
+        let v_op = VariantGuard::bstr("open");
+        let v_show = VariantGuard::i4(SW_SHOWNORMAL.0);
+
+        shell_disp
+            .ShellExecute(&file_bstr, &v_args.0, &v_dir.0, &v_op.0, &v_show.0)
+            .map_err(|e| format!("IShellDispatch2::ShellExecute failed: {e}"))?;
+    }
+    Ok(())
+}
+
+enum LaunchModeOutcome {
+    Child(std::process::Child),
+    WithHandle { pid: u32, handle_raw: usize },
+    ExplorerShell,
+}
+
+fn spawn_trusted_genshin_process(
+    exe: &str,
+    cmd_args: &[String],
+    cwd: Option<&Path>,
+) -> Result<LaunchModeOutcome, String> {
+    if is_process_elevated() {
+        match spawn_via_desktop_shell_token(exe, cmd_args, cwd) {
+            Ok((pid, handle)) => {
+                return Ok(LaunchModeOutcome::WithHandle {
+                    pid,
+                    handle_raw: handle.0 as usize,
+                });
+            }
+            Err((Some(code), _)) if code == ERROR_ELEVATION_REQUIRED.0 => {
+                spawn_via_explorer_com(exe, cmd_args, cwd)?;
+                return Ok(LaunchModeOutcome::ExplorerShell);
+            }
+            Err((_, msg)) => return Err(msg),
+        }
+    }
+
+    let mut command = Command::new(exe);
+    if !cmd_args.is_empty() {
+        command.args(cmd_args);
+    }
+    if let Some(parent) = cwd
+        && !parent.as_os_str().is_empty()
+    {
+        command.current_dir(parent);
+    }
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    command
+        .spawn()
+        .map(LaunchModeOutcome::Child)
+        .map_err(|e| format!("Failed to spawn Genshin executable: {e}"))
 }
 
 /// Launches (or dry-runs) Genshin Impact in Unity borderless windowed mode.
@@ -953,19 +1356,11 @@ pub fn launch_genshin_borderless(
         }
     };
 
-    let mut command = Command::new(&exe);
-    if cmd.len() > 1 {
-        command.args(&cmd[1..]);
-    }
-    if let Some(parent) = Path::new(&exe).parent()
-        && !parent.as_os_str().is_empty()
-    {
-        command.current_dir(parent);
-    }
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    let cmd_slice = if cmd.len() > 1 { &cmd[1..] } else { &[] };
+    let parent_dir = Path::new(&exe).parent();
 
-    match command.spawn() {
-        Ok(mut child) => {
+    match spawn_trusted_genshin_process(&exe, cmd_slice, parent_dir) {
+        Ok(LaunchModeOutcome::Child(mut child)) => {
             let pid = child.id();
             let _ = std::thread::Builder::new()
                 .name("gh-game-lock-hold".to_owned())
@@ -982,13 +1377,52 @@ pub fn launch_genshin_borderless(
                 error: None,
             }
         }
+        Ok(LaunchModeOutcome::WithHandle { pid, handle_raw }) => {
+            let _ = std::thread::Builder::new()
+                .name("gh-game-lock-hold".to_owned())
+                .spawn(move || {
+                    let h = HANDLE(handle_raw as *mut c_void);
+                    if !h.is_invalid() {
+                        // SAFETY: `h` is the owned child process handle returned by `CreateProcessWithTokenW`.
+                        unsafe {
+                            let _ = WaitForSingleObject(h, INFINITE);
+                            let _ = CloseHandle(h);
+                        }
+                    }
+                    drop(locks);
+                });
+            BorderlessLaunchResult {
+                ok: true,
+                dry_run: false,
+                exe_path: Some(exe),
+                cmd,
+                pid: Some(pid),
+                error: None,
+            }
+        }
+        Ok(LaunchModeOutcome::ExplorerShell) => {
+            let _ = std::thread::Builder::new()
+                .name("gh-game-lock-hold".to_owned())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    drop(locks);
+                });
+            BorderlessLaunchResult {
+                ok: true,
+                dry_run: false,
+                exe_path: Some(exe),
+                cmd,
+                pid: None,
+                error: None,
+            }
+        }
         Err(err) => BorderlessLaunchResult {
             ok: false,
             dry_run: false,
             exe_path: Some(exe),
             cmd,
             pid: None,
-            error: Some(err.to_string()),
+            error: Some(err),
         },
     }
 }
@@ -1342,5 +1776,85 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&isolated);
+    }
+
+    #[test]
+    fn verify_and_lock_rejects_junctions_sidecars_and_untrusted_plugin_dlls() {
+        let root = make_temp_dir("verify_extras");
+
+        // 1. Pre-canonical junction in path must fail before canonicalize() strips it.
+        let real_game = root.join("real_game");
+        std::fs::create_dir_all(real_game.join("GenshinImpact_Data")).unwrap();
+        std::fs::write(real_game.join("GenshinImpact.exe"), b"MZ-unsigned").unwrap();
+        let junction_game = root.join("junction_game");
+        let j_status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction_game)
+            .arg(&real_game)
+            .output()
+            .expect("mklink /J");
+        assert!(j_status.status.success(), "mklink failed: {j_status:?}");
+        let err_j = verify_and_lock_trusted_genshin_exe(&junction_game.join("GenshinImpact.exe"))
+            .unwrap_err();
+        assert!(
+            err_j.contains("reparse") || err_j.contains("junction"),
+            "expected pre-canonical junction rejection, got {err_j}"
+        );
+        let _ = std::fs::remove_dir(&junction_game);
+
+        // 2. Redirection sidecars (.local, .manifest, .config) rejected.
+        for suffix in ["local", "manifest", "config"] {
+            let sidecar_dir = root.join(format!("sidecar_{suffix}"));
+            std::fs::create_dir_all(sidecar_dir.join("GenshinImpact_Data")).unwrap();
+            let exe = sidecar_dir.join("GenshinImpact.exe");
+            std::fs::write(&exe, b"MZ-stub").unwrap();
+            std::fs::write(sidecar_dir.join(format!("GenshinImpact.exe.{suffix}")), b"<cfg/>")
+                .unwrap();
+            let err = verify_and_lock_trusted_genshin_exe(&exe).unwrap_err();
+            assert!(
+                err.contains("sidecar"),
+                "expected sidecar error for .{suffix}, got {err}"
+            );
+        }
+
+        // 3. Direct verify_and_lock_trusted_dll rejects unsigned and non-HoYoverse signed DLLs.
+        let unsigned_dll = root.join("unsigned_plugin.dll");
+        std::fs::write(&unsigned_dll, b"MZ-not-signed").unwrap();
+        let err_u = verify_and_lock_trusted_dll(&unsigned_dll, "game Plugins").unwrap_err();
+        assert!(
+            err_u.contains("unsigned") || err_u.contains("untrusted"),
+            "got {err_u}"
+        );
+
+        let signed_non_genshin = [
+            Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            Path::new(r"C:\Windows\explorer.exe"),
+        ]
+        .into_iter()
+        .find(|p| {
+            p.is_file()
+                && matches!(
+                    crate::authenticode::verify_authenticode_signature(p),
+                    AuthenticodeStatus::Valid { .. }
+                )
+        });
+        if let Some(src_bin) = signed_non_genshin {
+            let disguised_dll = root.join("dxgi.dll");
+            std::fs::copy(src_bin, &disguised_dll).unwrap();
+            let err_pub = verify_and_lock_trusted_dll(&disguised_dll, "game directory")
+                .unwrap_err();
+            assert!(
+                err_pub.contains("untrusted game directory DLL signer"),
+                "got {err_pub}"
+            );
+        }
+
+        // 4. find_genshin_executable_with ignores UNC paths.
+        assert!(
+            find_genshin_executable_with(|_| Some(r"\\attacker\share\Genshin".to_owned()))
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

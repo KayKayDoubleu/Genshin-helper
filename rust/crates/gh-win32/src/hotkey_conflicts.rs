@@ -1,7 +1,9 @@
 //! Hotkey conflict analyzer, `RegisterHotKey` probe, and `NvidiaOverlayAdapter`
 //! implementing `gh_core::traits::ConflictAdvisor` (`src/hotkey_conflicts.py`).
 
-use gh_core::atomic_io::write_json_atomic;
+use gh_core::atomic_io::{
+    create_dir_all_no_reparse, read_to_string_no_follow_bounded, write_json_atomic,
+};
 use gh_core::paths::AppPaths;
 use gh_core::traits::ConflictAdvisor;
 use gh_core::{CoreError, CoreResult};
@@ -34,6 +36,9 @@ pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
 pub const MOD_SHIFT: u32 = 0x0004;
 pub const MOD_NOREPEAT: u32 = 0x4000;
+
+const MAX_SHARE_OR_BACKUP_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_NVSPCAPS_REG_BINARY_BYTES: u32 = 64;
 
 pub const ERROR_HOTKEY_ALREADY_REGISTERED_CODE: u32 = 1409;
 const PROBE_HOTKEY_ID: i32 = 0x7A4F;
@@ -719,10 +724,11 @@ impl NvidiaOverlayAdapter {
     }
 
     fn read_share_json(&self) -> Option<Map<String, Value>> {
-        if !self.share_settings_path.is_file() {
-            return None;
-        }
-        let text = std::fs::read_to_string(&self.share_settings_path).ok()?;
+        let text = read_to_string_no_follow_bounded(
+            &self.share_settings_path,
+            MAX_SHARE_OR_BACKUP_JSON_BYTES,
+        )
+        .ok()?;
         let val: Value = serde_json::from_str(&text).ok()?;
         val.as_object().cloned()
     }
@@ -786,6 +792,7 @@ impl NvidiaOverlayAdapter {
             .is_err()
         } || ty != REG_BINARY
             || len == 0
+            || len > MAX_NVSPCAPS_REG_BINARY_BYTES
         {
             return None;
         }
@@ -946,8 +953,8 @@ impl NvidiaOverlayAdapter {
     }
 
     fn load_backups(&self) -> Map<String, Value> {
-        if self.backup_path.is_file()
-            && let Ok(text) = std::fs::read_to_string(&self.backup_path)
+        if let Ok(text) =
+            read_to_string_no_follow_bounded(&self.backup_path, MAX_SHARE_OR_BACKUP_JSON_BYTES)
             && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text)
             && obj.get("items").is_some_and(|v| v.is_object())
         {
@@ -963,7 +970,7 @@ impl NvidiaOverlayAdapter {
         if let Some(parent) = Path::new(&self.backup_path).parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            create_dir_all_no_reparse(parent)?;
         }
         write_json_atomic(&self.backup_path, store)
     }
@@ -1175,6 +1182,7 @@ impl NvidiaOverlayAdapter {
         };
         let orig_vks: Vec<u32> = orig_arr
             .iter()
+            .take(6)
             .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
             .collect();
         let orig_hk = entry
@@ -2880,5 +2888,30 @@ mod tests {
             .expect("jis advisory for explicit jis hint");
         assert_eq!(jis_on_en["kind"], "jis_ime");
         assert_eq!(jis_on_en["severity"], "info");
+    }
+
+    #[test]
+    fn nvidia_adapter_rejects_oversized_share_and_backup_json() {
+        let tmp = std::env::temp_dir().join(format!(
+            "gh_hk_conf_oversized_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let share_path = tmp.join("ShareSettings.json");
+        let backup_path = tmp.join("backups.json");
+
+        // > 4 MiB JSON must be ignored cleanly rather than read unbounded into RAM.
+        let mut big = String::from(r#"{"settings":{"shortcuts":{"ToggleHUD":[]}},"pad":""#);
+        big.push_str(&"a".repeat(MAX_SHARE_OR_BACKUP_JSON_BYTES + 128));
+        big.push_str(r#""}"#);
+        std::fs::write(&share_path, big.as_bytes()).unwrap();
+        std::fs::write(&backup_path, big.as_bytes()).unwrap();
+
+        let adapter = NvidiaOverlayAdapter::with_paths(&share_path, &backup_path, false);
+        assert!(adapter.read_share_json().is_none());
+        assert!(adapter.list_backups().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -132,6 +132,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const tabPanels = {
     control: document.getElementById('tab-panel-control'),
     tools: document.getElementById('tab-panel-tools'),
+    wish: document.getElementById('tab-panel-wish'),
     settings: document.getElementById('tab-panel-settings')
   };
   const uipiWarningBanner = document.getElementById('uipi-warning-banner');
@@ -202,7 +203,30 @@ document.addEventListener('DOMContentLoaded', () => {
   const lanClientsText = document.getElementById('lan-clients-text');
   const btnLaunchBorderless = document.getElementById('btn-launch-borderless');
 
-  // Tab 3: Hotkeys & Diagnostics
+  // Tab 3: Paimon.moe Wish Import
+  const wishCachePill = document.getElementById('wish-cache-pill');
+  const wishCacheText = document.getElementById('wish-cache-text');
+  const btnWishRefresh = document.getElementById('btn-wish-refresh');
+  const btnWishImport = document.getElementById('btn-wish-import');
+  const wishStepper = document.getElementById('wish-stepper');
+  const wishStepEls = wishStepper ? Array.from(wishStepper.querySelectorAll('.wish-step[data-wish-step]')) : [];
+  const wishRecoveryRow = document.getElementById('wish-recovery-row');
+  const wishRecoveryText = document.getElementById('wish-recovery-text');
+  const btnWishSwitchGame = document.getElementById('btn-wish-switch-game');
+  const btnWishCopyUrl = document.getElementById('btn-wish-copy-url');
+  const btnWishOpenPaimon = document.getElementById('btn-wish-open-paimon');
+  const selectWishServer = document.getElementById('select-wish-server');
+  const toggleWishAutoSave = document.getElementById('toggle-wish-auto-save');
+  const toggleWishInpageBtn = document.getElementById('toggle-wish-inpage-btn');
+  const btnPaimonWish = document.getElementById('btn-paimon-wish');
+  const btnPaimonTimeline = document.getElementById('btn-paimon-timeline');
+  const btnPaimonAchievement = document.getElementById('btn-paimon-achievement');
+  let wishBusy = false;
+  let wishStatusInFlight = false;
+  let lastWishProbe = null;
+  let wishPrefs = { server: 'auto', autoSave: false, inPageBtn: true };
+
+  // Tab 4: Hotkeys & Diagnostics
   const recorders = {
     sync: {
       box: document.getElementById('rec-box-sync'),
@@ -460,6 +484,12 @@ document.addEventListener('DOMContentLoaded', () => {
       tabCount: cachedTabCount
     });
     renderSavedRoutesSelect();
+    if (!wishBusy && btnWishImport) {
+      setBtnLabel(btnWishImport, t('popup.wish.import_btn'));
+    }
+    if (lastWishProbe) {
+      renderWishCacheStatus(lastWishProbe);
+    }
   }
 
   function showFeedback(text, variant = 'warn', autoHideMs = 0) {
@@ -616,6 +646,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (tabName === 'tools' && currentConnected) {
       refreshRouteStatus();
       if (lanRunning && (!lanInfo || !lanInfo.qr_svg)) fetchLanStatus();
+    }
+    if (tabName === 'wish') {
+      refreshWishCacheStatus();
     }
     if (tabName === 'settings') {
       if (settingsInputMode === 'gp') {
@@ -973,7 +1006,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (window.GHI18n && typeof window.GHI18n.init === 'function') {
       await window.GHI18n.init();
     }
-    const storedPrefs = await readLocalStorage(['gh_compact_ui', 'gh_export_format', 'gh_preferred_provider']);
+    const storedPrefs = await readLocalStorage(['gh_compact_ui', 'gh_export_format', 'gh_preferred_provider', 'gh_paimon_prefs']);
+    if (storedPrefs && storedPrefs.gh_paimon_prefs && typeof storedPrefs.gh_paimon_prefs === 'object') {
+      const p = storedPrefs.gh_paimon_prefs;
+      wishPrefs = {
+        server: ['auto', 'Asia', 'America', 'Europe', 'China'].includes(p.server) ? p.server : 'auto',
+        autoSave: Boolean(p.autoSave),
+        inPageBtn: p.inPageBtn !== false
+      };
+    }
+    if (selectWishServer) selectWishServer.value = wishPrefs.server;
+    if (toggleWishAutoSave) toggleWishAutoSave.checked = wishPrefs.autoSave;
+    if (toggleWishInpageBtn) toggleWishInpageBtn.checked = wishPrefs.inPageBtn;
     if (toggleCompactUi) {
       toggleCompactUi.checked = Boolean(storedPrefs.gh_compact_ui);
     }
@@ -1022,6 +1066,9 @@ document.addEventListener('DOMContentLoaded', () => {
         tabCount: cachedTabCount
       });
       refreshRouteStatus();
+      if (activeTabName === 'wish') {
+        refreshWishCacheStatus();
+      }
     } else {
       applyState({
         connected: false,
@@ -1031,6 +1078,7 @@ document.addEventListener('DOMContentLoaded', () => {
         tabCount: cachedTabCount
       });
       renderRouteCardStatus({ active: false });
+      renderWishCacheStatus({ engineOffline: true });
     }
   }
 
@@ -2792,6 +2840,302 @@ document.addEventListener('DOMContentLoaded', () => {
       showFeedback(t('popup.action.switch_no_game'));
     }
   });
+
+  // Tab 3: Paimon.moe Wish Import Helpers & Handlers
+  function formatWishAge(secs) {
+    if (typeof secs !== 'number' || !Number.isFinite(secs) || secs < 0) return '';
+    if (secs < 60) return t('popup.wish.age_seconds', { n: Math.round(secs) });
+    if (secs < 3600) return t('popup.wish.age_minutes', { n: Math.floor(secs / 60) });
+    return t('popup.wish.age_hours', { n: Math.floor(secs / 3600) });
+  }
+
+  function wishErrorText(code) {
+    switch (code) {
+      case 'engine_offline':
+        return t('popup.wish.err_engine_offline');
+      case 'game_not_found':
+        return t('popup.wish.err_game_not_found');
+      case 'cache_not_found':
+        return t('popup.wish.err_cache_not_found');
+      case 'authkey_expired':
+        return t('popup.wish.err_expired');
+      case 'rate_limited':
+        return t('popup.wish.err_rate_limited');
+      case 'network_error':
+        return t('popup.wish.err_network');
+      default:
+        return t('popup.wish.err_no_url');
+    }
+  }
+
+  function setWishStepper(state, errorStep = null) {
+    const order = ['cache', 'validate', 'paimon'];
+    const activeIdx = state === 'done' ? 99 : order.indexOf(state);
+    for (let i = 0; i < wishStepEls.length; i += 1) {
+      const el = wishStepEls[i];
+      const stepName = el.getAttribute('data-wish-step');
+      el.classList.remove('is-active', 'is-done', 'is-error');
+      if (state === 'idle') continue;
+      if (state === 'done') {
+        el.classList.add('is-done');
+        continue;
+      }
+      if (state === 'error') {
+        const errIdx = order.indexOf(errorStep || 'cache');
+        if (i < errIdx) el.classList.add('is-done');
+        else if (stepName === (errorStep || 'cache')) el.classList.add('is-error');
+        continue;
+      }
+      if (i < activeIdx) el.classList.add('is-done');
+      else if (i === activeIdx) el.classList.add('is-active');
+    }
+  }
+
+  function setWishRecovery(text, opts = {}) {
+    if (!wishRecoveryRow || !wishRecoveryText) return;
+    if (!text) {
+      wishRecoveryRow.hidden = true;
+      wishRecoveryRow.classList.remove('is-error');
+      wishRecoveryText.textContent = '';
+      if (btnWishSwitchGame) btnWishSwitchGame.hidden = true;
+      return;
+    }
+    wishRecoveryRow.hidden = false;
+    wishRecoveryRow.classList.toggle('is-error', Boolean(opts.isError));
+    wishRecoveryText.textContent = text;
+    if (btnWishSwitchGame) {
+      btnWishSwitchGame.hidden = !opts.showSwitchGame;
+    }
+  }
+
+  function renderWishCacheStatus(probe) {
+    lastWishProbe = probe || null;
+    if (!wishCachePill || !wishCacheText) return;
+    wishCachePill.classList.remove('is-ready', 'is-warn', 'is-err');
+    if (!probe || probe.engineOffline) {
+      wishCachePill.classList.add('is-err');
+      wishCacheText.textContent = t('popup.wish.cache_offline');
+      return;
+    }
+    if (probe.cache_found) {
+      wishCachePill.classList.add('is-ready');
+      const age = formatWishAge(probe.cache_age_secs);
+      wishCacheText.textContent = age
+        ? t('popup.wish.cache_ready_age', { age })
+        : t('popup.wish.cache_ready');
+      return;
+    }
+    if (probe.game_found) {
+      wishCachePill.classList.add('is-warn');
+      wishCacheText.textContent = t('popup.wish.cache_need_history');
+      return;
+    }
+    wishCachePill.classList.add('is-warn');
+    wishCacheText.textContent = t('popup.wish.cache_no_game');
+  }
+
+  async function refreshWishCacheStatus() {
+    if (wishStatusInFlight) return;
+    wishStatusInFlight = true;
+    if (btnWishRefresh) btnWishRefresh.classList.add('is-busy');
+    if (wishCacheText && !lastWishProbe) {
+      wishCacheText.textContent = t('popup.wish.cache_checking');
+    }
+    try {
+      const res = await sendBg({
+        kind: 'PAIMON_CACHE_STATUS',
+        serverHint: wishPrefs.server || 'auto'
+      });
+      renderWishCacheStatus(res);
+    } finally {
+      wishStatusInFlight = false;
+      if (btnWishRefresh) btnWishRefresh.classList.remove('is-busy');
+    }
+  }
+
+  function saveWishPrefs() {
+    writeLocalStorage({ gh_paimon_prefs: { ...wishPrefs } });
+  }
+
+  // Firefox MV3 requires calling permissions.request() synchronously inside the user gesture
+  // without awaiting anything beforehand.
+  function requestPaimonOriginPermission() {
+    const origins = ['https://paimon.moe/*'];
+    try {
+      if (typeof browser !== 'undefined' && browser && browser.permissions && typeof browser.permissions.request === 'function') {
+        return Promise.resolve(browser.permissions.request({ origins }))
+          .then(Boolean)
+          .catch(() => false);
+      }
+    } catch (e) {}
+    try {
+      if (typeof chrome !== 'undefined' && chrome.permissions && typeof chrome.permissions.request === 'function') {
+        return new Promise((res) => {
+          try {
+            chrome.permissions.request({ origins }, (granted) => {
+              void (chrome.runtime && chrome.runtime.lastError);
+              res(Boolean(granted));
+            });
+          } catch (e) {
+            res(true);
+          }
+        });
+      }
+    } catch (e) {}
+    return Promise.resolve(true);
+  }
+
+  function setWishActionBusy(isBusy) {
+    wishBusy = isBusy;
+    if (btnWishImport) {
+      btnWishImport.disabled = isBusy;
+      setBtnLabel(btnWishImport, isBusy ? t('popup.wish.importing_btn') : t('popup.wish.import_btn'));
+    }
+    if (btnWishCopyUrl) btnWishCopyUrl.disabled = isBusy;
+  }
+
+  if (btnWishRefresh) {
+    btnWishRefresh.addEventListener('click', () => {
+      refreshWishCacheStatus();
+    });
+  }
+
+  if (selectWishServer) {
+    selectWishServer.addEventListener('change', () => {
+      const val = String(selectWishServer.value || 'auto');
+      wishPrefs.server = ['auto', 'Asia', 'America', 'Europe', 'China'].includes(val) ? val : 'auto';
+      saveWishPrefs();
+      refreshWishCacheStatus();
+    });
+  }
+
+  if (toggleWishAutoSave) {
+    toggleWishAutoSave.addEventListener('change', () => {
+      wishPrefs.autoSave = Boolean(toggleWishAutoSave.checked);
+      saveWishPrefs();
+    });
+  }
+
+  if (toggleWishInpageBtn) {
+    toggleWishInpageBtn.addEventListener('change', () => {
+      wishPrefs.inPageBtn = Boolean(toggleWishInpageBtn.checked);
+      saveWishPrefs();
+    });
+  }
+
+  if (btnWishImport) {
+    btnWishImport.addEventListener('click', async () => {
+      if (wishBusy) return;
+      const permPromise = requestPaimonOriginPermission();
+      setWishActionBusy(true);
+      setWishRecovery('');
+      showFeedback('');
+      setWishStepper('cache');
+
+      const granted = await permPromise;
+      if (!granted) {
+        setWishActionBusy(false);
+        setWishStepper('error', 'paimon');
+        setWishRecovery(t('popup.wish.err_permission'), { isError: true });
+        return;
+      }
+
+      setWishStepper('validate');
+      const res = await sendBg({
+        kind: 'PAIMON_ONE_TAP_IMPORT',
+        serverHint: wishPrefs.server || 'auto',
+        autoSave: Boolean(wishPrefs.autoSave)
+      });
+      setWishActionBusy(false);
+
+      if (!res || !res.ok) {
+        const code = (res && res.error_code) || (res && res.engineOffline ? 'engine_offline' : 'no_wish_url');
+        const errStep = (code === 'authkey_expired' || code === 'rate_limited' || code === 'network_error')
+          ? 'validate'
+          : (code === 'tab_open_failed' || code === 'page_not_ready' || code === 'input_not_found' || code === 'import_btn_not_found'
+              ? 'paimon'
+              : 'cache');
+        setWishStepper('error', errStep);
+        const msg = wishErrorText(code);
+        setWishRecovery(msg, {
+          isError: code === 'engine_offline' || code === 'network_error',
+          showSwitchGame: Boolean(res && res.game_running && code !== 'engine_offline')
+        });
+        showFeedback(msg, 'error', 3600);
+        return;
+      }
+
+      setWishStepper('done');
+      const srv = res.paimon_server || 'Asia';
+      const okMsg = res.auto_save
+        ? t('popup.wish.started_autosave_ok', { server: srv })
+        : t('popup.wish.started_ok', { server: srv });
+      showFeedback(okMsg, 'success', 3600);
+    });
+  }
+
+  if (btnWishCopyUrl) {
+    btnWishCopyUrl.addEventListener('click', async () => {
+      if (wishBusy) return;
+      setWishActionBusy(true);
+      setWishRecovery('');
+      showFeedback('');
+      setWishStepper('validate');
+
+      const res = await sendBg({
+        kind: 'PAIMON_COPY_WISH_URL',
+        serverHint: wishPrefs.server || 'auto'
+      });
+      setWishActionBusy(false);
+
+      if (!res || !res.ok || typeof res.url !== 'string') {
+        const code = (res && res.error_code) || (res && res.engineOffline ? 'engine_offline' : 'no_wish_url');
+        setWishStepper('error', code === 'authkey_expired' || code === 'rate_limited' || code === 'network_error' ? 'validate' : 'cache');
+        const msg = wishErrorText(code);
+        setWishRecovery(msg, {
+          isError: code === 'engine_offline' || code === 'network_error',
+          showSwitchGame: Boolean(res && res.game_running && code !== 'engine_offline')
+        });
+        showFeedback(msg, 'error', 3600);
+        return;
+      }
+
+      const copied = await copyPlainText(res.url);
+      res.url = '';
+      if (copied) {
+        setWishStepper('done');
+        showFeedback(t('popup.wish.copied_ok', { server: res.paimon_server || 'Asia' }), 'success', 3200);
+      } else {
+        setWishStepper('error', 'validate');
+        showFeedback(t('popup.wish.err_no_url'), 'error', 3200);
+      }
+    });
+  }
+
+  if (btnWishSwitchGame) {
+    btnWishSwitchGame.addEventListener('click', async () => {
+      btnWishSwitchGame.disabled = true;
+      const res = await apiRequest('/quick_switch', 'POST', {});
+      btnWishSwitchGame.disabled = false;
+      if (res && res.ok && res.data && res.data.target === 'game') {
+        window.close();
+      } else {
+        showFeedback(t('popup.action.switch_no_game'));
+      }
+    });
+  }
+
+  function bindPaimonShortcut(btn, path) {
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      await sendBg({ kind: 'OPEN_PAIMON_PAGE', path });
+      window.close();
+    });
+  }
+  bindPaimonShortcut(btnWishOpenPaimon, '/wish/import');
+  bindPaimonShortcut(btnPaimonWish, '/wish');
+  bindPaimonShortcut(btnPaimonTimeline, '/timeline');
+  bindPaimonShortcut(btnPaimonAchievement, '/achievement');
 
   btnSaveHotkeys.addEventListener('click', async () => {
     if (activeRecordTarget || activeExtRecord) {

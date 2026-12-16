@@ -3642,21 +3642,39 @@ fn draw_celestial_frame(pm: &mut Pixmap, pad: f32, wf: f32, hf: f32, radius: f32
 
 /// Parses a `/lan_pins` JSON payload into a compact `Vec<RadarPin>` (called ONCE per snapshot,
 /// and skipped completely when Radar is OFF).
+const MAX_RADAR_PAYLOAD_PINS: usize = 10_000;
+const MAX_RADAR_ICON_URLS: usize = 1_024;
+
+fn cap_radar_str(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
 pub fn parse_radar_pins_payload(val: &serde_json::Value) -> (i32, Vec<RadarPin>) {
     let map_id = val
         .get("map_id")
         .and_then(serde_json::Value::as_i64)
         .unwrap_or(2) as i32;
+    if map_id <= 0 {
+        return (map_id, Vec::new());
+    }
     let icon_urls: Vec<Option<String>> = val
         .get("icon_urls")
         .and_then(serde_json::Value::as_array)
         .map(|arr| {
             arr.iter()
+                .take(MAX_RADAR_ICON_URLS)
                 .map(|v| {
                     v.as_str()
                         .map(str::trim)
                         .filter(|s| s.starts_with("https://"))
-                        .map(ToOwned::to_owned)
+                        .map(|s| cap_radar_str(s, 512))
                 })
                 .collect()
         })
@@ -3665,7 +3683,7 @@ pub fn parse_radar_pins_payload(val: &serde_json::Value) -> (i32, Vec<RadarPin>)
         return (map_id, Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len().min(2048));
-    for item in arr {
+    for item in arr.iter().take(MAX_RADAR_PAYLOAD_PINS) {
         let Some(row) = item.as_array() else {
             continue;
         };
@@ -3673,8 +3691,8 @@ pub fn parse_radar_pins_payload(val: &serde_json::Value) -> (i32, Vec<RadarPin>)
             continue;
         }
         let id = match &row[0] {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::String(s) => cap_radar_str(s, 128),
+            serde_json::Value::Number(n) => cap_radar_str(&n.to_string(), 128),
             _ => continue,
         };
         let Some(lat) = row[1].as_f64().filter(|v| v.is_finite()) else {
@@ -3686,9 +3704,11 @@ pub fn parse_radar_pins_payload(val: &serde_json::Value) -> (i32, Vec<RadarPin>)
         let label_id = row[3].as_i64().unwrap_or(0) as i32;
         let floor_id = match &row[4] {
             serde_json::Value::String(s) if !s.trim().is_empty() && s.trim() != "0" => {
-                Some(s.trim().to_owned())
+                Some(cap_radar_str(s.trim(), 64))
             }
-            serde_json::Value::Number(n) if n.as_i64().unwrap_or(0) != 0 => Some(n.to_string()),
+            serde_json::Value::Number(n) if n.as_i64().unwrap_or(0) != 0 => {
+                Some(cap_radar_str(&n.to_string(), 64))
+            }
             _ => None,
         };
         let marked = row[5].as_i64().unwrap_or(0) != 0 || row[5].as_bool().unwrap_or(false);
@@ -3710,7 +3730,7 @@ pub fn parse_radar_pins_payload(val: &serde_json::Value) -> (i32, Vec<RadarPin>)
                 .and_then(|idx| usize::try_from(idx).ok())
                 .and_then(|idx| icon_urls.get(idx).cloned().flatten()),
             Some(serde_json::Value::String(s)) if s.trim().starts_with("https://") => {
-                Some(s.trim().to_owned())
+                Some(cap_radar_str(s.trim(), 512))
             }
             _ => None,
         };

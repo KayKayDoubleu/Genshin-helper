@@ -166,9 +166,17 @@ if ($ExeOnly) {
 }
 
 Write-Host "[5/5] Locating Inno Setup 6 (ISCC.exe)..." -ForegroundColor Cyan
-$RegIscc = @(
+$RegIsccHklm = @(
     "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
-    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
+) | ForEach-Object {
+    if (Test-Path $_) {
+        $loc = (Get-ItemProperty -Path $_ -ErrorAction SilentlyContinue).InstallLocation
+        if ($loc) { Join-Path $loc "ISCC.exe" }
+    }
+}
+
+$RegIsccHkcu = @(
     "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
 ) | ForEach-Object {
     if (Test-Path $_) {
@@ -177,16 +185,27 @@ $RegIscc = @(
     }
 }
 
-$IsccCandidates = @(
-    (Get-Command "iscc.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+$IsccCandidates = @($RegIsccHklm) + @(
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-    "C:\Program Files\Inno Setup 6\ISCC.exe"
-) + $RegIscc | Where-Object { $_ -and (Test-Path $_) }
+    "C:\Program Files\Inno Setup 6\ISCC.exe",
+    (Get-Command "iscc.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
+) + @($RegIsccHkcu) + @(
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+) | Where-Object { $_ -and (Test-Path $_) }
 
 $Iscc = $IsccCandidates | Select-Object -First 1
 if (-not $Iscc) {
-    throw "ISCC.exe (Inno Setup 6) not found. Install Inno Setup 6 to build the Setup executable."
+    throw "ISCC.exe (Inno Setup 6) not found. Install Inno Setup 6.7+ to build the Setup executable."
+}
+
+$IsccProbe = ("" | & $Iscc /O- - 2>&1) -join "`n"
+if ($IsccProbe -notmatch 'Compiler engine version:\s+Inno Setup\s+(\d+\.\d+\.\d+)') {
+    throw "Could not determine Inno Setup compiler version from: $Iscc"
+}
+$IsccVer = [version]$Matches[1]
+$MinIsccVer = [version]::new(6, 7, 0)
+if ($IsccVer -lt $MinIsccVer) {
+    throw "Inno Setup 6.7+ required for RedirectionGuard (found $IsccVer at $Iscc)."
 }
 
 & $Iscc (Join-Path $PSScriptRoot "GenshinHelper.iss")

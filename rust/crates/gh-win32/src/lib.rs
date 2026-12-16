@@ -15,11 +15,13 @@ pub mod hdr_tonemap;
 pub mod hotkey;
 pub mod hotkey_conflicts;
 pub mod locale;
+pub mod peer_auth;
 pub mod runtime;
 pub mod switcher;
 pub mod sys_info;
 pub mod tray;
 pub mod wgc_hdr;
 pub mod win_ocr;
+pub mod wish_cache;
 
 pub use gh_core::traits::{ConflictAdvisor, LocaleProvider, OcrProvider};

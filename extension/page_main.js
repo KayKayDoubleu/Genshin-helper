@@ -3381,6 +3381,7 @@
     function showDiagnosticNoteModal(folderName, hasWorldCoords = true, reason = '', meta = {}) {
         try {
             const fname = (folderName || 'diagnostics').trim();
+            const diagToken = (meta && typeof meta.diagToken === 'string') ? meta.diagToken.trim() : '';
             const zname = (meta && meta.zipName) ? String(meta.zipName).trim() : `${fname}.zip`;
             const summary = (meta && meta.summary && typeof meta.summary === 'object') ? meta.summary : {};
             const now = Date.now();
@@ -3592,9 +3593,10 @@
                     errEl.textContent = '';
                     const md = formatModalDiscordTemplate();
                     await copyTextCompat(md);
+                    const openBody = diagToken ? { folder_name: fname, diag_token: diagToken } : { folder_name: fname };
                     apiRequest('/open_diagnostics', {
                         method: 'POST',
-                        body: { folder_name: fname }
+                        body: openBody
                     })
                     .then(res => {
                         if (res && res.ok) {
@@ -3631,9 +3633,12 @@
                 errEl.textContent = '';
 
                 try {
+                    const saveOnlyBody = diagToken
+                        ? { folder_name: fname, note: noteText, create_zip: false, diag_token: diagToken }
+                        : { folder_name: fname, note: noteText, create_zip: false };
                     const res = await apiRequest('/save_diagnostic_note', {
                         method: 'POST',
-                        body: { folder_name: fname, note: noteText, create_zip: false }
+                        body: saveOnlyBody
                     });
                     if (saveOnlyBtn) {
                         saveOnlyBtn.disabled = false;
@@ -3668,9 +3673,12 @@
                 errEl.textContent = '';
 
                 try {
+                    const saveZipBody = diagToken
+                        ? { folder_name: fname, note: noteText, create_zip: true, diag_token: diagToken }
+                        : { folder_name: fname, note: noteText, create_zip: true };
                     const res = await apiRequest('/save_diagnostic_note', {
                         method: 'POST',
-                        body: { folder_name: fname, note: noteText, create_zip: true }
+                        body: saveZipBody
                     });
                     saveBtn.disabled = false;
                     saveBtn.textContent = tr('page.diag.modal.save');
@@ -3681,9 +3689,12 @@
                         const md = formatModalDiscordTemplate();
                         await copyTextCompat(md);
                         try {
+                            const openZipBody = diagToken
+                                ? { folder_name: fname, ensure_zip: true, diag_token: diagToken }
+                                : { folder_name: fname, ensure_zip: true };
                             await apiRequest('/open_diagnostics', {
                                 method: 'POST',
-                                body: { folder_name: fname, ensure_zip: true }
+                                body: openZipBody
                             });
                         } catch (openErr) {}
                         statusEl.textContent = tr('page.diag.modal.saved_inline', { zip: zname });
@@ -3782,6 +3793,7 @@
             }
             showDiagnosticNoteModal(folderName, Boolean(data.has_world_coords), data.reason || '', {
                 zipName,
+                diagToken: typeof data.diag_token === 'string' ? data.diag_token : '',
                 zipSizeBytes: data.zip_size_bytes || 0,
                 summary: (data.summary && typeof data.summary === 'object') ? data.summary : {}
             });

@@ -220,7 +220,13 @@ async fn main() {
         return;
     }
 
-    let _redirection_trust_enabled = gh_win32::game_settings::enable_redirection_trust_policy();
+    let elevated = gh_win32::game_settings::is_process_elevated();
+    let redirection_trust_enabled = gh_win32::game_settings::enable_redirection_trust_policy();
+    if elevated && !redirection_trust_enabled {
+        tracing::warn!(
+            "[Startup] ProcessRedirectionTrustPolicy unsupported/failed while running elevated; NTFS junction defense relies on userland no-follow checks."
+        );
+    }
     let paths = AppPaths::resolve();
     let config_path = args.config.clone().unwrap_or_else(|| paths.config_path.clone());
     let mut cfg = AppConfig::load_or_create(&config_path);
@@ -303,6 +309,39 @@ async fn main() {
         port: cfg.lan_companion_port,
         ..Default::default()
     }));
+    let self_pid = std::process::id();
+    let server_is_elevated = gh_win32::game_settings::is_process_elevated();
+    let expected_host_exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("GenshinHelperHost.exe")))
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    let peer_inspector: gh_net::sync_server::LoopbackPeerInspector = std::sync::Arc::new(move |pid| {
+        let info = gh_win32::peer_auth::inspect_process_identity(pid)?;
+        let peer_is_sibling_host_exe = match (info.exe_path.as_ref(), expected_host_exe.as_ref()) {
+            (Some(peer_exe), Some(expected)) => {
+                let canon_peer = std::fs::canonicalize(peer_exe).unwrap_or_else(|_| peer_exe.clone());
+                canon_peer == *expected
+                    || peer_exe
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&expected.to_string_lossy())
+            }
+            (Some(peer_exe), None) => peer_exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("GenshinHelperHost.exe")),
+            (None, _) => false,
+        };
+        Some(gh_net::sync_server::LoopbackPeerVerdict {
+            pid,
+            same_pid: pid == self_pid,
+            same_user_sid: info.same_user_sid,
+            is_app_container: info.is_app_container,
+            is_low_integrity: info.is_low_integrity,
+            peer_is_elevated: info.is_elevated,
+            server_is_elevated,
+            peer_is_sibling_host_exe,
+        })
+    });
     let server = SyncServer::new(SyncServerConfig {
         host: DEFAULT_SYNC_HOST.to_owned(),
         port: cfg.ws_port,
@@ -310,6 +349,7 @@ async fn main() {
         config_path: Some(config_path.clone()),
         diagnostics_dir: Some(paths.diagnostics_dir.clone()),
         lan_companion: Some(Arc::clone(&lan_companion)),
+        peer_inspector: Some(peer_inspector),
         ..Default::default()
     });
     server.set_engine_active(!args.standby);
@@ -500,6 +540,7 @@ async fn main() {
         route_state: Mutex::new(RouteState::default()),
         nav_mark_confirm: Mutex::new(NavMarkConfirm::default()),
         last_bcast_active_target_sig: Mutex::new(String::new()),
+        community_download_active: std::sync::atomic::AtomicUsize::new(0),
         tracker: Mutex::new(Some((minimap_tracker, 0.0))),
         locator: Some(locator),
         state_machine: Mutex::new(state_machine),

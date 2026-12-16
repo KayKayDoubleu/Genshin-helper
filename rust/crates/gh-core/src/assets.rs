@@ -3,6 +3,7 @@
 
 use crate::atomic_io;
 use crate::config::HoyolabSyncConfig;
+use crate::npz::NpzArchive;
 use crate::paths::{self, AppPaths};
 use crate::traits::DatasetSyncRunner;
 use crate::{CoreError, CoreResult};
@@ -10,12 +11,13 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use zip::ZipArchive;
+
+const MAX_ASSET_JSON_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
 pub const REQUIRED_ASSETS: [&str; 3] = [
     "multimap_v4.json",
@@ -147,7 +149,7 @@ pub fn resolve_data_dir() -> PathBuf {
 }
 
 pub fn compute_md5(path: &Path) -> CoreResult<String> {
-    let file = File::open(path)?;
+    let file = atomic_io::open_file_no_follow_read(path)?;
     let mut reader = BufReader::with_capacity(1024 * 1024, file);
     let mut hasher = Md5::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -163,10 +165,13 @@ pub fn compute_md5(path: &Path) -> CoreResult<String> {
 }
 
 pub fn validate_asset_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
+    if atomic_io::ensure_no_reparse_in_path(path).is_err() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.is_file() || meta.len() == 0 {
+    if atomic_io::is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() == 0 {
         return false;
     }
 
@@ -178,7 +183,8 @@ pub fn validate_asset_file(path: &Path) -> bool {
 
     match ext.as_str() {
         "json" => {
-            let Ok(bytes) = std::fs::read(path) else {
+            let Ok(bytes) = atomic_io::read_bytes_no_follow_bounded(path, MAX_ASSET_JSON_BYTES)
+            else {
                 return false;
             };
             let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
@@ -190,45 +196,14 @@ pub fn validate_asset_file(path: &Path) -> bool {
                 _ => false,
             }
         }
-        "npz" => {
-            let Ok(file) = File::open(path) else {
-                return false;
-            };
-            let Ok(mut archive) = ZipArchive::new(BufReader::new(file)) else {
-                return false;
-            };
-            if archive.is_empty() {
-                return false;
-            }
-            let mut npy_count = 0usize;
-            for idx in 0..archive.len() {
-                let Ok(mut entry) = archive.by_index(idx) else {
-                    return false;
-                };
-                if entry.is_dir() {
-                    continue;
-                }
-                let Ok(name) = entry.name() else {
-                    return false;
-                };
-                if !name.ends_with(".npy") {
-                    return false;
-                }
-                let mut magic = [0u8; 6];
-                if entry.read_exact(&mut magic).is_err() || &magic != b"\x93NUMPY" {
-                    return false;
-                }
-                npy_count += 1;
-            }
-            npy_count > 0
-        }
+        "npz" => NpzArchive::validate_npz_file(path),
         _ => true,
     }
 }
 
 pub fn read_manifest(data_dir: &Path) -> Option<AssetManifest> {
     let path = data_dir.join(MANIFEST_FILENAME);
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = atomic_io::read_to_string_no_follow_bounded(&path, MAX_MANIFEST_BYTES).ok()?;
     serde_json::from_str::<AssetManifest>(&raw).ok()
 }
 
@@ -238,6 +213,7 @@ pub fn build_manifest(
     optional_assets: &[&str],
     source: &str,
 ) -> CoreResult<AssetManifest> {
+    atomic_io::ensure_no_reparse_in_path(data_dir)?;
     let mut files = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for &name in required_assets.iter().chain(optional_assets.iter()) {
@@ -245,8 +221,11 @@ pub fn build_manifest(
             continue;
         }
         let path = data_dir.join(name);
-        if path.is_file() {
-            let size = std::fs::metadata(&path)?.len();
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && !atomic_io::is_reparse_or_symlink(&meta)
+            && meta.is_file()
+        {
+            let size = meta.len();
             let md5 = compute_md5(&path)?;
             files.insert(name.to_owned(), ManifestEntry { md5, size });
         }
@@ -261,7 +240,7 @@ pub fn build_manifest(
 }
 
 pub fn write_manifest(data_dir: &Path, manifest: &AssetManifest) -> CoreResult<PathBuf> {
-    std::fs::create_dir_all(data_dir)?;
+    atomic_io::create_dir_all_no_reparse(data_dir)?;
     let target = data_dir.join(MANIFEST_FILENAME);
     let mut json = serde_json::to_string_pretty(manifest)?;
     json.push('\n');
@@ -368,6 +347,8 @@ pub fn promote_staged_assets(pairs: &[(PathBuf, PathBuf)]) -> CoreResult<()> {
             Err(err) => return Err(CoreError::Io(err)),
         };
         if had_previous {
+            atomic_io::ensure_no_reparse_in_path(dest)?;
+            atomic_io::ensure_no_reparse_in_path(&previous)?;
             atomic_io::replace_with_retry(
                 dest,
                 &previous,
@@ -376,13 +357,20 @@ pub fn promote_staged_assets(pairs: &[(PathBuf, PathBuf)]) -> CoreResult<()> {
             )?;
         }
 
+        atomic_io::ensure_no_reparse_in_path(staged)?;
+        atomic_io::ensure_no_reparse_in_path(dest)?;
         if let Err(err) = atomic_io::replace_with_retry(
             staged,
             dest,
             atomic_io::DEFAULT_REPLACE_RETRIES,
             atomic_io::DEFAULT_REPLACE_RETRY_DELAY,
         ) {
-            if had_previous && previous.exists() && !dest.exists() {
+            if had_previous
+                && atomic_io::ensure_no_reparse_in_path(&previous).is_ok()
+                && atomic_io::ensure_no_reparse_in_path(dest).is_ok()
+                && previous.exists()
+                && !dest.exists()
+            {
                 let _ = atomic_io::replace_with_retry(
                     &previous,
                     dest,
@@ -392,7 +380,11 @@ pub fn promote_staged_assets(pairs: &[(PathBuf, PathBuf)]) -> CoreResult<()> {
             }
             for rec in promoted.into_iter().rev() {
                 let _ = remove_path(&rec.dest);
-                if rec.had_previous && rec.previous.exists() {
+                if rec.had_previous
+                    && atomic_io::ensure_no_reparse_in_path(&rec.previous).is_ok()
+                    && atomic_io::ensure_no_reparse_in_path(&rec.dest).is_ok()
+                    && rec.previous.exists()
+                {
                     let _ = atomic_io::replace_with_retry(
                         &rec.previous,
                         &rec.dest,
@@ -440,10 +432,14 @@ impl<'a> EnsureDataOptions<'a> {
     }
 }
 
-struct StageDirGuard(PathBuf);
+pub struct StageDirGuard(PathBuf);
 
 impl StageDirGuard {
-    fn create_under(parent: &Path) -> CoreResult<Self> {
+    pub fn create_under(parent: &Path) -> CoreResult<Self> {
+        Self::create_with_prefix(parent, ".genshin_helper_stage")
+    }
+
+    pub fn create_with_prefix(parent: &Path, prefix: &str) -> CoreResult<Self> {
         atomic_io::create_dir_all_no_reparse(parent)?;
         let pid = std::process::id();
         let nanos = SystemTime::now()
@@ -453,7 +449,7 @@ impl StageDirGuard {
         for _ in 0..256 {
             let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
             let nonce = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seq;
-            let candidate = parent.join(format!(".genshin_helper_stage_{pid}_{nonce:016x}"));
+            let candidate = parent.join(format!("{prefix}_{pid}_{nonce:016x}"));
             match std::fs::create_dir(&candidate) {
                 Ok(()) => {
                     let meta = std::fs::symlink_metadata(&candidate)?;
@@ -475,7 +471,7 @@ impl StageDirGuard {
         )))
     }
 
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -593,6 +589,7 @@ pub fn ensure_data_ready(
 }
 
 fn remove_path(path: &Path) -> CoreResult<()> {
+    atomic_io::ensure_no_reparse_in_path(path)?;
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -607,7 +604,7 @@ fn remove_path(path: &Path) -> CoreResult<()> {
     if meta.is_dir() {
         std::fs::remove_dir_all(path)?;
     } else {
-        std::fs::remove_file(path)?;
+        atomic_io::remove_file_no_follow(path)?;
     }
     Ok(())
 }
@@ -640,6 +637,7 @@ fn utc_now_iso8601() -> String {
 mod tests {
     use super::*;
     use crate::npz::{NpyArray, NpzArchive};
+    use std::fs::File;
     use std::io::Write;
     use std::sync::atomic::AtomicUsize;
 

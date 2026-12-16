@@ -42,6 +42,16 @@ const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
 unsafe extern "system" {
     fn GetStdHandle(n_std_handle: u32) -> isize;
     fn SetHandleInformation(h_object: isize, dw_mask: u32, dw_flags: u32) -> i32;
+    fn GetCurrentProcess() -> isize;
+    fn GetCurrentProcessId() -> u32;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+    fn QueryFullProcessImageNameW(
+        h_process: isize,
+        dw_flags: u32,
+        lp_exe_name: *mut u16,
+        lpdw_size: *mut u32,
+    ) -> i32;
+    fn CloseHandle(h_object: isize) -> i32;
     #[cfg(test)]
     fn GetHandleInformation(h_object: isize, lpdw_flags: *mut u32) -> i32;
     #[cfg(test)]
@@ -51,8 +61,35 @@ unsafe extern "system" {
         lp_pipe_attributes: *const std::ffi::c_void,
         n_size: u32,
     ) -> i32;
-    #[cfg(test)]
-    fn CloseHandle(h_object: isize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process_handle: isize, desired_access: u32, token_handle: *mut isize) -> i32;
+    fn GetTokenInformation(
+        token_handle: isize,
+        token_information_class: u32,
+        token_information: *mut std::ffi::c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+    fn IsValidSid(p_sid: *const std::ffi::c_void) -> i32;
+    fn GetLengthSid(p_sid: *const std::ffi::c_void) -> u32;
+    fn EqualSid(p_sid1: *const std::ffi::c_void, p_sid2: *const std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    fn GetExtendedTcpTable(
+        p_tcp_table: *mut std::ffi::c_void,
+        pdw_size: *mut u32,
+        b_order: i32,
+        ul_af: u32,
+        table_class: u32,
+        reserved: u32,
+    ) -> u32;
 }
 
 #[cfg(windows)]
@@ -175,9 +212,270 @@ fn make_error_response(error: String) -> NativeResponse {
     }
 }
 
-fn fetch_firefox_token(port: u16) -> Option<String> {
+fn is_valid_status_response(st: &Value) -> bool {
+    let status_ok = st
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim() == "connected");
+    let has_version = st
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_script_version = st
+        .get("script_version")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    status_ok && has_version && has_script_version
+}
+
+#[cfg(windows)]
+mod win32_peer {
+    use super::*;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER_CLASS: u32 = 1;
+    const AF_INET: u32 = 2;
+    const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
+    const MIB_TCP_STATE_LISTEN: u32 = 2;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MibTcpRowOwnerPid {
+        dw_state: u32,
+        dw_local_addr: u32,
+        dw_local_port: u32,
+        dw_remote_addr: u32,
+        dw_remote_port: u32,
+        dw_owning_pid: u32,
+    }
+
+    struct RawHandleGuard(isize);
+    impl Drop for RawHandleGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 && self.0 != -1 {
+                // SAFETY: `self.0` is an owned Win32 kernel/token handle.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn query_token_user_sid(token: isize) -> Option<Vec<u8>> {
+        let mut needed: u32 = 0;
+        // SAFETY: Queries required buffer size for `TokenUser`.
+        unsafe {
+            let _ = GetTokenInformation(token, TOKEN_USER_CLASS, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 || needed > 16 * 1024 {
+            return None;
+        }
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>()).max(2);
+        let mut buf = vec![0usize; words];
+        let mut actual = 0u32;
+        // SAFETY: `buf` is pointer-aligned and holds at least `needed` bytes.
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TOKEN_USER_CLASS,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<usize>()) as u32,
+                &mut actual,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        // `TOKEN_USER` begins with `SID_AND_ATTRIBUTES { Sid: *const c_void, Attributes: u32 }`.
+        let psid = buf[0] as *const std::ffi::c_void;
+        if psid.is_null() || unsafe { IsValidSid(psid) } == 0 {
+            return None;
+        }
+        let sid_len = unsafe { GetLengthSid(psid) } as usize;
+        if sid_len == 0 || sid_len > 1024 {
+            return None;
+        }
+        let mut sid = vec![0u8; sid_len];
+        // SAFETY: `psid` is valid for `sid_len` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(psid.cast::<u8>(), sid.as_mut_ptr(), sid_len);
+        }
+        Some(sid)
+    }
+
+    fn find_listening_pid_on_loopback(port: u16) -> Option<u32> {
+        let mut size: u32 = 0;
+        // SAFETY: First call queries byte buffer length for TCP table.
+        unsafe {
+            let _ = GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            );
+        }
+        if size < 4 {
+            return None;
+        }
+        let loopback_ne = u32::from_ne_bytes([127, 0, 0, 1]);
+        for _ in 0..3 {
+            let words = (size as usize).div_ceil(4).max(2);
+            let mut buf = vec![0u32; words];
+            // SAFETY: `buf` is 4-byte aligned and sized for `size` bytes.
+            let ret = unsafe {
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    AF_INET,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            };
+            if ret == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if ret != 0 {
+                return None;
+            }
+            let num_entries = buf[0] as usize;
+            let needed_bytes = num_entries
+                .checked_mul(std::mem::size_of::<MibTcpRowOwnerPid>())
+                .and_then(|b| b.checked_add(4))?;
+            if needed_bytes > buf.len() * 4 || num_entries == 0 {
+                return None;
+            }
+            // SAFETY: `buf` holds `dwNumEntries` followed by `num_entries` `MibTcpRowOwnerPid` rows.
+            let rows = unsafe {
+                std::slice::from_raw_parts(
+                    buf.as_ptr().add(1).cast::<MibTcpRowOwnerPid>(),
+                    num_entries,
+                )
+            };
+            for row in rows {
+                if row.dw_state != MIB_TCP_STATE_LISTEN {
+                    continue;
+                }
+                let local_port = u16::from_be((row.dw_local_port & 0xFFFF) as u16);
+                if row.dw_local_addr == loopback_ne && local_port == port && row.dw_owning_pid != 0 {
+                    return Some(row.dw_owning_pid);
+                }
+            }
+            return None;
+        }
+        None
+    }
+
+    pub(super) fn verify_listener_identity(env: &HostEnv) -> bool {
+        let Some(listener_pid) = find_listening_pid_on_loopback(env.port) else {
+            return false;
+        };
+
+        // SAFETY: `GetCurrentProcess()` returns current process pseudo-handle.
+        let mut self_tok: isize = 0;
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut self_tok) } == 0 {
+            return false;
+        }
+        let _self_tok_guard = RawHandleGuard(self_tok);
+        let Some(self_sid) = query_token_user_sid(self_tok) else {
+            return false;
+        };
+
+        // SAFETY: Opening listener process read-only query handle.
+        let proc_h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, listener_pid) };
+        if proc_h == 0 || proc_h == -1 {
+            return false;
+        }
+        let _proc_guard = RawHandleGuard(proc_h);
+
+        let mut peer_tok: isize = 0;
+        if unsafe { OpenProcessToken(proc_h, TOKEN_QUERY, &mut peer_tok) } == 0 {
+            return false;
+        }
+        let _peer_tok_guard = RawHandleGuard(peer_tok);
+        let Some(peer_sid) = query_token_user_sid(peer_tok) else {
+            return false;
+        };
+        // SAFETY: Both SID buffers are verified valid.
+        if unsafe { EqualSid(self_sid.as_ptr().cast(), peer_sid.as_ptr().cast()) } == 0 {
+            return false;
+        }
+
+        if cfg!(test) && listener_pid == unsafe { GetCurrentProcessId() } {
+            return true;
+        }
+
+        let mut path_buf = vec![0u16; 1024];
+        let mut path_len = path_buf.len() as u32;
+        if unsafe {
+            QueryFullProcessImageNameW(proc_h, 0, path_buf.as_mut_ptr(), &mut path_len)
+        } == 0
+            || path_len == 0
+            || path_len as usize > path_buf.len()
+        {
+            return false;
+        }
+        let peer_exe = PathBuf::from(String::from_utf16_lossy(&path_buf[..path_len as usize]));
+        let filename_ok = peer_exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("GenshinHelper.exe"));
+        if !filename_ok {
+            return false;
+        }
+
+        let expected_exe = env.server_exe_override.clone().or_else(|| {
+            env.current_exe
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(|dir| dir.join("GenshinHelper.exe"))
+        });
+        if let Some(expected) = expected_exe
+            && expected.is_file()
+        {
+            if let (Ok(canon_peer), Ok(canon_expected)) =
+                (std::fs::canonicalize(&peer_exe), std::fs::canonicalize(&expected))
+            {
+                return canon_peer == canon_expected;
+            }
+            return peer_exe
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&expected.to_string_lossy());
+        }
+        true
+    }
+}
+
+fn verify_local_listener_peer(env: &HostEnv) -> bool {
+    #[cfg(windows)]
+    {
+        win32_peer::verify_listener_identity(env)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = env;
+        true
+    }
+}
+
+fn query_verified_status(env: &HostEnv, timeout: Duration) -> Option<Value> {
+    if !verify_local_listener_peer(env) {
+        return None;
+    }
+    let st = http_json(env.port, "GET", "/status", None, timeout)?;
+    is_valid_status_response(&st).then_some(st)
+}
+
+fn fetch_firefox_token(env: &HostEnv) -> Option<String> {
+    if !verify_local_listener_peer(env) {
+        return None;
+    }
     let val = http_json(
-        port,
+        env.port,
         "GET",
         "/internal/firefox_token",
         None,
@@ -447,13 +745,7 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
 
     match cmd.as_str() {
         "ping" => {
-            if let Some(st) = http_json(
-                env.port,
-                "GET",
-                "/status",
-                None,
-                Duration::from_millis(800),
-            ) {
+            if let Some(st) = query_verified_status(env, Duration::from_millis(800)) {
                 let engine_active = st
                     .get("engine_active")
                     .and_then(Value::as_bool)
@@ -471,7 +763,7 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
                     started: None,
                     mode: None,
                     acknowledged: None,
-                    firefox_token: fetch_firefox_token(env.port),
+                    firefox_token: fetch_firefox_token(env),
                     error: None,
                 }
             } else {
@@ -490,18 +782,12 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
             }
         }
         "start_server" => {
-            if let Some(st) = http_json(
-                env.port,
-                "GET",
-                "/status",
-                None,
-                Duration::from_millis(800),
-            ) {
+            if let Some(st) = query_verified_status(env, Duration::from_millis(800)) {
                 let engine_active = st
                     .get("engine_active")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let firefox_token = fetch_firefox_token(env.port);
+                let firefox_token = fetch_firefox_token(env);
                 if !engine_active {
                     let wake_body = json!({ "active": true });
                     let _ = http_json(
@@ -547,13 +833,7 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
             let timeout = env.launch_timeout.max(Duration::from_millis(500));
             let deadline = Instant::now() + timeout;
             while Instant::now() < deadline {
-                if let Some(st) = http_json(
-                    env.port,
-                    "GET",
-                    "/status",
-                    None,
-                    Duration::from_millis(600),
-                ) {
+                if let Some(st) = query_verified_status(env, Duration::from_millis(600)) {
                     let engine_active = st
                         .get("engine_active")
                         .and_then(Value::as_bool)
@@ -577,7 +857,7 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
                         started: Some("launched".to_owned()),
                         mode: None,
                         acknowledged: None,
-                        firefox_token: fetch_firefox_token(env.port),
+                        firefox_token: fetch_firefox_token(env),
                         error: None,
                     };
                 }
@@ -596,14 +876,18 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
                 .to_ascii_lowercase();
 
             if mode == "shutdown" {
-                let empty = json!({});
-                let res = http_json(
-                    env.port,
-                    "POST",
-                    "/shutdown",
-                    Some(&empty),
-                    Duration::from_millis(1200),
-                );
+                let res = if verify_local_listener_peer(env) {
+                    let empty = json!({});
+                    http_json(
+                        env.port,
+                        "POST",
+                        "/shutdown",
+                        Some(&empty),
+                        Duration::from_millis(1200),
+                    )
+                } else {
+                    None
+                };
                 return NativeResponse {
                     ok: true,
                     host_version: HOST_VERSION.to_owned(),
@@ -619,13 +903,15 @@ fn handle_command(msg: &serde_json::Map<String, Value>, env: &HostEnv) -> Native
             }
 
             let standby_body = json!({ "active": false });
-            if let Some(res) = http_json(
-                env.port,
-                "POST",
-                "/set_engine_state",
-                Some(&standby_body),
-                Duration::from_millis(1200),
-            ) {
+            if verify_local_listener_peer(env)
+                && let Some(res) = http_json(
+                    env.port,
+                    "POST",
+                    "/set_engine_state",
+                    Some(&standby_body),
+                    Duration::from_millis(1200),
+                )
+            {
                 let engine_active = res
                     .get("engine_active")
                     .and_then(Value::as_bool)
@@ -910,7 +1196,11 @@ mod tests {
                 let first_line = req.lines().next().unwrap_or("");
                 let resp_body = if first_line.starts_with("GET /status") {
                     let active = ea.load(Ordering::SeqCst);
-                    format!(r#"{{"version":"{}","engine_active":{active}}}"#, gh_core::APP_VERSION)
+                    format!(
+                        r#"{{"status":"connected","version":"{}","script_version":"{}","engine_active":{active}}}"#,
+                        gh_core::APP_VERSION,
+                        gh_core::SCRIPT_VERSION
+                    )
                 } else if first_line.starts_with("POST /set_engine_state") {
                     let active = req.contains("true");
                     ea.store(active, Ordering::SeqCst);
@@ -998,7 +1288,11 @@ mod tests {
             }
             // Delay response beyond LOOPBACK_CONNECT_TIMEOUT (250 ms), well inside ping read timeout (800 ms).
             std::thread::sleep(Duration::from_millis(350));
-            let body = format!(r#"{{"version":"{}","engine_active":true}}"#, gh_core::APP_VERSION);
+            let body = format!(
+                r#"{{"status":"connected","version":"{}","script_version":"{}","engine_active":true}}"#,
+                gh_core::APP_VERSION,
+                gh_core::SCRIPT_VERSION
+            );
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -1071,6 +1365,81 @@ mod tests {
         unsafe {
             let _ = CloseHandle(read_h);
             let _ = CloseHandle(write_h);
+        }
+    }
+
+    #[test]
+    fn rejects_spoofed_or_incomplete_status_without_relaying_token_or_suppressing_launch() {
+        assert!(!is_valid_status_response(&json!({})));
+        assert!(!is_valid_status_response(&json!({"status": "connected"})));
+        assert!(!is_valid_status_response(
+            &json!({"status": "evil", "version": gh_core::APP_VERSION, "script_version": gh_core::SCRIPT_VERSION})
+        ));
+        assert!(is_valid_status_response(
+            &json!({"status": "connected", "version": gh_core::APP_VERSION, "script_version": gh_core::SCRIPT_VERSION})
+        ));
+
+        for spoof_body in [
+            r"{}".to_owned(),
+            r#"{"status":"spoofed","version":"1.0","script_version":"1.0"}"#.to_owned(),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let token_requested = Arc::new(AtomicBool::new(false));
+            let token_flag = Arc::clone(&token_requested);
+            let done_flag = Arc::new(AtomicBool::new(false));
+            let done_srv = Arc::clone(&done_flag);
+            let srv = std::thread::spawn(move || {
+                let _ = listener.set_nonblocking(true);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !done_srv.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let body = if first.starts_with("GET /internal/firefox_token") {
+                        token_flag.store(true, Ordering::SeqCst);
+                        r#"{"ok":true,"token":"spoofed_secret"}"#.to_owned()
+                    } else {
+                        spoof_body.clone()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+
+            let env = HostEnv {
+                port,
+                launch_timeout: Duration::from_millis(500),
+                skip_schtasks: true,
+                server_exe_override: Some(PathBuf::from(r"C:\__NonExistent__\GenshinHelper.exe")),
+                current_exe: None,
+            };
+
+            let r_ping = handle_message_bytes(br#"{"cmd":"ping"}"#, &env);
+            assert!(!r_ping.server_running, "spoofed listener must not appear active");
+            assert!(r_ping.firefox_token.is_none(), "must never relay firefox_token");
+            assert!(!token_requested.load(Ordering::SeqCst));
+
+            // start_server must NOT short-circuit to already_active; it attempts launch and fails.
+            let r_start = handle_message_bytes(br#"{"cmd":"start_server"}"#, &env);
+            assert!(!r_start.ok);
+            assert_ne!(r_start.started.as_deref(), Some("already_active"));
+            assert!(r_start.firefox_token.is_none());
+
+            done_flag.store(true, Ordering::SeqCst);
+            let _ = srv.join();
         }
     }
 }

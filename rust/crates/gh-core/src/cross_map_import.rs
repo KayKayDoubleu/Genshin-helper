@@ -21,6 +21,55 @@ use crate::{CoreError, CoreResult};
 
 pub const PERMANENT_MAP_IDS: [i64; 7] = [2, 7, 9, 34, 36, 37, 40];
 
+const MAX_IMPORT_COORD: f64 = 1e7;
+const MAX_GRID_CELL_ITEMS: usize = 64;
+const MAX_SPATIAL_EDGES: usize = 500_000;
+const MAX_IMPORT_ITEMS: usize = 200_000;
+const MAX_RANSAC_HYPOTHESES: usize = 50_000;
+const MAX_WARP_CTRL_PTS: usize = 256;
+
+#[inline]
+fn spatial_grid_cell(x: f64, y: f64, cell: f64) -> Option<(i32, i32)> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !cell.is_finite()
+        || cell <= 0.0
+        || x.abs() > MAX_IMPORT_COORD
+        || y.abs() > MAX_IMPORT_COORD
+    {
+        return None;
+    }
+    let gx = (x / cell).floor();
+    let gy = (y / cell).floor();
+    if !(i32::MIN as f64..=i32::MAX as f64).contains(&gx)
+        || !(i32::MIN as f64..=i32::MAX as f64).contains(&gy)
+    {
+        return None;
+    }
+    Some((gx as i32, gy as i32))
+}
+
+#[inline]
+fn push_grid_bucket<T>(grid: &mut HashMap<(i32, i32), Vec<T>>, key: (i32, i32), val: T) {
+    let bucket = grid.entry(key).or_default();
+    if bucket.len() < MAX_GRID_CELL_ITEMS {
+        bucket.push(val);
+    }
+}
+
+fn subsample_sorted_xy(mut pts: Vec<(f64, f64)>, cap: usize) -> Vec<(f64, f64)> {
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    if pts.len() <= cap {
+        return pts;
+    }
+    if cap <= 1 {
+        return pts.into_iter().take(cap).collect();
+    }
+    (0..cap)
+        .map(|i| pts[(i * (pts.len() - 1)) / (cap - 1)])
+        .collect()
+}
+
 pub fn hoyolab_map_display_name(map_id: i64) -> &'static str {
     match map_id {
         2 => "Teyvat",
@@ -691,9 +740,11 @@ pub fn match_appsample_map_to_hoyolab(
     hoyo_pts: &[HoyolabPointLite],
     already_marked: &HashSet<i64>,
 ) -> MapImportPlan {
-    let map_catalog: Vec<&AppsampleMarkerLite> =
+    let hoyo_pts = &hoyo_pts[..hoyo_pts.len().min(MAX_IMPORT_ITEMS)];
+    let mut map_catalog: Vec<&AppsampleMarkerLite> =
         catalog.iter().filter(|m| m.map_id == map_id).collect();
-    let user_markers: Vec<&AppsampleMarkerLite> = match found_ids {
+    map_catalog.truncate(MAX_IMPORT_ITEMS);
+    let mut user_markers: Vec<&AppsampleMarkerLite> = match found_ids {
         Some(set) => map_catalog
             .iter()
             .copied()
@@ -701,6 +752,7 @@ pub fn match_appsample_map_to_hoyolab(
             .collect(),
         None => map_catalog.clone(),
     };
+    user_markers.truncate(MAX_IMPORT_ITEMS);
 
     let (affines, calibrated_anchors) = refine_appsample_affines(map_id, &map_catalog, hoyo_pts);
     if user_markers.is_empty() || hoyo_pts.is_empty() || affines.is_empty() {
@@ -725,29 +777,35 @@ pub fn match_appsample_map_to_hoyolab(
     let cell = 2.0_f64;
     let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(hoyo_pts.len());
     for (hi, h) in hoyo_pts.iter().enumerate() {
-        let key = ((h.x_pos / cell).floor() as i32, (h.y_pos / cell).floor() as i32);
-        grid.entry(key).or_default().push(hi);
+        if let Some(key) = spatial_grid_cell(h.x_pos, h.y_pos, cell) {
+            push_grid_bucket(&mut grid, key, hi);
+        }
     }
 
     // Build candidate edges within 0.35 px across all regional affines
     let tol = 0.35_f64;
-    let mut edges: Vec<(f64, f64, usize, usize)> = Vec::with_capacity(user_markers.len() * 2);
-    for (li, m) in user_markers.iter().enumerate() {
+    let mut edges: Vec<(f64, f64, usize, usize)> =
+        Vec::with_capacity((user_markers.len() * 2).min(MAX_SPATIAL_EDGES));
+    'edge_loop: for (li, m) in user_markers.iter().enumerate() {
         let app_lid = parse_appsample_label_id(&m.type_code);
         let app_grp = parse_appsample_meta_group(&m.meta);
         for af in &affines {
             let (px, py) = af.apply(m.lng, m.lat);
-            let cx = (px / cell).floor() as i32;
-            let cy = (py / cell).floor() as i32;
+            let Some((cx, cy)) = spatial_grid_cell(px, py, cell) else {
+                continue;
+            };
             for dx in -1..=1 {
                 for dy in -1..=1 {
-                    let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
+                    let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                        continue;
+                    };
+                    let Some(list) = grid.get(&(nx, ny)) else {
                         continue;
                     };
                     for &hi in list {
                         let h = &hoyo_pts[hi];
                         let dist = (h.x_pos - px).hypot(h.y_pos - py);
-                        if dist > tol {
+                        if !dist.is_finite() || dist > tol {
                             continue;
                         }
                         let same_lbl = if app_lid == Some(h.label_id) { 0.0 } else { 10.0 };
@@ -758,6 +816,9 @@ pub fn match_appsample_map_to_hoyolab(
                         };
                         let cost = same_lbl + same_grp + dist;
                         edges.push((cost, dist, li, hi));
+                        if edges.len() >= MAX_SPATIAL_EDGES {
+                            break 'edge_loop;
+                        }
                     }
                 }
             }
@@ -846,22 +907,26 @@ fn match_hoyolab_subset_to_appsample_pairs(
     hoyo_pts: &[HoyolabPointLite],
     target_catalog: &[AppsampleMarkerLite],
 ) -> (usize, usize, MatchedHoyoToAppsample) {
-    let source_pts: Vec<&HoyolabPointLite> = hoyo_pts
+    let hoyo_pts = &hoyo_pts[..hoyo_pts.len().min(MAX_IMPORT_ITEMS)];
+    let mut source_pts: Vec<&HoyolabPointLite> = hoyo_pts
         .iter()
         .filter(|h| source_hoyolab_ids.contains(&h.id))
         .collect();
-    let map_catalog: Vec<&AppsampleMarkerLite> =
+    source_pts.truncate(MAX_IMPORT_ITEMS);
+    let mut map_catalog: Vec<&AppsampleMarkerLite> =
         target_catalog.iter().filter(|m| m.map_id == map_id).collect();
+    map_catalog.truncate(MAX_IMPORT_ITEMS);
     let (affines, calibrated_anchors) = refine_appsample_affines(map_id, &map_catalog, hoyo_pts);
     if source_pts.is_empty() || map_catalog.is_empty() || affines.is_empty() {
         return (source_pts.len(), calibrated_anchors, HashMap::new());
     }
 
-    let markable_targets: Vec<&AppsampleMarkerLite> = map_catalog
+    let mut markable_targets: Vec<&AppsampleMarkerLite> = map_catalog
         .iter()
         .copied()
         .filter(|m| is_appsample_target_markable(m))
         .collect();
+    markable_targets.truncate(MAX_IMPORT_ITEMS);
     if markable_targets.is_empty() {
         return (source_pts.len(), calibrated_anchors, HashMap::new());
     }
@@ -872,25 +937,31 @@ fn match_hoyolab_subset_to_appsample_pairs(
     for (ai, m) in markable_targets.iter().enumerate() {
         for af in &affines {
             let (px, py) = af.apply(m.lng, m.lat);
-            let key = ((px / cell).floor() as i32, (py / cell).floor() as i32);
-            grid.entry(key).or_default().push((ai, px, py));
+            if let Some(key) = spatial_grid_cell(px, py, cell) {
+                push_grid_bucket(&mut grid, key, (ai, px, py));
+            }
         }
     }
 
     let tol = 0.35_f64;
-    let mut edges: Vec<(f64, f64, usize, usize)> = Vec::with_capacity(source_pts.len() * 2);
-    for (si, h) in source_pts.iter().enumerate() {
-        let cx = (h.x_pos / cell).floor() as i32;
-        let cy = (h.y_pos / cell).floor() as i32;
+    let mut edges: Vec<(f64, f64, usize, usize)> =
+        Vec::with_capacity((source_pts.len() * 2).min(MAX_SPATIAL_EDGES));
+    'edge_loop: for (si, h) in source_pts.iter().enumerate() {
+        let Some((cx, cy)) = spatial_grid_cell(h.x_pos, h.y_pos, cell) else {
+            continue;
+        };
         let h_grp = h.point_group_pair();
         for dx in -1..=1 {
             for dy in -1..=1 {
-                let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
+                let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                    continue;
+                };
+                let Some(list) = grid.get(&(nx, ny)) else {
                     continue;
                 };
                 for &(ai, px, py) in list {
                     let dist = (h.x_pos - px).hypot(h.y_pos - py);
-                    if dist > tol {
+                    if !dist.is_finite() || dist > tol {
                         continue;
                     }
                     let m = markable_targets[ai];
@@ -905,6 +976,9 @@ fn match_hoyolab_subset_to_appsample_pairs(
                         1.0
                     };
                     edges.push((same_lbl + same_grp + dist, dist, si, ai));
+                    if edges.len() >= MAX_SPATIAL_EDGES {
+                        break 'edge_loop;
+                    }
                 }
             }
         }
@@ -1010,13 +1084,15 @@ pub fn export_hoyolab_to_appsample_v5(
     raw_targets: Option<&Value>,
     map_id: i64,
 ) -> CoreResult<Value> {
+    let source_pins = &source_pins[..source_pins.len().min(MAX_IMPORT_ITEMS)];
     // Path 1: Live Appsample catalog provided -> 100.000% exact Appsample ID export
     if let Some(raw_t) = raw_targets
         && !raw_t.is_null()
         && let Ok(catalog) = parse_appsample_markers_v5(raw_t)
     {
-        let map_cat: Vec<&AppsampleMarkerLite> =
+        let mut map_cat: Vec<&AppsampleMarkerLite> =
             catalog.iter().filter(|m| m.map_id == map_id).collect();
+        map_cat.truncate(MAX_IMPORT_ITEMS);
         if !map_cat.is_empty() {
             let affines = appsample_seed_affines(map_id);
             if !affines.is_empty() {
@@ -1025,14 +1101,16 @@ pub fn export_hoyolab_to_appsample_v5(
                 for (ai, m) in map_cat.iter().enumerate() {
                     for af in &affines {
                         let (px, py) = af.apply(m.lng, m.lat);
-                        let key = ((px / cell).floor() as i32, (py / cell).floor() as i32);
-                        grid.entry(key).or_default().push((ai, px, py));
+                        if let Some(key) = spatial_grid_cell(px, py, cell) {
+                            push_grid_bucket(&mut grid, key, (ai, px, py));
+                        }
                     }
                 }
                 let mut edges: Vec<(f64, usize, usize)> = Vec::new();
-                for (si, sp) in source_pins.iter().enumerate() {
-                    let cx = (sp.x_pos / cell).floor() as i32;
-                    let cy = (sp.y_pos / cell).floor() as i32;
+                'edge_loop: for (si, sp) in source_pins.iter().enumerate() {
+                    let Some((cx, cy)) = spatial_grid_cell(sp.x_pos, sp.y_pos, cell) else {
+                        continue;
+                    };
                     let sp_grp = sp.point_group.and_then(|g| {
                         sp.floor_id
                             .as_deref()
@@ -1041,12 +1119,16 @@ pub fn export_hoyolab_to_appsample_v5(
                     });
                     for dx in -1..=1 {
                         for dy in -1..=1 {
-                            let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
+                            let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy))
+                            else {
+                                continue;
+                            };
+                            let Some(list) = grid.get(&(nx, ny)) else {
                                 continue;
                             };
                             for &(ai, px, py) in list {
                                 let d = (sp.x_pos - px).hypot(sp.y_pos - py);
-                                if d > 0.35 {
+                                if !d.is_finite() || d > 0.35 {
                                     continue;
                                 }
                                 let m = map_cat[ai];
@@ -1063,6 +1145,9 @@ pub fn export_hoyolab_to_appsample_v5(
                                     1.0
                                 };
                                 edges.push((same_lbl + same_grp + d, si, ai));
+                                if edges.len() >= MAX_SPATIAL_EDGES {
+                                    break 'edge_loop;
+                                }
                             }
                         }
                     }
@@ -1371,20 +1456,40 @@ pub fn calibrate_kongying_scale_free(
 
     let use_stat = k_stat.len() >= 5 && h_stat.len() >= 5;
     let k_use: Vec<(f64, f64)> = if use_stat {
-        k_stat.iter().map(|m| (m.x, m.y)).collect()
+        k_stat
+            .iter()
+            .filter(|m| m.x.is_finite() && m.y.is_finite())
+            .map(|m| (m.x, m.y))
+            .collect()
     } else if k_tp.len() >= 4 && h_tp.len() >= 4 {
-        k_tp.iter().map(|m| (m.x, m.y)).collect()
+        k_tp.iter()
+            .filter(|m| m.x.is_finite() && m.y.is_finite())
+            .map(|m| (m.x, m.y))
+            .collect()
     } else {
-        k_anchors.iter().map(|m| (m.x, m.y)).collect()
+        k_anchors
+            .iter()
+            .filter(|m| m.x.is_finite() && m.y.is_finite())
+            .map(|m| (m.x, m.y))
+            .collect()
     };
     let h_use: Vec<(f64, f64)> = if use_stat {
-        h_stat.iter().map(|p| (p.x_pos, p.y_pos)).collect()
+        h_stat
+            .iter()
+            .filter(|p| p.x_pos.is_finite() && p.y_pos.is_finite())
+            .map(|p| (p.x_pos, p.y_pos))
+            .collect()
     } else if k_tp.len() >= 4 && h_tp.len() >= 4 {
-        h_tp.iter().map(|p| (p.x_pos, p.y_pos)).collect()
+        h_tp.iter()
+            .filter(|p| p.x_pos.is_finite() && p.y_pos.is_finite())
+            .map(|p| (p.x_pos, p.y_pos))
+            .collect()
     } else {
         hoyo_pts
             .iter()
-            .filter(|p| matches!(p.label_id, 2 | 3 | 154))
+            .filter(|p| {
+                matches!(p.label_id, 2 | 3 | 154) && p.x_pos.is_finite() && p.y_pos.is_finite()
+            })
             .map(|p| (p.x_pos, p.y_pos))
             .collect()
     };
@@ -1393,25 +1498,19 @@ pub fn calibrate_kongying_scale_free(
         return None;
     }
 
-    let mut k_sorted = k_use.clone();
-    k_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let k_pick: Vec<(f64, f64)> = if k_sorted.len() <= 25 {
-        k_sorted
-    } else {
-        (0..25)
-            .map(|i| k_sorted[(i * (k_sorted.len() - 1)) / 24])
-            .collect()
-    };
+    let k_pick = subsample_sorted_xy(k_use, 25);
+    let h_use = subsample_sorted_xy(h_use, 25);
 
     let mut best_model: Option<Affine2D> = None;
     let mut best_inliers = 0_usize;
     let early_stop = ((k_pick.len() as f64) * 0.85).ceil() as usize;
+    let mut hypotheses = 0_usize;
 
     'outer: for i in 0..k_pick.len() {
         for j in (i + 1)..k_pick.len() {
             let dkx = k_pick[j].0 - k_pick[i].0;
             let dky = k_pick[j].1 - k_pick[i].1;
-            if dkx.abs() < 150.0 || dky.abs() < 150.0 {
+            if !dkx.is_finite() || !dky.is_finite() || dkx.abs() < 150.0 || dky.abs() < 150.0 {
                 continue;
             }
             for a in 0..h_use.len() {
@@ -1419,9 +1518,13 @@ pub fn calibrate_kongying_scale_free(
                     if a == b {
                         continue;
                     }
+                    hypotheses += 1;
+                    if hypotheses > MAX_RANSAC_HYPOTHESES {
+                        break 'outer;
+                    }
                     let ax = (h_use[b].0 - h_use[a].0) / dkx;
                     let cy = (h_use[b].1 - h_use[a].1) / dky;
-                    if !(0.15..=5.0).contains(&ax) {
+                    if !(0.15..=5.0).contains(&ax) || !cy.is_finite() {
                         continue;
                     }
                     if (ax - cy.abs()).abs() / ax > 0.05 {
@@ -1429,6 +1532,9 @@ pub fn calibrate_kongying_scale_free(
                     }
                     let bx = h_use[a].0 - ax * k_pick[i].0;
                     let dy = h_use[a].1 - cy * k_pick[i].1;
+                    if !bx.is_finite() || !dy.is_finite() {
+                        continue;
+                    }
                     let mut inl = 0_usize;
                     for &(kx, ky) in &k_pick {
                         let px = ax * kx + bx;
@@ -1522,7 +1628,10 @@ fn solve_optimal_bipartite(
 ) -> Vec<(usize, usize, f64, f64)> {
     let mut adj_l: Vec<Vec<usize>> = vec![Vec::new(); n_left];
     let mut adj_r: Vec<Vec<usize>> = vec![Vec::new(); n_right];
-    for (ei, &(_, _, li, ri)) in edges.iter().enumerate() {
+    for (ei, &(cost, raw_d, li, ri)) in edges.iter().enumerate() {
+        if li >= n_left || ri >= n_right || !cost.is_finite() || !raw_d.is_finite() || cost >= 1e11 {
+            continue;
+        }
         adj_l[li].push(ei);
         adj_r[ri].push(ei);
     }
@@ -1623,7 +1732,14 @@ fn solve_optimal_bipartite(
             let mut j0 = 0_usize;
             let mut minv = vec![f64::INFINITY; n_cols + 1];
             let mut used = vec![false; n_cols + 1];
+            let mut iters = 0_usize;
+            let max_iters = n_cols + 2;
+            let mut augmented = false;
             loop {
+                iters += 1;
+                if iters > max_iters {
+                    break;
+                }
                 used[j0] = true;
                 let i0 = p[j0];
                 let mut delta = f64::INFINITY;
@@ -1633,7 +1749,7 @@ fn solve_optimal_bipartite(
                         continue;
                     }
                     let cur = cost_mat[i0 - 1][j - 1] - u[i0] - v[j];
-                    if cur < minv[j] {
+                    if cur.is_finite() && cur < minv[j] {
                         minv[j] = cur;
                         way[j] = j0;
                     }
@@ -1642,25 +1758,31 @@ fn solve_optimal_bipartite(
                         j1 = j;
                     }
                 }
+                if !delta.is_finite() || j1 == 0 {
+                    break;
+                }
                 for j in 0..=n_cols {
                     if used[j] {
                         u[p[j]] += delta;
                         v[j] -= delta;
-                    } else {
+                    } else if minv[j].is_finite() {
                         minv[j] -= delta;
                     }
                 }
                 j0 = j1;
                 if p[j0] == 0 {
+                    augmented = true;
                     break;
                 }
             }
-            loop {
-                let j1 = way[j0];
-                p[j0] = p[j1];
-                j0 = j1;
-                if j0 == 0 {
-                    break;
+            if augmented {
+                loop {
+                    let j1 = way[j0];
+                    p[j0] = p[j1];
+                    j0 = j1;
+                    if j0 == 0 {
+                        break;
+                    }
                 }
             }
         }
@@ -1694,22 +1816,29 @@ fn build_spatial_edges<F>(
 where
     F: Fn(&KongyingMarkerLite, &HoyolabPointLite) -> bool,
 {
+    let k_sub = &k_sub[..k_sub.len().min(MAX_IMPORT_ITEMS)];
+    let h_sub = &h_sub[..h_sub.len().min(MAX_IMPORT_ITEMS)];
     let cell = max_dist.max(15.0);
     let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(h_sub.len());
     for (hi, h) in h_sub.iter().enumerate() {
-        let key = ((h.x_pos / cell).floor() as i32, (h.y_pos / cell).floor() as i32);
-        grid.entry(key).or_default().push(hi);
+        if let Some(key) = spatial_grid_cell(h.x_pos, h.y_pos, cell) {
+            push_grid_bucket(&mut grid, key, hi);
+        }
     }
 
     let mut edges = Vec::new();
     let mut d1 = vec![f64::INFINITY; k_sub.len()];
     let mut d2 = vec![f64::INFINITY; k_sub.len()];
-    for (ki, k) in k_sub.iter().enumerate() {
-        let cx = (k.px / cell).floor() as i32;
-        let cy = (k.py / cell).floor() as i32;
+    'edge_loop: for (ki, k) in k_sub.iter().enumerate() {
+        let Some((cx, cy)) = spatial_grid_cell(k.px, k.py, cell) else {
+            continue;
+        };
         for dx in -1..=1 {
             for dy in -1..=1 {
-                let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
+                let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                    continue;
+                };
+                let Some(list) = grid.get(&(nx, ny)) else {
                     continue;
                 };
                 for &hi in list {
@@ -1718,7 +1847,7 @@ where
                         continue;
                     }
                     let raw_d = (h.x_pos - k.px).hypot(h.y_pos - k.py);
-                    if raw_d > max_dist {
+                    if !raw_d.is_finite() || raw_d > max_dist {
                         continue;
                     }
                     if raw_d < d1[ki] {
@@ -1732,6 +1861,9 @@ where
                         cost += floor_pen;
                     }
                     edges.push((cost, raw_d, ki, hi));
+                    if edges.len() >= MAX_SPATIAL_EDGES {
+                        break 'edge_loop;
+                    }
                 }
             }
         }
@@ -1820,11 +1952,17 @@ fn build_kongying_warp(
             let mm = solve_optimal_bipartite(k_refs.len(), h_sub.len(), &edges);
             let w0 = if g.ends_with("culus") { 1.5 } else { 0.7 };
             for (ki, hi, dist, _) in mm {
+                if ctrl_pts.len() >= MAX_WARP_CTRL_PTS {
+                    break;
+                }
                 if dist <= 18.0 {
                     let kp = k_refs[ki];
                     let hp = h_sub[hi];
                     ctrl_pts.push((kp.px, kp.py, hp.x_pos - kp.px, hp.y_pos - kp.py, w0));
                 }
+            }
+            if ctrl_pts.len() >= MAX_WARP_CTRL_PTS {
+                break;
             }
         }
     }
@@ -1873,22 +2011,29 @@ fn build_spatial_edges_h2k<F>(
 where
     F: Fn(&HoyolabPointLite, &KongyingMarkerLite) -> bool,
 {
+    let h_sub = &h_sub[..h_sub.len().min(MAX_IMPORT_ITEMS)];
+    let k_sub = &k_sub[..k_sub.len().min(MAX_IMPORT_ITEMS)];
     let cell = max_dist.max(15.0);
     let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(k_sub.len());
     for (ki, k) in k_sub.iter().enumerate() {
-        let key = ((k.px / cell).floor() as i32, (k.py / cell).floor() as i32);
-        grid.entry(key).or_default().push(ki);
+        if let Some(key) = spatial_grid_cell(k.px, k.py, cell) {
+            push_grid_bucket(&mut grid, key, ki);
+        }
     }
 
     let mut edges = Vec::new();
     let mut d1 = vec![f64::INFINITY; h_sub.len()];
     let mut d2 = vec![f64::INFINITY; h_sub.len()];
-    for (hi, h) in h_sub.iter().enumerate() {
-        let cx = (h.x_pos / cell).floor() as i32;
-        let cy = (h.y_pos / cell).floor() as i32;
+    'edge_loop: for (hi, h) in h_sub.iter().enumerate() {
+        let Some((cx, cy)) = spatial_grid_cell(h.x_pos, h.y_pos, cell) else {
+            continue;
+        };
         for dx in -1..=1 {
             for dy in -1..=1 {
-                let Some(list) = grid.get(&(cx + dx, cy + dy)) else {
+                let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                    continue;
+                };
+                let Some(list) = grid.get(&(nx, ny)) else {
                     continue;
                 };
                 for &ki in list {
@@ -1897,7 +2042,7 @@ where
                         continue;
                     }
                     let raw_d = (k.px - h.x_pos).hypot(k.py - h.y_pos);
-                    if raw_d > max_dist {
+                    if !raw_d.is_finite() || raw_d > max_dist {
                         continue;
                     }
                     if raw_d < d1[hi] {
@@ -1911,6 +2056,9 @@ where
                         cost += floor_pen;
                     }
                     edges.push((cost, raw_d, hi, ki));
+                    if edges.len() >= MAX_SPATIAL_EDGES {
+                        break 'edge_loop;
+                    }
                 }
             }
         }
@@ -3229,5 +3377,109 @@ mod tests {
         );
         assert!(k2a_dup.high_ids.is_empty());
         assert_eq!(k2a_dup.already_marked_count, 1);
+    }
+
+    #[test]
+    fn wave3_colocated_appsample_extreme_coords_nan_hungarian_and_large_ransac() {
+        // 1. Extreme 1e15 coords + colocated Appsample bucket cap never panic or OOM
+        let aff = appsample_seed_affines(7)[0];
+        let (lng, lat) = aff.inverse_apply(100.0, 200.0);
+        let mut catalog: Vec<AppsampleMarkerLite> = (0..500)
+            .map(|i| AppsampleMarkerLite {
+                id: 10_000 + i,
+                type_code: "o17".into(),
+                map_id: 7,
+                level: 5,
+                lng,
+                lat,
+                meta: String::new(),
+            })
+            .collect();
+        catalog.push(AppsampleMarkerLite {
+            id: 99_999,
+            type_code: "o17".into(),
+            map_id: 7,
+            level: 5,
+            lng: 1e15,
+            lat: f64::NAN,
+            meta: String::new(),
+        });
+        let hoyo: Vec<HoyolabPointLite> = (0..500)
+            .map(|i| HoyolabPointLite {
+                id: 20_000 + i,
+                label_id: 17,
+                x_pos: 100.0,
+                y_pos: 200.0,
+                group_id: None,
+                floor_id: None,
+                label_name: "Common Chest".into(),
+                is_puzzle_chest: false,
+            })
+            .chain(std::iter::once(HoyolabPointLite {
+                id: 99_998,
+                label_id: 17,
+                x_pos: 1e15,
+                y_pos: f64::INFINITY,
+                group_id: None,
+                floor_id: None,
+                label_name: "Common Chest".into(),
+                is_puzzle_chest: false,
+            }))
+            .collect();
+        let plan = match_appsample_map_to_hoyolab(7, &catalog, None, &hoyo, &HashSet::new());
+        assert!(plan.exact_ids.len() <= MAX_GRID_CELL_ITEMS);
+
+        // 2. NaN/out-of-bounds Hungarian edges never panic or loop
+        let bad_edges = vec![
+            (f64::NAN, 1.0, 0, 0),
+            (1e12, 1.0, 0, 1),
+            (2.0, 2.0, 1, 1),
+            (1.0, 1.0, 99, 0),
+        ];
+        let matched = solve_optimal_bipartite(2, 2, &bad_edges);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].0, 1);
+
+        // 3. Large h_use RANSAC stays fast via dual k_pick/h_use subsampling
+        let true_af = Affine2D {
+            ax: 1.0,
+            bx: 10.0,
+            cy: 1.0,
+            dy: 20.0,
+        };
+        let mut ky_anchors = Vec::new();
+        let mut h_large = Vec::new();
+        for i in 0..400 {
+            let kx = (i as f64) * 30.0 - 5000.0;
+            let ky = ((i * 17) % 1000) as f64 - 500.0;
+            let (hx, hy) = true_af.apply(kx, ky);
+            ky_anchors.push(KongyingMarkerLite {
+                id: 30_000 + i,
+                title: "传送锚点".into(),
+                x: kx,
+                y: ky,
+                map_id: 7,
+                area_code: String::new(),
+                primary_group: "Teleport".into(),
+                all_groups: vec!["Teleport".into()],
+                item_names: "传送锚点".into(),
+                is_underground: false,
+            });
+            h_large.push(HoyolabPointLite {
+                id: 40_000 + i,
+                label_id: 3,
+                x_pos: hx,
+                y_pos: hy,
+                group_id: None,
+                floor_id: None,
+                label_name: "Teleport Waypoint".into(),
+                is_puzzle_chest: false,
+            });
+        }
+        let anchor_refs: Vec<&KongyingMarkerLite> = ky_anchors.iter().collect();
+        let t0 = std::time::Instant::now();
+        let cal = calibrate_kongying_scale_free(&anchor_refs, &h_large);
+        assert!(cal.is_some());
+        assert!(t0.elapsed().as_secs_f64() < 1.5, "RANSAC took {:?}", t0.elapsed());
     }
 }

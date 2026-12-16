@@ -33,17 +33,23 @@ use std::net::Ipv4Addr;
 #[cfg(not(windows))]
 use std::net::UdpSocket;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
-use tokio::net::TcpListener;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 pub const MAX_HTTP_BODY_BYTES: usize = 32 * 1024;
 pub const MAX_WS_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const SLOW_CLIENT_BUFFER_LIMIT_BYTES: usize = 256 * 1024;
 const MAX_REMOTE_TILE_BYTES: usize = 1_000_000;
+const MAX_LAN_HEADER_BYTES: usize = 16 * 1024;
+const DEFAULT_LAN_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PIN_FAILURE_IPS: usize = 256;
 pub const PIN_MAX_FAILURES: usize = 5;
 pub const PIN_WINDOW_SECS: f64 = 60.0;
 
@@ -981,8 +987,11 @@ struct LanInner {
     map_assets: RwLock<Option<LanMapAssets>>,
     #[cfg(test)]
     tile_base_override: RwLock<Option<String>>,
+    #[cfg(test)]
+    header_timeout_override: RwLock<Option<Duration>>,
     http_client: reqwest::Client,
-    icon_fetch_sem: Arc<tokio::sync::Semaphore>,
+    icon_fetch_sem: Arc<Semaphore>,
+    ws_cb_sem: Arc<Semaphore>,
     pins_snapshot: RwLock<Option<Arc<String>>>,
     pins_rev: AtomicU64,
     pins_rev_tx: watch::Sender<u64>,
@@ -1024,11 +1033,12 @@ impl LanCompanionServer {
             }
         });
         let http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(8))
             .user_agent(DEFAULT_USER_AGENT)
             .redirect(tile_redirect)
             .build()
-            .unwrap_or_default();
+            .expect("lan companion http client build failed");
 
         Self {
             inner: Arc::new(LanInner {
@@ -1063,8 +1073,11 @@ impl LanCompanionServer {
                 map_assets: RwLock::new(None),
                 #[cfg(test)]
                 tile_base_override: RwLock::new(None),
+                #[cfg(test)]
+                header_timeout_override: RwLock::new(None),
                 http_client,
-                icon_fetch_sem: Arc::new(tokio::sync::Semaphore::new(8)),
+                icon_fetch_sem: Arc::new(Semaphore::new(8)),
+                ws_cb_sem: Arc::new(Semaphore::new(8)),
                 pins_snapshot: RwLock::new(None),
                 pins_rev: AtomicU64::new(0),
                 pins_rev_tx,
@@ -1088,6 +1101,15 @@ impl LanCompanionServer {
             .tile_base_override
             .write()
             .expect("tile_base_override lock poisoned") = Some(base.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_header_timeout_for_test(&self, timeout: Duration) {
+        *self
+            .inner
+            .header_timeout_override
+            .write()
+            .expect("header_timeout_override lock poisoned") = Some(timeout);
     }
 
     pub fn update_pins_snapshot(&self, payload: Value) -> u64 {
@@ -1311,9 +1333,27 @@ impl LanCompanionServer {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let rt_handle = tokio::runtime::Handle::current();
 
+        #[cfg(test)]
+        let header_timeout = self
+            .inner
+            .header_timeout_override
+            .read()
+            .expect("header_timeout_override lock poisoned")
+            .unwrap_or(DEFAULT_LAN_HEADER_TIMEOUT);
+        #[cfg(not(test))]
+        let header_timeout = DEFAULT_LAN_HEADER_TIMEOUT;
+
+        let max_conns = (self.inner.max_clients.saturating_mul(4)).clamp(32, 64);
+        let bounded_listener = BoundedLanListener::new(
+            listener,
+            shutdown_tx.subscribe(),
+            max_conns,
+            header_timeout,
+        );
+
         let app = build_router(Arc::clone(&self.inner));
-        let make_svc = app.into_make_service_with_connect_info::<SocketAddr>();
-        let server = axum::serve(listener, make_svc).with_graceful_shutdown(async move {
+        let make_svc = app.into_make_service_with_connect_info::<LanPeerAddr>();
+        let server = axum::serve(bounded_listener, make_svc).with_graceful_shutdown(async move {
             while !*shutdown_rx.borrow() {
                 if shutdown_rx.changed().await.is_err() {
                     break;
@@ -1381,6 +1421,7 @@ impl LanCompanionServer {
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
+                    .max_blocking_threads(16)
                     .enable_all()
                     .build()
                 {
@@ -1759,6 +1800,223 @@ async fn handle_root() -> Response {
     resp
 }
 
+struct LanPrefixedStream {
+    prefix: Vec<u8>,
+    prefix_pos: usize,
+    inner: TcpStream,
+    _conn_permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for LanPrefixedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.prefix_pos < self.prefix.len() {
+            let avail = &self.prefix[self.prefix_pos..];
+            let to_copy = avail.len().min(buf.remaining());
+            buf.put_slice(&avail[..to_copy]);
+            self.prefix_pos += to_copy;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for LanPrefixedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
+async fn pre_read_lan_http_head(
+    mut stream: TcpStream,
+    permit: OwnedSemaphorePermit,
+    header_timeout: Duration,
+) -> Option<LanPrefixedStream> {
+    let mut prefix = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let deadline = tokio::time::Instant::now() + header_timeout;
+
+    loop {
+        if let Some(end_pos) = prefix.windows(4).position(|w| w == b"\r\n\r\n") {
+            if end_pos + 4 > MAX_LAN_HEADER_BYTES {
+                const TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                let _ = stream.write_all(TOO_LARGE).await;
+                let _ = stream.shutdown().await;
+                return None;
+            }
+            return Some(LanPrefixedStream {
+                prefix,
+                prefix_pos: 0,
+                inner: stream,
+                _conn_permit: permit,
+            });
+        }
+        if prefix.len() >= MAX_LAN_HEADER_BYTES {
+            const TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            let _ = stream.write_all(TOO_LARGE).await;
+            let _ = stream.shutdown().await;
+            return None;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            const TIMEOUT: &[u8] =
+                b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            let _ = stream.write_all(TIMEOUT).await;
+            let _ = stream.shutdown().await;
+            return None;
+        }
+        match tokio::time::timeout(deadline - now, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => return None,
+            Err(_) => {
+                const TIMEOUT: &[u8] =
+                    b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                let _ = stream.write_all(TIMEOUT).await;
+                let _ = stream.shutdown().await;
+                return None;
+            }
+            Ok(Ok(n)) => prefix.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+struct BoundedLanListener {
+    local_addr: SocketAddr,
+    rx: mpsc::Receiver<(LanPrefixedStream, SocketAddr)>,
+}
+
+impl BoundedLanListener {
+    fn new(
+        listener: TcpListener,
+        mut shutdown_rx: watch::Receiver<bool>,
+        max_conns: usize,
+        header_timeout: Duration,
+    ) -> Self {
+        let local_addr = listener
+            .local_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 0)));
+        let cap = max_conns.max(1);
+        let conn_sem = Arc::new(Semaphore::new(cap));
+        let (tx, rx) = mpsc::channel::<(LanPrefixedStream, SocketAddr)>(cap);
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    res = shutdown_rx.changed() => {
+                        if res.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, addr)) = accepted else {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            continue;
+                        };
+                        let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                            let _ = stream.shutdown().await;
+                            drop(stream);
+                            continue;
+                        };
+                        let tx_conn = tx.clone();
+                        tokio::spawn(async move {
+                            if let Some(prefixed) =
+                                pre_read_lan_http_head(stream, permit, header_timeout).await
+                            {
+                                let _ = tx_conn.send((prefixed, addr)).await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        Self { local_addr, rx }
+    }
+}
+
+impl axum::serve::Listener for BoundedLanListener {
+    type Io = LanPrefixedStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.rx.recv().await {
+            Some(pair) => pair,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(self.local_addr)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LanPeerAddr(SocketAddr);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, BoundedLanListener>>
+    for LanPeerAddr
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, BoundedLanListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+fn sweep_and_cap_pin_failures(
+    map: &mut HashMap<String, VecDeque<Instant>>,
+    now: Instant,
+    window: Duration,
+) {
+    map.retain(|_, bucket| {
+        while let Some(&front) = bucket.front() {
+            if now.saturating_duration_since(front) > window {
+                bucket.pop_front();
+            } else {
+                break;
+            }
+        }
+        !bucket.is_empty()
+    });
+    while map.len() > MAX_PIN_FAILURE_IPS {
+        let oldest_ip = map
+            .iter()
+            .min_by_key(|(_, b)| b.back().copied())
+            .map(|(ip, _)| ip.clone());
+        match oldest_ip {
+            Some(ip) => {
+                map.remove(&ip);
+            }
+            None => break,
+        }
+    }
+}
+
 fn check_pin_rate_limit(inner: &LanInner, peer_ip: &str) -> bool {
     let now = Instant::now();
     let window = Duration::from_secs_f64(PIN_WINDOW_SECS);
@@ -1766,16 +2024,10 @@ fn check_pin_rate_limit(inner: &LanInner, peer_ip: &str) -> bool {
         .pin_failures
         .lock()
         .expect("pin_failures lock poisoned");
-    let Some(bucket) = map.get_mut(peer_ip) else {
+    sweep_and_cap_pin_failures(&mut map, now, window);
+    let Some(bucket) = map.get(peer_ip) else {
         return true;
     };
-    while let Some(&front) = bucket.front() {
-        if now.saturating_duration_since(front) > window {
-            bucket.pop_front();
-        } else {
-            break;
-        }
-    }
     bucket.len() < PIN_MAX_FAILURES
 }
 
@@ -1786,20 +2038,15 @@ fn record_pin_failure(inner: &LanInner, peer_ip: &str) {
         .pin_failures
         .lock()
         .expect("pin_failures lock poisoned");
+    sweep_and_cap_pin_failures(&mut map, now, window);
     let bucket = map
         .entry(peer_ip.to_owned())
         .or_insert_with(|| VecDeque::with_capacity(10));
-    while let Some(&front) = bucket.front() {
-        if now.saturating_duration_since(front) > window {
-            bucket.pop_front();
-        } else {
-            break;
-        }
-    }
     if bucket.len() >= 10 {
         bucket.pop_front();
     }
     bucket.push_back(now);
+    sweep_and_cap_pin_failures(&mut map, now, window);
 }
 
 fn is_same_host_origin_or_absent(headers: &HeaderMap) -> bool {
@@ -1853,7 +2100,7 @@ fn is_same_host_origin_or_absent(headers: &HeaderMap) -> bool {
 
 async fn handle_auth_pin(
     State(inner): State<Arc<LanInner>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(LanPeerAddr(addr)): ConnectInfo<LanPeerAddr>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -2199,6 +2446,21 @@ async fn handle_api_tile(
     image_response(raw, "private, max-age=86400")
 }
 
+async fn acquire_upstream_permit(inner: &LanInner) -> Result<OwnedSemaphorePermit, Box<Response>> {
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        Arc::clone(&inner.icon_fetch_sem).acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(Box::new(text_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Too many concurrent upstream asset requests",
+        ))),
+    }
+}
+
 async fn handle_api_ug_overlay(
     State(inner): State<Arc<LanInner>>,
     AxumPath((map_id, group_id, floor_id)): AxumPath<(i32, i32, i32)>,
@@ -2215,6 +2477,10 @@ async fn handle_api_ug_overlay(
         .clone();
     let Some(assets) = assets else {
         return text_response(StatusCode::NOT_FOUND, "Overlay assets unavailable");
+    };
+    let _permit = match acquire_upstream_permit(&inner).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
     };
     let floor_spec = format!("{group_id}:{floor_id}");
     let bytes_opt = tokio::task::spawn_blocking(move || {
@@ -2248,6 +2514,10 @@ async fn handle_api_icon(
         .clone();
     let Some(assets) = assets else {
         return text_response(StatusCode::NOT_FOUND, "Icon assets unavailable");
+    };
+    let _permit = match acquire_upstream_permit(&inner).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
     };
 
     let bytes_opt = tokio::task::spawn_blocking(move || {
@@ -2291,16 +2561,9 @@ async fn handle_api_icon_url(
         return text_response(StatusCode::NOT_FOUND, "Icon assets unavailable");
     };
 
-    let Ok(Ok(_permit)) = tokio::time::timeout(
-        Duration::from_secs(2),
-        Arc::clone(&inner.icon_fetch_sem).acquire_owned(),
-    )
-    .await
-    else {
-        return text_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Too many concurrent icon requests",
-        );
+    let _permit = match acquire_upstream_permit(&inner).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
     };
 
     let bytes_opt = tokio::task::spawn_blocking(move || {
@@ -2335,6 +2598,10 @@ async fn handle_api_marker_asset(
         .clone();
     let Some(assets) = assets else {
         return text_response(StatusCode::NOT_FOUND, "Icon assets unavailable");
+    };
+    let _permit = match acquire_upstream_permit(&inner).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
     };
 
     let bytes_opt = tokio::task::spawn_blocking(move || {
@@ -2372,6 +2639,10 @@ async fn handle_api_pin_guide(
         .clone();
     let Some(assets) = assets else {
         return text_response(StatusCode::NOT_FOUND, "Guide fetcher unavailable");
+    };
+    let _permit = match acquire_upstream_permit(&inner).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
     };
     let map_id = query
         .get("map_id")
@@ -2428,6 +2699,10 @@ async fn handle_api_pin_guide_img(
     let Some(assets) = assets else {
         return text_response(StatusCode::NOT_FOUND, "Guide fetcher unavailable");
     };
+    let _permit = match acquire_upstream_permit(&inner).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
     let map_id = query
         .get("map_id")
         .and_then(|s| s.trim().parse::<i32>().ok())
@@ -2458,7 +2733,7 @@ async fn handle_api_pin_guide_img(
 
 async fn handle_ws_no_path(
     State(inner): State<Arc<LanInner>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(LanPeerAddr(addr)): ConnectInfo<LanPeerAddr>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -2468,7 +2743,7 @@ async fn handle_ws_no_path(
 
 async fn handle_ws_with_path(
     State(inner): State<Arc<LanInner>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(LanPeerAddr(addr)): ConnectInfo<LanPeerAddr>,
     AxumPath(raw_seg): AxumPath<String>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -2608,6 +2883,24 @@ async fn handle_ws_connection(
 
     let mut pins_rx = inner.pins_rev_tx.subscribe();
     let _ = pins_rx.borrow_and_update();
+    let mut ws_tokens: f64 = 120.0;
+    let mut ws_last_refill = Instant::now();
+    let mut last_hello_at: Option<Instant> = None;
+
+    let (cb_tx, mut cb_rx) = mpsc::channel::<(ClientMsgCallback, Value)>(128);
+    let cb_sem = Arc::clone(&inner.ws_cb_sem);
+    tokio::spawn(async move {
+        while let Some((callback, payload)) = cb_rx.recv().await {
+            let Ok(permit) = Arc::clone(&cb_sem).acquire_owned().await else {
+                break;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                callback(payload);
+            })
+            .await;
+        }
+    });
 
     loop {
         if !inner.is_running.load(Ordering::Acquire)
@@ -2654,6 +2947,17 @@ async fn handle_ws_connection(
                     // Axum/Tungstenite auto-responds with Pong on Ping; do NOT duplicate Pong.
                     Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) | Some(Ok(Message::Binary(_))) => {}
                     Some(Ok(Message::Text(txt))) => {
+                        let now = Instant::now();
+                        let elapsed = now.saturating_duration_since(ws_last_refill).as_secs_f64();
+                        if elapsed > 0.0 {
+                            ws_tokens = (ws_tokens + elapsed * 60.0).min(120.0);
+                            ws_last_refill = now;
+                        }
+                        if ws_tokens < 1.0 {
+                            continue;
+                        }
+                        ws_tokens -= 1.0;
+
                         if txt.len() <= MAX_WS_PAYLOAD_BYTES
                             && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(txt.as_str())
                         {
@@ -2665,6 +2969,12 @@ async fn handle_ws_connection(
                                 .to_ascii_uppercase();
 
                             if msg_type == "HELLO" {
+                                if !last_hello_at
+                                    .is_none_or(|prev| now.saturating_duration_since(prev) >= Duration::from_secs(1))
+                                {
+                                    continue;
+                                }
+                                last_hello_at = Some(now);
                                 let r_snap = inner
                                     .route_snapshot
                                     .read()
@@ -2700,7 +3010,7 @@ async fn handle_ws_connection(
                                 .expect("callback lock poisoned")
                                 .clone();
                             if let Some(callback) = cb {
-                                callback(Value::Object(obj));
+                                let _ = cb_tx.try_send((callback, Value::Object(obj)));
                             }
                         }
                     }
@@ -2708,6 +3018,8 @@ async fn handle_ws_connection(
             }
         }
     }
+
+    drop(cb_tx);
 
     inner
         .clients
@@ -3477,11 +3789,23 @@ mod tests {
         raw_ws_send_masked(&mut ws, 0x1, br#"{"type":"MARK_PIN","action":"mark","pin_id":"999"}"#).await;
         raw_ws_send_masked(&mut ws, 0x1, br#"{"type":"SELECT_TARGET","pin_id":"999","lat":5.5,"lng":6.5}"#).await;
         raw_ws_send_masked(&mut ws, 0x1, br#"{"type":"UNDO_LAST"}"#).await;
+        let expected_actions = [
+            "SELECT_ROUTE_SECTION",
+            "MARK_PIN",
+            "SELECT_TARGET",
+            "UNDO_LAST",
+        ];
         let act_dl = Instant::now() + Duration::from_secs(10);
         loop {
             let fut = seen_notify.notified();
-            if seen_actions.lock().unwrap().len() >= 4 {
-                break;
+            {
+                let cur = seen_actions.lock().unwrap();
+                if expected_actions
+                    .iter()
+                    .all(|need| cur.iter().any(|got| got == need))
+                {
+                    break;
+                }
             }
             let rem = act_dl.saturating_duration_since(Instant::now());
             assert!(!rem.is_zero(), "timed out waiting for 4 WS client actions");
@@ -3850,5 +4174,162 @@ mod tests {
 
         srv.stop().await;
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn wave3_lan_ws_token_bucket_rate_limit_and_hello_cooldown() {
+        let srv = LanCompanionServer::new(LanCompanionConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            ..Default::default()
+        });
+        let cb_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cb_c = Arc::clone(&cb_hits);
+        let first_notify = Arc::new(tokio::sync::Notify::new());
+        let fn_c = Arc::clone(&first_notify);
+        srv.set_on_client_message(Some(Arc::new(move |_| {
+            if cb_c.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                fn_c.notify_one();
+            }
+        })));
+        srv.broadcast_state(json!({ "type": "STATE", "x": 1 }), true);
+        let info = srv.start().await.expect("start lan");
+
+        let ws_path = format!("/ws?token={}", info.token);
+        let mut ws = raw_ws_connect(info.port, &ws_path, &[])
+            .await
+            .expect("ws connect");
+        // Consume initial STATE on connect
+        let _ = tokio::time::timeout(Duration::from_secs(2), raw_ws_recv_frame(&mut ws)).await;
+
+        // Spam 160 messages rapidly -> burst capped by 120-token bucket
+        for _ in 0..160 {
+            raw_ws_send_masked(&mut ws, 0x1, br#"{"type":"PING"}"#).await;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), first_notify.notified()).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let hits = cb_hits.load(std::sync::atomic::Ordering::Acquire);
+        assert!(
+            (1..=130).contains(&hits),
+            "expected token bucket to allow >=1 and cap burst <= ~120, got {hits}"
+        );
+
+        // Send 2 HELLO within 1s -> only first passes cooldown
+        let srv2 = LanCompanionServer::new(LanCompanionConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            ..Default::default()
+        });
+        let hello_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hh = Arc::clone(&hello_hits);
+        let hello_notify = Arc::new(tokio::sync::Notify::new());
+        let hn_c = Arc::clone(&hello_notify);
+        srv2.set_on_client_message(Some(Arc::new(move |v| {
+            if v.get("type").and_then(Value::as_str) == Some("HELLO") {
+                hh.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                hn_c.notify_one();
+            }
+        })));
+        let info2 = srv2.start().await.expect("start lan2");
+        let ws2_path = format!("/ws?token={}", info2.token);
+        let mut ws2 = raw_ws_connect(info2.port, &ws2_path, &[])
+            .await
+            .expect("ws2");
+        raw_ws_send_masked(&mut ws2, 0x1, br#"{"type":"HELLO"}"#).await;
+        raw_ws_send_masked(&mut ws2, 0x1, br#"{"type":"HELLO"}"#).await;
+        raw_ws_send_masked(&mut ws2, 0x1, br#"{"type":"PING"}"#).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), hello_notify.notified()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), raw_ws_recv_frame(&mut ws2)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(hello_hits.load(std::sync::atomic::Ordering::Acquire), 1);
+
+        raw_ws_send_masked(&mut ws, 0x8, &[]).await;
+        raw_ws_send_masked(&mut ws2, 0x8, &[]).await;
+        srv.stop().await;
+        srv2.stop().await;
+    }
+
+    #[tokio::test]
+    async fn wave4_slowloris_timeout_connection_cap_and_pin_failures_ip_cap() {
+        let srv = LanCompanionServer::new(LanCompanionConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            max_clients: 2, // (2 * 4).clamp(32, 64) == 32 concurrent connection permits
+            ..Default::default()
+        });
+        srv.set_header_timeout_for_test(Duration::from_millis(120));
+        let info = srv.start().await.expect("start lan");
+
+        // 1. Slowloris partial HTTP header times out at 120ms -> 408 Request Timeout
+        let mut slow = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        slow.write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .await
+            .unwrap();
+        let mut resp_buf = String::new();
+        let read_res = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_to_string(&mut slow, &mut resp_buf),
+        )
+        .await
+        .expect("slowloris must close promptly");
+        assert!(read_res.is_ok());
+        assert!(
+            resp_buf.contains("408 Request Timeout"),
+            "expected 408 timeout response, got: {resp_buf:?}"
+        );
+
+        // 2. Oversized HTTP header (> 16 KiB without \r\n\r\n) -> 431 Request Header Fields Too Large
+        let mut big = TcpStream::connect(("127.0.0.1", info.port)).await.unwrap();
+        let huge = format!("GET /status HTTP/1.1\r\nX-Pad: {}\r\n", "A".repeat(17 * 1024));
+        let _ = big.write_all(huge.as_bytes()).await;
+        let mut big_resp = String::new();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_to_string(&mut big, &mut big_resp),
+        )
+        .await;
+        assert!(
+            big_resp.contains("431 Request Header Fields Too Large"),
+            "expected 431 response, got: {big_resp:?}"
+        );
+
+        // 3. Connection semaphore cap (32 permits) sheds excess idle connections immediately
+        let srv_cap = LanCompanionServer::new(LanCompanionConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            max_clients: 2, // (2 * 4).clamp(32, 64) == 32 concurrent connection permits
+            ..Default::default()
+        });
+        let cap_info = srv_cap.start().await.expect("start lan cap");
+        let mut held = Vec::new();
+        for _ in 0..32 {
+            let mut s = TcpStream::connect(("127.0.0.1", cap_info.port)).await.unwrap();
+            s.write_all(b"GET ").await.unwrap();
+            held.push(s);
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let mut extra = TcpStream::connect(("127.0.0.1", cap_info.port)).await.unwrap();
+        let mut extra_buf = [0u8; 64];
+        let extra_read = tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::io::AsyncReadExt::read(&mut extra, &mut extra_buf),
+        )
+        .await
+        .expect("33rd idle connection should close fast instead of hanging");
+        assert!(matches!(extra_read, Ok(0) | Err(_)));
+        drop(held);
+        srv_cap.stop().await;
+
+        // 4. pin_failures distinct-IP cap <= 256
+        for i in 0..320 {
+            record_pin_failure(&srv.inner, &format!("10.0.{}.{}", i / 256, i % 256));
+        }
+        let ip_count = srv.inner.pin_failures.lock().unwrap().len();
+        assert!(
+            ip_count <= MAX_PIN_FAILURE_IPS,
+            "pin_failures map grew beyond cap: {ip_count}"
+        );
+
+        srv.stop().await;
     }
 }

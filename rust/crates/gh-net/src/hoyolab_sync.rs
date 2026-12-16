@@ -2,8 +2,8 @@
 //! (`src/hoyolab_sync.py`).
 
 use gh_core::assets::{
-    MANIFEST_FILENAME, OPTIONAL_ASSETS, REQUIRED_ASSETS, build_manifest, promote_staged_assets,
-    validate_asset_file, verify_data_dir, write_manifest,
+    MANIFEST_FILENAME, OPTIONAL_ASSETS, REQUIRED_ASSETS, StageDirGuard, build_manifest,
+    promote_staged_assets, validate_asset_file, verify_data_dir, write_manifest,
 };
 use gh_core::atomic_io;
 use gh_core::config::{HoyolabSyncConfig, is_trusted_hoyolab_url};
@@ -27,7 +27,6 @@ use std::future::Future;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -78,8 +77,6 @@ fn validate_sync_urls(sync_cfg: &HoyolabSyncConfig) -> CoreResult<bool> {
     }
     Ok(allow_loopback)
 }
-
-static UPDATE_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveredMap {
@@ -212,7 +209,7 @@ impl HoyolabSyncClient {
         legacy_ug_path: Option<&Path>,
         progress_cb: Option<&(dyn Fn(&str) + Send + Sync)>,
     ) -> CoreResult<PathBuf> {
-        std::fs::create_dir_all(data_dir)?;
+        atomic_io::create_dir_all_no_reparse(data_dir)?;
         let legacy_shorts = legacy_ug_path
             .map(load_legacy_floor_shorts)
             .unwrap_or_default();
@@ -945,10 +942,8 @@ impl DatasetSyncRunner for HoyolabSyncClient {
 
 pub fn load_legacy_floor_shorts(legacy_path: &Path) -> BTreeMap<(i32, i32), String> {
     let mut shorts = BTreeMap::new();
-    if !legacy_path.is_file() {
-        return shorts;
-    }
-    let Ok(raw) = std::fs::read_to_string(legacy_path) else {
+    let Ok(raw) = atomic_io::read_to_string_no_follow_bounded(legacy_path, 16 * 1024 * 1024)
+    else {
         return shorts;
     };
     let Ok(Value::Array(groups)) = serde_json::from_str::<Value>(&raw) else {
@@ -989,12 +984,12 @@ pub fn update_cached_assets_atomic(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(target_cache);
-    let stage = StageGuard::create_under(cache_parent)?;
+    let stage = StageDirGuard::create_with_prefix(cache_parent, ".gh_sync_stage")?;
 
     for &name in &OPTIONAL_ASSETS {
         let existing = target_cache.join(name);
         if validate_asset_file(&existing) {
-            let _ = std::fs::copy(&existing, stage.path().join(name));
+            let _ = atomic_io::copy_file_no_follow(&existing, &stage.path().join(name));
         }
     }
 
@@ -1016,7 +1011,7 @@ pub fn update_cached_assets_atomic(
     )?;
     let staged_manifest = write_manifest(stage.path(), &manifest)?;
 
-    std::fs::create_dir_all(target_cache)?;
+    atomic_io::create_dir_all_no_reparse(target_cache)?;
     let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut seen = BTreeSet::new();
     for &name in &REQUIRED_ASSETS {
@@ -1047,9 +1042,8 @@ pub fn update_cached_assets_atomic(
 
     if teyvat_changed
         && let Some(idx_path) = global_index_path
-        && idx_path.is_file()
     {
-        let _ = std::fs::remove_file(idx_path);
+        let _ = atomic_io::remove_file_no_follow(idx_path);
     }
 
     Ok(target_cache.to_path_buf())
@@ -1083,37 +1077,6 @@ pub fn check_and_apply_startup_update(
         res.teyvat_changed,
     )?;
     Ok(StartupUpdateOutcome::Updated(res))
-}
-
-struct StageGuard(PathBuf);
-
-impl StageGuard {
-    fn create_under(parent: &Path) -> CoreResult<Self> {
-        std::fs::create_dir_all(parent)?;
-        let pid = std::process::id();
-        for _ in 0..256 {
-            let seq = UPDATE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = parent.join(format!(".gh_sync_stage_{pid}_{seq}"));
-            if !candidate.exists() {
-                std::fs::create_dir_all(&candidate)?;
-                return Ok(Self(candidate));
-            }
-        }
-        Err(CoreError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "failed to allocate staging directory",
-        )))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for StageGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn run_on_worker_runtime<F, Fut, T>(f: F) -> CoreResult<T>

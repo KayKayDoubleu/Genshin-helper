@@ -528,7 +528,8 @@ fn e1_heading360_yt_bench_and_minimap_rec_parity() {
         .join("curate")
         .join("gt.json");
 
-    let mm_npy = NpzArchive::read_single_from_file(&live_rec_path, "mm").expect("read mm.npy");
+    let mm_npy = NpzArchive::read_single_from_file_with_max_bytes(&live_rec_path, "mm", 1024 * 1024 * 1024)
+        .expect("read mm.npy");
     let sh = mm_npy.shape();
     assert_eq!(sh.len(), 4);
     let (n_frames, mh, mw, mc) = (sh[0], sh[1], sh[2], sh[3]);

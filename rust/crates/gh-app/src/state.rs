@@ -409,6 +409,8 @@ impl FloorResolver for AppFloorResolver {
         };
         if let Ok(fid) = floor_id.trim().parse::<i32>()
             && fid > 0
+            && map_id > 0
+            && self.maps_db.map(map_id).is_some()
             && (self.maps_db.find_floor(map_id, fid).is_some()
                 || self
                     .label_catalog
@@ -694,6 +696,7 @@ pub struct AppState {
     pub route_state: Mutex<RouteState>,
     pub nav_mark_confirm: Mutex<NavMarkConfirm>,
     pub last_bcast_active_target_sig: Mutex<String>,
+    pub community_download_active: std::sync::atomic::AtomicUsize,
     pub tracker: Mutex<Option<(HybridMinimapTracker, f64)>>,
     pub locator: Option<Arc<MapLocator>>,
     pub state_machine: Mutex<MapScreenStateMachine>,
@@ -1163,14 +1166,25 @@ impl AppState {
         let Some(obj) = msg.as_object() else {
             return;
         };
-        let msg_type = json_str_trimmed(obj.get("type")).to_ascii_uppercase();
+        let cap_str = |v: Option<&Value>, max_bytes: usize| -> String {
+            let s = json_str_trimmed(v);
+            if s.len() <= max_bytes {
+                return s;
+            }
+            let mut end = max_bytes;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s[..end].to_owned()
+        };
+        let msg_type = cap_str(obj.get("type"), 64).to_ascii_uppercase();
         match msg_type.as_str() {
             "MARK_PIN" => {
-                let pid = json_str_trimmed(obj.get("pin_id"));
+                let pid = cap_str(obj.get("pin_id"), 128);
                 if pid.is_empty() {
                     return;
                 }
-                let action = if json_str_trimmed(obj.get("action")).eq_ignore_ascii_case("unmark") {
+                let action = if cap_str(obj.get("action"), 32).eq_ignore_ascii_case("unmark") {
                     "unmark"
                 } else {
                     "mark"
@@ -1179,15 +1193,15 @@ impl AppState {
                 let lat = json_f64(obj.get("lat")).filter(|v| v.is_finite());
                 let lng = json_f64(obj.get("lng")).filter(|v| v.is_finite());
                 let name = {
-                    let s = json_str_trimmed(obj.get("name"));
+                    let s = cap_str(obj.get("name"), 256);
                     if s.is_empty() {
-                        format!("Pin {pid}")
+                        cap_str(Some(&Value::String(format!("Pin {pid}"))), 256)
                     } else {
                         s
                     }
                 };
                 let floor_id = {
-                    let s = json_str_trimmed(obj.get("floor_id"));
+                    let s = cap_str(obj.get("floor_id"), 64);
                     if s.is_empty() { None } else { Some(s) }
                 };
                 let is_ug = json_truthy(obj.get("is_underground"), floor_id.is_some());
@@ -1206,9 +1220,7 @@ impl AppState {
                         ..Default::default()
                     });
                     if nav.get_pin(&pid).is_none() {
-                        let mut merged: Vec<NavPin> = nav.pins().into_iter().cloned().collect();
-                        merged.push(pin.clone());
-                        nav.set_pins(merged, false, None);
+                        let _ = nav.upsert_synthetic_pin(pin.clone());
                     }
                     if action == "mark" {
                         nav.mark_collected(Some(&pid));
@@ -1228,7 +1240,7 @@ impl AppState {
                 }
                 let section_pushed = action == "mark" && self.maybe_notify_route_section_completion();
                 if !section_pushed && !self.sync_active_route_progress_update() {
-                    self.push_lan_snapshot(true);
+                    self.push_lan_snapshot(false);
                     self.broadcast_active_target_state(false);
                 }
                 self.lan_companion.send_event_to_clients(json!({
@@ -1239,7 +1251,7 @@ impl AppState {
                 }));
             }
             "SELECT_TARGET" => {
-                let pid = json_str_trimmed(obj.get("pin_id"));
+                let pid = cap_str(obj.get("pin_id"), 128);
                 if pid.is_empty() {
                     return;
                 }
@@ -1247,15 +1259,15 @@ impl AppState {
                 let lat = json_f64(obj.get("lat")).filter(|v| v.is_finite());
                 let lng = json_f64(obj.get("lng")).filter(|v| v.is_finite());
                 let name = {
-                    let s = json_str_trimmed(obj.get("name"));
+                    let s = cap_str(obj.get("name"), 256);
                     if s.is_empty() {
-                        format!("Pin {pid}")
+                        cap_str(Some(&Value::String(format!("Pin {pid}"))), 256)
                     } else {
                         s
                     }
                 };
                 let floor_id = {
-                    let s = json_str_trimmed(obj.get("floor_id"));
+                    let s = cap_str(obj.get("floor_id"), 64);
                     if s.is_empty() { None } else { Some(s) }
                 };
                 let is_ug = json_truthy(obj.get("is_underground"), floor_id.is_some());
@@ -1265,8 +1277,7 @@ impl AppState {
                     if nav.get_pin(&pid).is_none()
                         && let (Some(plat), Some(plng)) = (lat, lng)
                     {
-                        let mut merged: Vec<NavPin> = nav.pins().into_iter().cloned().collect();
-                        merged.push(NavPin {
+                        let _ = nav.upsert_synthetic_pin(NavPin {
                             id: pid.clone(),
                             map_id,
                             lat: plat,
@@ -1276,12 +1287,11 @@ impl AppState {
                             is_underground: is_ug,
                             ..Default::default()
                         });
-                        nav.set_pins(merged, false, None);
                     }
                     nav.protect_pin(&pid, 15.0);
                     nav.select_target(&pid).is_some()
                 };
-                self.push_lan_snapshot(true);
+                self.push_lan_snapshot(false);
                 self.broadcast_active_target_state(false);
                 self.lan_companion.send_event_to_clients(json!({
                     "type": "ACTION_ACK",
@@ -1314,7 +1324,7 @@ impl AppState {
                     json!({
                         "type": "LAN_SET_FLOOR",
                         "floor_id": floor_id,
-                        "floor_name": json_str_trimmed(obj.get("floor_name")),
+                        "floor_name": cap_str(obj.get("floor_name"), 64),
                     }),
                     false,
                     true,
@@ -1336,7 +1346,7 @@ impl AppState {
                 }));
             }
             "LOCK_TARGET" => {
-                let pid = json_str_trimmed(obj.get("pin_id"));
+                let pid = cap_str(obj.get("pin_id"), 128);
                 let map_id = json_i64(obj.get("map_id")).unwrap_or(2) as i32;
                 let lat = json_f64(obj.get("lat")).filter(|v| v.is_finite());
                 let lng = json_f64(obj.get("lng")).filter(|v| v.is_finite());
@@ -1344,11 +1354,15 @@ impl AppState {
                     return;
                 }
                 let name = {
-                    let s = json_str_trimmed(obj.get("name"));
-                    if s.is_empty() { format!("Pin {pid}") } else { s }
+                    let s = cap_str(obj.get("name"), 256);
+                    if s.is_empty() {
+                        cap_str(Some(&Value::String(format!("Pin {pid}"))), 256)
+                    } else {
+                        s
+                    }
                 };
                 let floor_id = {
-                    let s = json_str_trimmed(obj.get("floor_id"));
+                    let s = cap_str(obj.get("floor_id"), 64);
                     if s.is_empty() { None } else { Some(s) }
                 };
                 let is_ug = json_truthy(obj.get("is_underground"), floor_id.is_some());
@@ -1379,7 +1393,7 @@ impl AppState {
                 let disp = locked.display_name();
                 self.nav_flash("hud.flash.locked_target", HudPalette::Info, 2.8, &[("name", &disp)]);
                 self.broadcast_target_lock_state();
-                self.push_lan_snapshot(true);
+                self.push_lan_snapshot(false);
                 self.broadcast_active_target_state(false);
                 self.lan_companion.send_event_to_clients(json!({
                     "type": "ACTION_ACK",
@@ -1398,7 +1412,7 @@ impl AppState {
                     self.audio.play("info", false);
                 }
                 self.broadcast_target_lock_state();
-                self.push_lan_snapshot(true);
+                self.push_lan_snapshot(false);
                 self.broadcast_active_target_state(false);
                 self.lan_companion.send_event_to_clients(json!({
                     "type": "ACTION_ACK",
@@ -1418,7 +1432,7 @@ impl AppState {
                 }));
             }
             "REQUEST_SYNC" => {
-                self.push_lan_snapshot(true);
+                self.push_lan_snapshot(false);
             }
             _ => {}
         }
@@ -1705,6 +1719,20 @@ impl AppState {
                 Ok(nav.route_status_json())
             }
             "load" | "import" => {
+                let caller_is_map_tab = json_truthy(req.get("_caller_is_map_tab"), false);
+                let user_initiated = json_truthy(req.get("user_initiated"), false);
+                if caller_is_map_tab && action == "load" && !user_initiated {
+                    let has_saved_library_route = {
+                        let rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.active_library_filename.is_some()
+                    };
+                    if has_saved_library_route {
+                        return Err(CoreError::InvalidArgument(
+                            "Cannot overwrite active saved library route from background map tab"
+                                .to_owned(),
+                        ));
+                    }
+                }
                 let mut doc = parse_route_auto(payload, Some(&self.maps_db))?;
                 if !doc.source.provider.eq_ignore_ascii_case("hoyolab") {
                     let lang_tag = hoyolab_lang_tag(Some(&get_language()));
@@ -2275,6 +2303,32 @@ impl AppState {
                 ))?)
             }
             "community_download" => {
+                const MAX_CONCURRENT_COMMUNITY_DOWNLOADS: usize = 2;
+                struct DownloadSlotGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+                impl Drop for DownloadSlotGuard<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let mut prev = self.community_download_active.load(Ordering::Acquire);
+                loop {
+                    if prev >= MAX_CONCURRENT_COMMUNITY_DOWNLOADS {
+                        return Err(CoreError::Sync(
+                            "Too many concurrent community downloads in progress (max 2)".to_owned(),
+                        ));
+                    }
+                    match self.community_download_active.compare_exchange_weak(
+                        prev,
+                        prev + 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => prev = actual,
+                    }
+                }
+                let _download_slot_guard = DownloadSlotGuard(&self.community_download_active);
+
                 let source = json_str_trimmed(req.get("source"));
                 let pack_id = json_str_trimmed(req.get("pack_id"));
                 if source.is_empty() || pack_id.is_empty() {
@@ -2297,6 +2351,7 @@ impl AppState {
                     .and_then(Value::as_array)
                     .map(|arr| {
                         arr.iter()
+                            .take(250)
                             .filter_map(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
@@ -4991,6 +5046,10 @@ impl AppState {
             return;
         }
         let (map_id, mut pins) = parse_radar_pins_payload(payload);
+        if map_id <= 0 {
+            return;
+        }
+        pins.truncate(10_000);
         {
             let cov_guard = self
                 .radar_nearby_coverage
@@ -5426,6 +5485,7 @@ fn make_test_state_full(
         route_state: Mutex::new(RouteState::default()),
         nav_mark_confirm: Mutex::new(NavMarkConfirm::default()),
         last_bcast_active_target_sig: Mutex::new(String::new()),
+        community_download_active: std::sync::atomic::AtomicUsize::new(0),
         tracker: Mutex::new(None),
         locator: None,
         state_machine: Mutex::new(MapScreenStateMachine::with_anchors_path(None)),

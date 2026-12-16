@@ -173,4 +173,7 @@ pub trait ServerCallbacks: Send + Sync {
     fn on_check_gamepad_conflicts(&self, _payload: &Value) -> CoreResult<Value> {
         Ok(serde_json::json!({"ok": true, "actions": {}}))
     }
+    fn on_wish_url(&self, _payload: &Value) -> CoreResult<Value> {
+        Ok(serde_json::json!({"ok": false, "error_code": "unconfigured"}))
+    }
 }

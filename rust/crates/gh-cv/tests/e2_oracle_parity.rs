@@ -1677,7 +1677,9 @@ fn e2_yt_bench_curate_gate_and_headings() {
         serde_json::from_str(&std::fs::read_to_string(&gt_path).unwrap()).unwrap();
     assert!(!gt_map.is_empty());
 
-    let mm_npy = NpzArchive::read_single_from_file(&live_rec_path, "mm").unwrap();
+    let mm_npy =
+        NpzArchive::read_single_from_file_with_max_bytes(&live_rec_path, "mm", 1024 * 1024 * 1024)
+            .unwrap();
     let sh = mm_npy.shape();
     assert_eq!(sh.len(), 4);
     let (n_frames, mh, mw, mc) = (sh[0], sh[1], sh[2], sh[3]);

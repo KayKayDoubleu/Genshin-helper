@@ -3863,12 +3863,12 @@
       syncActiveRouteMarkedIds(ctx);
       return true;
     }
+    if (!opts.force && (document.hidden || !isActiveOwnerTab)) {
+      return false;
+    }
     if (nativeRouteSyncInFlight) return false;
     nativeRouteSyncInFlight = true;
     try {
-      if (!opts.silent) {
-        reportTabVisibility(true, false);
-      }
       const resp = await extRequest('/route', {
         method: 'POST',
         body: {
@@ -3877,7 +3877,8 @@
           marked_ids: built.markedIds,
           community_sources: built.communitySources,
           preserve_section: Boolean(opts.preserveSection),
-          silent: Boolean(opts.silent)
+          silent: Boolean(opts.silent),
+          user_initiated: Boolean(opts.userInitiated)
         }
       });
       const res = resp && resp.ok ? resp.data : null;
@@ -3914,6 +3915,7 @@
   function showDiagnosticNoteModal(folderName, hasWorldCoords = true, reason = '', meta = {}) {
     try {
       const fname = String(folderName || 'diagnostics').trim() || 'diagnostics';
+      const diagToken = (meta && typeof meta.diagToken === 'string') ? meta.diagToken.trim() : '';
       const zname = (meta && meta.zipName) ? String(meta.zipName).trim() : `${fname}.zip`;
       const summary = (meta && meta.summary && typeof meta.summary === 'object') ? meta.summary : {};
       const now = Date.now();
@@ -4114,9 +4116,10 @@
         openFolderBtn.addEventListener('click', async () => {
           errEl.textContent = '';
           await copyTextCompat(formatModalDiscordTemplate());
+          const openBody = diagToken ? { folder_name: fname, diag_token: diagToken } : { folder_name: fname };
           const resp = await extRequest('/open_diagnostics', {
             method: 'POST',
-            body: { folder_name: fname }
+            body: openBody
           });
           const ok = Boolean(resp && resp.ok && (!resp.data || resp.data.ok !== false));
           if (ok) {
@@ -4148,9 +4151,12 @@
         saveBtn.disabled = true;
         errEl.textContent = '';
         try {
+          const saveOnlyBody = diagToken
+            ? { folder_name: fname, note: noteText, create_zip: false, diag_token: diagToken }
+            : { folder_name: fname, note: noteText, create_zip: false };
           const resp = await extRequest('/save_diagnostic_note', {
             method: 'POST',
-            body: { folder_name: fname, note: noteText, create_zip: false }
+            body: saveOnlyBody
           });
           if (saveOnlyBtn) {
             saveOnlyBtn.disabled = false;
@@ -4183,9 +4189,12 @@
         if (saveOnlyBtn) saveOnlyBtn.disabled = true;
         errEl.textContent = '';
         try {
+          const saveZipBody = diagToken
+            ? { folder_name: fname, note: noteText, create_zip: true, diag_token: diagToken }
+            : { folder_name: fname, note: noteText, create_zip: true };
           const resp = await extRequest('/save_diagnostic_note', {
             method: 'POST',
-            body: { folder_name: fname, note: noteText, create_zip: true }
+            body: saveZipBody
           });
           saveBtn.disabled = false;
           saveBtn.textContent = tr('page.diag.modal.save', null, 'Save & Open .zip');
@@ -4196,9 +4205,12 @@
             skipBtn.textContent = tr('page.diag.modal.close', null, 'Close');
             await copyTextCompat(formatModalDiscordTemplate());
             try {
+              const openZipBody = diagToken
+                ? { folder_name: fname, ensure_zip: true, diag_token: diagToken }
+                : { folder_name: fname, ensure_zip: true };
               await extRequest('/open_diagnostics', {
                 method: 'POST',
-                body: { folder_name: fname, ensure_zip: true }
+                body: openZipBody
               });
             } catch (openErr) {}
             statusEl.textContent = tr('page.diag.modal.saved_inline', { zip: zname }, `Packaged ${zname}!`);
@@ -4522,6 +4534,7 @@
         }
         showDiagnosticNoteModal(folderName, Boolean(data.has_world_coords), data.reason || '', {
           zipName,
+          diagToken: typeof data.diag_token === 'string' ? data.diag_token : '',
           zipSizeBytes: data.zip_size_bytes || 0,
           summary: (data.summary && typeof data.summary === 'object') ? data.summary : {}
         });

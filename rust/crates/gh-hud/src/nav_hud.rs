@@ -77,7 +77,27 @@ pub const HOVER_FADE_STEP: u8 = 22;
 const MAX_DECODE_DIM: u32 = 8192;
 const MAX_DECODE_PIXELS: u64 = 64_000_000;
 const MAX_ANIM_FRAME_PIXELS: u64 = 4_000_000;
+const MAX_ANIM_DECODE_ALLOC_BYTES: u64 = 48 * 1024 * 1024;
+const MAX_ANIM_SEEK_STEPS: usize = 4_096;
 const MAX_GUIDE_DIM_CLAMP: u32 = 4096;
+
+fn decode_limits_for_dims(w: u32, h: u32, max_alloc_cap: u64) -> image::Limits {
+    let mut lim = image::Limits::default();
+    lim.max_image_width = Some(MAX_DECODE_DIM);
+    lim.max_image_height = Some(MAX_DECODE_DIM);
+    lim.max_alloc = Some(
+        u64::from(w)
+            .saturating_mul(u64::from(h))
+            .saturating_mul(4)
+            .saturating_mul(3)
+            .clamp(4 * 1024 * 1024, max_alloc_cap),
+    );
+    lim
+}
+
+fn anim_decode_limits(w: u32, h: u32) -> image::Limits {
+    decode_limits_for_dims(w, h, MAX_ANIM_DECODE_ALLOC_BYTES)
+}
 const MIN_ANIM_FRAME_DELAY_MS: u32 = 10;
 const DEFAULT_FAST_GIF_DELAY_MS: u32 = 100;
 const MAX_ANIM_FRAME_DELAY_MS: u32 = 5_000;
@@ -883,9 +903,10 @@ fn decode_image_bytes(bytes: &[u8]) -> Option<RgbaImage> {
     if (w as u64).saturating_mul(h as u64) > MAX_DECODE_PIXELS {
         return None;
     }
-    let reader2 = ImageReader::new(Cursor::new(bytes))
+    let mut reader2 = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+    reader2.limits(decode_limits_for_dims(w, h, MAX_DECODE_PIXELS * 4));
     let dyn_img = reader2.decode().ok()?;
     Some(dyn_img.to_rgba8())
 }
@@ -1034,10 +1055,29 @@ impl AnimatedGuide {
     }
 
     fn open_frames(&self) -> Option<SendFrames> {
+        if self.bytes.len() > MAX_GUIDE_ANIM_BYTES {
+            return None;
+        }
         let cur = Cursor::new(SharedBytes(Arc::clone(&self.bytes)));
         match self.format {
-            AnimatedFormat::Gif => Some(SendFrames(GifDecoder::new(cur).ok()?.into_frames())),
-            AnimatedFormat::WebP => Some(SendFrames(WebPDecoder::new(cur).ok()?.into_frames())),
+            AnimatedFormat::Gif => {
+                let mut dec = GifDecoder::new(cur).ok()?;
+                let (w, h) = dec.dimensions();
+                if !check_anim_dims_and_size(w, h, self.bytes.len()) {
+                    return None;
+                }
+                dec.set_limits(anim_decode_limits(w, h)).ok()?;
+                Some(SendFrames(dec.into_frames()))
+            }
+            AnimatedFormat::WebP => {
+                let mut dec = WebPDecoder::new(cur).ok()?;
+                let (w, h) = dec.dimensions();
+                if !check_anim_dims_and_size(w, h, self.bytes.len()) {
+                    return None;
+                }
+                dec.set_limits(anim_decode_limits(w, h)).ok()?;
+                Some(SendFrames(dec.into_frames()))
+            }
         }
     }
 }
@@ -1109,13 +1149,16 @@ impl StreamingAnimPlayer {
     }
 
     fn seek_to(&mut self, target_index: usize) {
+        let target_index = target_index.min(MAX_ANIM_SEEK_STEPS);
         if target_index == self.frame_index {
             return;
         }
         if target_index < self.frame_index {
             self.reset_to_first();
         }
-        while self.frame_index < target_index {
+        let mut steps = 0usize;
+        while self.frame_index < target_index && steps < MAX_ANIM_SEEK_STEPS {
+            steps += 1;
             let (idx, _) = self.step_next();
             if idx == 0 {
                 break;
@@ -1245,6 +1288,9 @@ fn decode_guide_bundle(bytes: &[u8]) -> Option<DecodedGuideBundle> {
 
     match fmt {
         Some(ImageFormat::Gif) => {
+            if bytes.len() > MAX_GUIDE_ANIM_BYTES {
+                return None;
+            }
             let probe = GifDecoder::new(Cursor::new(bytes)).ok()?;
             let (w, h) = probe.dimensions();
             if !check_anim_dims_and_size(w, h, bytes.len()) {
@@ -1252,7 +1298,9 @@ fn decode_guide_bundle(bytes: &[u8]) -> Option<DecodedGuideBundle> {
             }
             drop(probe);
             let shared: Arc<[u8]> = Arc::from(bytes);
-            let decoder = GifDecoder::new(Cursor::new(SharedBytes(Arc::clone(&shared)))).ok()?;
+            let mut decoder =
+                GifDecoder::new(Cursor::new(SharedBytes(Arc::clone(&shared)))).ok()?;
+            decoder.set_limits(anim_decode_limits(w, h)).ok()?;
             build_animated_bundle_from_frames(
                 bytes,
                 shared,
@@ -1262,6 +1310,9 @@ fn decode_guide_bundle(bytes: &[u8]) -> Option<DecodedGuideBundle> {
             )
         }
         Some(ImageFormat::WebP) => {
+            if bytes.len() > MAX_GUIDE_ANIM_BYTES {
+                return None;
+            }
             let probe = WebPDecoder::new(Cursor::new(bytes)).ok()?;
             let (w, h) = probe.dimensions();
             if !probe.has_animation() {
@@ -1273,7 +1324,9 @@ fn decode_guide_bundle(bytes: &[u8]) -> Option<DecodedGuideBundle> {
             }
             drop(probe);
             let shared: Arc<[u8]> = Arc::from(bytes);
-            let decoder = WebPDecoder::new(Cursor::new(SharedBytes(Arc::clone(&shared)))).ok()?;
+            let mut decoder =
+                WebPDecoder::new(Cursor::new(SharedBytes(Arc::clone(&shared)))).ok()?;
+            decoder.set_limits(anim_decode_limits(w, h)).ok()?;
             build_animated_bundle_from_frames(
                 bytes,
                 shared,
@@ -8241,5 +8294,31 @@ mod tests {
                 "locked target must highlight pill top border in vivid gold (got {border_gold_locked})"
             );
         }
+    }
+
+    #[test]
+    fn wave3_malformed_gif_huge_subframe_rejected_without_oom() {
+        // GIF89a with 100x100 Logical Screen Descriptor + minimal GCT, then a 65535x65535 subframe Image Descriptor
+        let mut gif_bomb: Vec<u8> = Vec::new();
+        gif_bomb.extend_from_slice(b"GIF89a");
+        gif_bomb.extend_from_slice(&100u16.to_le_bytes()); // screen width = 100
+        gif_bomb.extend_from_slice(&100u16.to_le_bytes()); // screen height = 100
+        gif_bomb.extend_from_slice(&[0x80, 0x00, 0x00]); // GCT present (2 colors)
+        gif_bomb.extend_from_slice(&[0, 0, 0, 255, 255, 255]); // 2 RGB entries
+        // Graphic Control Extension
+        gif_bomb.extend_from_slice(&[0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00]);
+        // Image Descriptor with w=65535, h=65535
+        gif_bomb.push(0x2C);
+        gif_bomb.extend_from_slice(&0u16.to_le_bytes());
+        gif_bomb.extend_from_slice(&0u16.to_le_bytes());
+        gif_bomb.extend_from_slice(&u16::MAX.to_le_bytes());
+        gif_bomb.extend_from_slice(&u16::MAX.to_le_bytes());
+        gif_bomb.push(0x00);
+        // LZW min code size 2 + clear code 4 + EOI code 5
+        gif_bomb.extend_from_slice(&[0x02, 0x02, 0x4C, 0x01, 0x00]);
+        gif_bomb.push(0x3B);
+
+        assert!(gif_bomb.len() < 1024);
+        assert!(decode_guide_bundle(&gif_bomb).is_none());
     }
 }

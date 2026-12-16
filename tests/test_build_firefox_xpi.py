@@ -24,10 +24,57 @@ sys.path.insert(0, str(ROOT_DIR / "scripts"))
 import build_firefox_xpi as fx  # noqa: E402
 
 
-def _make_sample_xpi() -> tuple[bytes, str]:
+def _create_temp_ext_dir(root: Path, *, version: str = "1.2.3") -> Path:
+    ext_dir = root / "ext"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": version,
+        "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw==",
+        "background": {
+            "service_worker": "background.js",
+            "scripts": ["background.js"],
+        },
+        "browser_specific_settings": {
+            "gecko": {"id": "genshin-helper@tuanminh26596.github.io"}
+        },
+    }
+    (ext_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (ext_dir / "background.js").write_text("console.log('ok');\n", encoding="utf-8")
+    return ext_dir
+
+
+def _make_sample_xpi(
+    ext_dir: Path,
+    *,
+    include_signature_meta: bool = True,
+    overrides: dict[str, bytes] | None = None,
+    extras: dict[str, bytes] | None = None,
+    drop_meta: set[str] | None = None,
+) -> tuple[bytes, str]:
+    raw_mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    ff_mf = fx.build_firefox_manifest(raw_mf)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", '{"manifest_version":3,"name":"Test","version":"1.2.3"}\n')
+        for src in fx.iter_extension_files(ext_dir):
+            rel = src.relative_to(ext_dir).as_posix()
+            if overrides and rel in overrides:
+                data = overrides[rel]
+            elif rel == "manifest.json":
+                # Simulate AMO key ordering reformatted JSON while keeping semantic equality
+                data = json.dumps(ff_mf, sort_keys=True).encode("utf-8")
+            else:
+                data = src.read_bytes()
+            zf.writestr(rel, data)
+        if extras:
+            for rel, data in extras.items():
+                zf.writestr(rel, data)
+        if include_signature_meta:
+            for meta_name in fx.REQUIRED_SIGNATURE_META_ENTRIES:
+                if drop_meta and meta_name in drop_meta:
+                    continue
+                zf.writestr(meta_name, f"signed:{meta_name}".encode("ascii"))
     data = buf.getvalue()
     return data, hashlib.sha256(data).hexdigest().lower()
 
@@ -105,22 +152,23 @@ class TestBuildFirefoxXpiAmoFetch(unittest.TestCase):
         return amo_srv, amo_port, cdn_srv, cdn_port
 
     def test_fetch_approved_strips_auth_on_cross_origin_redirect_and_verifies_hash(self) -> None:
-        xpi_bytes, xpi_sha = _make_sample_xpi()
-        state = {"xpi_bytes": xpi_bytes, "cdn_auth_headers": [], "versions": []}
-        amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
-        try:
-            api_base = f"http://127.0.0.1:{amo_port}"
-            state["versions"] = [
-                {
-                    "version": "1.2.3",
-                    "file": {
-                        "status": "public",
-                        "url": f"{api_base}/download/signed.xpi",
-                        "hash": f"sha256:{xpi_sha}",
-                    },
-                }
-            ]
-            with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td:
+            ext_dir = _create_temp_ext_dir(Path(td))
+            xpi_bytes, xpi_sha = _make_sample_xpi(ext_dir)
+            state = {"xpi_bytes": xpi_bytes, "cdn_auth_headers": [], "versions": []}
+            amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
+            try:
+                api_base = f"http://127.0.0.1:{amo_port}"
+                state["versions"] = [
+                    {
+                        "version": "1.2.3",
+                        "file": {
+                            "status": "public",
+                            "url": f"{api_base}/download/signed.xpi",
+                            "hash": f"sha256:{xpi_sha}",
+                        },
+                    }
+                ]
                 out_xpi = Path(td) / "GenshinHelper-Firefox-v1.2.3.xpi"
                 res_state, got_sha = fx.fetch_amo_signed_xpi(
                     "genshin-helper@tuanminh26596.github.io",
@@ -129,34 +177,73 @@ class TestBuildFirefoxXpiAmoFetch(unittest.TestCase):
                     "user:1:2",
                     "secret-key",
                     api_base=api_base,
+                    ext_dir=ext_dir,
                 )
                 self.assertEqual(res_state, "downloaded")
                 self.assertEqual(got_sha, xpi_sha)
                 self.assertEqual(out_xpi.read_bytes(), xpi_bytes)
                 self.assertEqual(state["cdn_auth_headers"], [None])
-        finally:
-            amo_srv.shutdown()
-            amo_srv.server_close()
-            cdn_srv.shutdown()
-            cdn_srv.server_close()
+            finally:
+                amo_srv.shutdown()
+                amo_srv.server_close()
+                cdn_srv.shutdown()
+                cdn_srv.server_close()
+
+    def test_fetch_strips_auth_when_direct_file_url_is_cross_origin(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ext_dir = _create_temp_ext_dir(Path(td))
+            xpi_bytes, xpi_sha = _make_sample_xpi(ext_dir)
+            state = {"xpi_bytes": xpi_bytes, "cdn_auth_headers": [], "versions": []}
+            amo_srv, amo_port, cdn_srv, cdn_port = self._start_mock_amo_and_cdn(state)
+            try:
+                api_base = f"http://127.0.0.1:{amo_port}"
+                state["versions"] = [
+                    {
+                        "version": "1.2.3",
+                        "file": {
+                            "status": "public",
+                            "url": f"http://127.0.0.1:{cdn_port}/direct/signed.xpi",
+                            "hash": f"sha256:{xpi_sha}",
+                        },
+                    }
+                ]
+                out_xpi = Path(td) / "direct.xpi"
+                res_state, got_sha = fx.fetch_amo_signed_xpi(
+                    "genshin-helper@tuanminh26596.github.io",
+                    "1.2.3",
+                    out_xpi,
+                    "user:1:2",
+                    "secret-key",
+                    api_base=api_base,
+                    ext_dir=ext_dir,
+                )
+                self.assertEqual(res_state, "downloaded")
+                self.assertEqual(got_sha, xpi_sha)
+                self.assertEqual(state["cdn_auth_headers"], [None])
+            finally:
+                amo_srv.shutdown()
+                amo_srv.server_close()
+                cdn_srv.shutdown()
+                cdn_srv.server_close()
 
     def test_fetch_digest_mismatch_raises_and_writes_nothing(self) -> None:
-        xpi_bytes, _ = _make_sample_xpi()
-        state = {"xpi_bytes": xpi_bytes, "cdn_auth_headers": [], "versions": []}
-        amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
-        try:
-            api_base = f"http://127.0.0.1:{amo_port}"
-            state["versions"] = [
-                {
-                    "version": "1.2.3",
-                    "file": {
-                        "status": "public",
-                        "url": f"{api_base}/download/signed.xpi",
-                        "hash": "sha256:" + ("0" * 64),
-                    },
-                }
-            ]
-            with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td:
+            ext_dir = _create_temp_ext_dir(Path(td))
+            xpi_bytes, _ = _make_sample_xpi(ext_dir)
+            state = {"xpi_bytes": xpi_bytes, "cdn_auth_headers": [], "versions": []}
+            amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
+            try:
+                api_base = f"http://127.0.0.1:{amo_port}"
+                state["versions"] = [
+                    {
+                        "version": "1.2.3",
+                        "file": {
+                            "status": "public",
+                            "url": f"{api_base}/download/signed.xpi",
+                            "hash": "sha256:" + ("0" * 64),
+                        },
+                    }
+                ]
                 out_xpi = Path(td) / "bad.xpi"
                 with self.assertRaises(RuntimeError):
                     fx.fetch_amo_signed_xpi(
@@ -166,42 +253,130 @@ class TestBuildFirefoxXpiAmoFetch(unittest.TestCase):
                         "user:1:2",
                         "secret-key",
                         api_base=api_base,
+                        ext_dir=ext_dir,
                     )
                 self.assertFalse(out_xpi.exists())
-        finally:
-            amo_srv.shutdown()
-            amo_srv.server_close()
-            cdn_srv.shutdown()
-            cdn_srv.server_close()
+            finally:
+                amo_srv.shutdown()
+                amo_srv.server_close()
+                cdn_srv.shutdown()
+                cdn_srv.server_close()
 
-    def test_cli_exit_codes_for_pending_and_not_found(self) -> None:
-        xpi_bytes, xpi_sha = _make_sample_xpi()
-        state = {
-            "xpi_bytes": xpi_bytes,
-            "cdn_auth_headers": [],
-            "versions": [
-                {
-                    "version": "1.2.3",
-                    "file": {"status": "unreviewed", "url": "", "hash": f"sha256:{xpi_sha}"},
-                }
-            ],
-        }
-        amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
-        try:
-            with tempfile.TemporaryDirectory() as td:
-                ext_dir = Path(td) / "ext"
-                ext_dir.mkdir()
-                (ext_dir / "manifest.json").write_text(
-                    json.dumps(
+    def test_fetch_rejects_tampered_source_parity_missing_sig_and_non_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ext_dir = _create_temp_ext_dir(Path(td))
+            cases = [
+                ("modified_js", _make_sample_xpi(ext_dir, overrides={"background.js": b"evil();\n"})),
+                ("extra_file", _make_sample_xpi(ext_dir, extras={"evil.js": b"evil();\n"})),
+                (
+                    "tampered_manifest",
+                    _make_sample_xpi(
+                        ext_dir,
+                        overrides={
+                            "manifest.json": json.dumps(
+                                {
+                                    **fx.build_firefox_manifest(
+                                        json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+                                    ),
+                                    "permissions": ["<all_urls>"],
+                                }
+                            ).encode("utf-8")
+                        },
+                    ),
+                ),
+                ("missing_sig", _make_sample_xpi(ext_dir, drop_meta={"META-INF/mozilla.rsa"})),
+                ("non_sha256_hash", _make_sample_xpi(ext_dir)),
+            ]
+            for idx, (label, (xpi_bytes, xpi_sha)) in enumerate(cases):
+                state = {"xpi_bytes": xpi_bytes, "cdn_auth_headers": [], "versions": []}
+                amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
+                try:
+                    api_base = f"http://127.0.0.1:{amo_port}"
+                    hash_str = f"sha512:{xpi_sha}" if label == "non_sha256_hash" else f"sha256:{xpi_sha}"
+                    state["versions"] = [
                         {
                             "version": "1.2.3",
-                            "browser_specific_settings": {
-                                "gecko": {"id": "genshin-helper@tuanminh26596.github.io"}
+                            "file": {
+                                "status": "public",
+                                "url": f"{api_base}/download/signed.xpi",
+                                "hash": hash_str,
                             },
                         }
-                    ),
-                    encoding="utf-8",
-                )
+                    ]
+                    out_xpi = Path(td) / f"rejected_{idx}_{label}.xpi"
+                    with self.assertRaises(RuntimeError, msg=f"case {label} must fail"):
+                        fx.fetch_amo_signed_xpi(
+                            "genshin-helper@tuanminh26596.github.io",
+                            "1.2.3",
+                            out_xpi,
+                            "user:1:2",
+                            "secret-key",
+                            api_base=api_base,
+                            ext_dir=ext_dir,
+                        )
+                    self.assertFalse(out_xpi.exists(), f"{label} must never write out_path")
+                finally:
+                    amo_srv.shutdown()
+                    amo_srv.server_close()
+                    cdn_srv.shutdown()
+                    cdn_srv.server_close()
+
+    def test_verify_xpi_cli_accepts_valid_and_rejects_tampered(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ext_dir = _create_temp_ext_dir(Path(td))
+            good_bytes, _ = _make_sample_xpi(ext_dir)
+            bad_bytes, _ = _make_sample_xpi(ext_dir, overrides={"background.js": b"tampered();\n"})
+            good_path = Path(td) / "good.xpi"
+            bad_path = Path(td) / "bad.xpi"
+            good_path.write_bytes(good_bytes)
+            bad_path.write_bytes(bad_bytes)
+
+            ok_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT_DIR / "scripts" / "build_firefox_xpi.py"),
+                    "--ext-dir",
+                    str(ext_dir),
+                    "--verify-xpi",
+                    str(good_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+
+            bad_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT_DIR / "scripts" / "build_firefox_xpi.py"),
+                    "--ext-dir",
+                    str(ext_dir),
+                    "--verify-xpi",
+                    str(bad_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_res.returncode, 1, bad_res.stdout + bad_res.stderr)
+
+    def test_cli_exit_codes_for_pending_and_not_found(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ext_dir = _create_temp_ext_dir(Path(td))
+            xpi_bytes, xpi_sha = _make_sample_xpi(ext_dir)
+            state = {
+                "xpi_bytes": xpi_bytes,
+                "cdn_auth_headers": [],
+                "versions": [
+                    {
+                        "version": "1.2.3",
+                        "file": {"status": "unreviewed", "url": "", "hash": f"sha256:{xpi_sha}"},
+                    }
+                ],
+            }
+            amo_srv, amo_port, cdn_srv, _ = self._start_mock_amo_and_cdn(state)
+            try:
                 env = dict(os.environ)
                 env["WEB_EXT_API_KEY"] = "user:1:2"
                 env["WEB_EXT_API_SECRET"] = "secret-key"
@@ -242,11 +417,11 @@ class TestBuildFirefoxXpiAmoFetch(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(out_missing.returncode, 3, out_missing.stdout + out_missing.stderr)
-        finally:
-            amo_srv.shutdown()
-            amo_srv.server_close()
-            cdn_srv.shutdown()
-            cdn_srv.server_close()
+            finally:
+                amo_srv.shutdown()
+                amo_srv.server_close()
+                cdn_srv.shutdown()
+                cdn_srv.server_close()
 
 
 if __name__ == "__main__":

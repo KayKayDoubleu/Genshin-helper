@@ -794,6 +794,7 @@ fn build_offline_replay_state(
         route_state: Mutex::new(RouteState::default()),
         nav_mark_confirm: Mutex::new(NavMarkConfirm::default()),
         last_bcast_active_target_sig: Mutex::new(String::new()),
+        community_download_active: std::sync::atomic::AtomicUsize::new(0),
         tracker: Mutex::new(Some((stack.minimap_tracker, 0.0))),
         locator: Some(Arc::clone(&stack.locator)),
         state_machine: Mutex::new(stack.state_machine),

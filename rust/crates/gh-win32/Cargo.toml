@@ -55,6 +55,8 @@ features = [
     "Win32_Globalization",
     # M2b: win_ocr.rs (In-process WinRT OcrEngine)
     "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Foundation",
     "Globalization",

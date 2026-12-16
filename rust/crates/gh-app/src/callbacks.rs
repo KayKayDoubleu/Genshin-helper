@@ -19,10 +19,18 @@ use gh_hud::toast::ToastKind;
 use gh_net::community_guide::{CommunitySource, text_for_hud_lang};
 use gh_net::pin_guide::{HoYoLABLabelCatalog, PinGuideFetcher, clean_guide_text, hoyolab_lang_tag};
 use gh_net::sync_server::HOTKEY_ACTIONS;
+use gh_net::wish_validator::{WishValidationOutcome, validate_wish_url_blocking};
 use gh_win32::capture::WindowFinder;
 use gh_win32::game_settings::launch_genshin_borderless;
 use gh_win32::switcher::WindowSwitcher;
+use gh_win32::wish_cache::{
+    GameEdition, WishCacheProbe, extract_wish_candidates_from_bytes,
+    normalize_paimon_server_choice, parse_server_hint_edition, probe_wish_cache,
+    read_cache_data2_bounded, region_to_paimon_server,
+};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -138,6 +146,164 @@ impl AppServerCallbacks {
             "error": res.error,
             "message": msg,
         }))
+    }
+
+    fn on_wish_url_with<P, R, V>(
+        &self,
+        payload: &Value,
+        game_running: bool,
+        probe_fn: P,
+        read_fn: R,
+        mut validate_fn: V,
+    ) -> CoreResult<Value>
+    where
+        P: FnOnce(Option<GameEdition>) -> WishCacheProbe,
+        R: FnMut(&Path) -> std::io::Result<Vec<u8>>,
+        V: FnMut(&str, &[(String, String)], Option<&str>) -> WishValidationOutcome,
+    {
+        let req = payload.as_object().cloned().unwrap_or_default();
+        let action = json_str_trimmed(req.get("action")).to_ascii_lowercase();
+        let action = if action.is_empty() {
+            "status".to_owned()
+        } else {
+            action
+        };
+        let server_hint = req
+            .get("server_hint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let preferred_edition = parse_server_hint_edition(server_hint);
+
+        match action.as_str() {
+            "status" => {
+                let probe = probe_fn(preferred_edition);
+                Ok(json!({
+                    "ok": true,
+                    "game_found": probe.game_found,
+                    "cache_found": probe.cache_found,
+                    "cache_age_secs": probe.cache_age_secs,
+                    "edition": probe.edition.map(GameEdition::as_str),
+                    "game_running": game_running,
+                }))
+            }
+            "extract" => {
+                let probe = probe_fn(preferred_edition);
+                if !probe.game_found {
+                    return Ok(json!({
+                        "ok": false,
+                        "error_code": "game_not_found",
+                        "game_found": false,
+                        "cache_found": false,
+                        "game_running": game_running,
+                    }));
+                }
+                if !probe.cache_found {
+                    return Ok(json!({
+                        "ok": false,
+                        "error_code": "cache_not_found",
+                        "game_found": true,
+                        "cache_found": false,
+                        "game_running": game_running,
+                        "edition": probe.edition.map(GameEdition::as_str),
+                    }));
+                }
+
+                let mut read_fn = read_fn;
+                let mut seen_fp = HashSet::new();
+                let mut candidates = Vec::new();
+                for info in probe.cache_files.iter().take(2) {
+                    if let Ok(bytes) = read_fn(&info.path) {
+                        for cand in extract_wish_candidates_from_bytes(&bytes, info.edition) {
+                            if seen_fp.insert(cand.authkey_fingerprint.clone()) {
+                                candidates.push(cand);
+                                if candidates.len() >= 10 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if candidates.len() >= 10 {
+                        break;
+                    }
+                }
+
+                if candidates.is_empty() {
+                    return Ok(json!({
+                        "ok": false,
+                        "error_code": "no_wish_url",
+                        "game_found": true,
+                        "cache_found": true,
+                        "cache_age_secs": probe.cache_age_secs,
+                        "edition": probe.edition.map(GameEdition::as_str),
+                        "game_running": game_running,
+                    }));
+                }
+
+                let mut any_expired = false;
+                let mut any_rate_limited = false;
+                let mut any_network_error = false;
+                let explicit_server = normalize_paimon_server_choice(server_hint);
+
+                for cand in candidates.into_iter().take(10) {
+                    let outcome = validate_fn(
+                        cand.api_host,
+                        &cand.raw_query_pairs,
+                        cand.region_param.as_deref(),
+                    );
+                    if outcome.valid
+                        && let Some(url) = outcome.canonical_url
+                    {
+                        let region_val = outcome.region.or(cand.region_param);
+                        let detected_server = region_val
+                            .as_deref()
+                            .and_then(region_to_paimon_server);
+                        let paimon_server = explicit_server.or(detected_server).unwrap_or(match cand.edition {
+                            GameEdition::China => "China",
+                            GameEdition::Global => "Asia",
+                        });
+                        return Ok(json!({
+                            "ok": true,
+                            "url": url,
+                            "region": region_val,
+                            "paimon_server": paimon_server,
+                            "edition": cand.edition.as_str(),
+                            "cache_age_secs": probe.cache_age_secs,
+                            "game_running": game_running,
+                        }));
+                    }
+                    any_expired |= outcome.expired;
+                    any_rate_limited |= outcome.rate_limited;
+                    any_network_error |= outcome.network_error;
+                    if outcome.network_error || outcome.rate_limited {
+                        break;
+                    }
+                }
+
+                let error_code = if any_expired {
+                    "authkey_expired"
+                } else if any_rate_limited {
+                    "rate_limited"
+                } else if any_network_error {
+                    "network_error"
+                } else {
+                    "no_wish_url"
+                };
+
+                Ok(json!({
+                    "ok": false,
+                    "error_code": error_code,
+                    "game_found": true,
+                    "cache_found": true,
+                    "cache_age_secs": probe.cache_age_secs,
+                    "edition": probe.edition.map(GameEdition::as_str),
+                    "game_running": game_running,
+                }))
+            }
+            _ => Err(CoreError::InvalidArgument(
+                "Unsupported wish_url action".to_owned(),
+            )),
+        }
     }
 }
 
@@ -1042,6 +1208,15 @@ impl ServerCallbacks for AppServerCallbacks {
 
         let waypoints: Vec<TspWaypoint> = match req.get("waypoints") {
             Some(v) if !v.is_null() => {
+                if let Some(arr) = v.as_array()
+                    && arr.len() > gh_core::tsp_route::MAX_TSP_TELEPORTS
+                {
+                    return Err(CoreError::InvalidArgument(format!(
+                        "Too many waypoints for TSP planning ({} > max {})",
+                        arr.len(),
+                        gh_core::tsp_route::MAX_TSP_TELEPORTS
+                    )));
+                }
                 let raw_wps: Vec<TspWaypointInput> = serde_json::from_value(v.clone())?;
                 normalize_waypoints(&raw_wps)
             }
@@ -1215,6 +1390,18 @@ impl ServerCallbacks for AppServerCallbacks {
 
     fn on_check_gamepad_conflicts(&self, payload: &Value) -> CoreResult<Value> {
         self.state.check_gamepad_conflicts(payload)
+    }
+
+    fn on_wish_url(&self, payload: &Value) -> CoreResult<Value> {
+        let game_running =
+            WindowFinder::get_game_window(&crate::state::WINDOW_TITLES, false).is_some();
+        self.on_wish_url_with(
+            payload,
+            game_running,
+            probe_wish_cache,
+            read_cache_data2_bounded,
+            validate_wish_url_blocking,
+        )
     }
 
     fn on_calibrate_provider(&self, payload: &Value) -> CoreResult<Value> {
@@ -3268,4 +3455,159 @@ mod tests {
 
     #[allow(dead_code)]
     fn _ensure_diag_import(_: &DiagnosticManager) {}
+
+    #[test]
+    fn on_wish_url_returns_sanitized_metadata_and_never_leaks_paths() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gh_app_cb_wish_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let state = make_test_state(&tmp_root);
+        let cb = AppServerCallbacks::new(Arc::clone(&state));
+
+        let fake_cache_path = tmp_root.join("GenshinImpact_Data").join("webCaches").join("data_2");
+        let make_probe = || WishCacheProbe {
+            game_found: true,
+            cache_found: true,
+            cache_age_secs: Some(12),
+            edition: Some(GameEdition::Global),
+            cache_files: vec![gh_win32::wish_cache::WishCacheFileInfo {
+                edition: GameEdition::Global,
+                path: fake_cache_path.clone(),
+                modified_unix_secs: 1_700_000_000,
+                age_secs: 12,
+            }],
+        };
+
+        let status_res = cb
+            .on_wish_url_with(
+                &json!({"action": "status"}),
+                true,
+                |_| make_probe(),
+                |_| unreachable!("status must never read data_2"),
+                |_, _, _| unreachable!("status must never hit network"),
+            )
+            .unwrap();
+        assert_eq!(status_res["ok"], true);
+        assert_eq!(status_res["cache_found"], true);
+        assert_eq!(status_res["cache_age_secs"], 12);
+        assert!(status_res.get("url").is_none());
+        let status_text = serde_json::to_string(&status_res).unwrap();
+        assert!(!status_text.contains(r":\"), "must not leak filesystem paths");
+
+        let cache_blob = b"https://gs.hoyoverse.com/gacha?auth_appid=webview_gacha&authkey=TESTKEY1111111111%2B%2F%3D&game_biz=hk4e_global\x00";
+        let extract_res = cb
+            .on_wish_url_with(
+                &json!({"action": "extract"}),
+                true,
+                |_| make_probe(),
+                |_| Ok(cache_blob.to_vec()),
+                |host, pairs, _| WishValidationOutcome {
+                    valid: true,
+                    region: Some("os_asia".to_owned()),
+                    canonical_url: gh_net::wish_validator::build_canonical_paimon_url(host, pairs),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(extract_res["ok"], true);
+        assert_eq!(extract_res["paimon_server"], "Asia");
+        assert_eq!(extract_res["region"], "os_asia");
+        assert!(
+            extract_res["url"]
+                .as_str()
+                .unwrap()
+                .contains("authkey=TESTKEY1111111111%2B%2F%3D")
+        );
+        let extract_text = serde_json::to_string(&extract_res).unwrap();
+        assert!(!extract_text.contains(r":\"), "must not leak filesystem paths");
+
+        let expired_res = cb
+            .on_wish_url_with(
+                &json!({"action": "extract"}),
+                false,
+                |_| make_probe(),
+                |_| Ok(cache_blob.to_vec()),
+                |_, _, _| WishValidationOutcome {
+                    expired: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(expired_res["ok"], false);
+        assert_eq!(expired_res["error_code"], "authkey_expired");
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn on_wish_url_short_circuits_on_network_error() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gh_app_cb_wish_net_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let state = make_test_state(&tmp_root);
+        let cb = AppServerCallbacks::new(Arc::clone(&state));
+
+        let fake_cache_path = tmp_root.join("GenshinImpact_Data").join("webCaches").join("data_2");
+        let probe = WishCacheProbe {
+            game_found: true,
+            cache_found: true,
+            cache_age_secs: Some(5),
+            edition: Some(GameEdition::Global),
+            cache_files: vec![gh_win32::wish_cache::WishCacheFileInfo {
+                edition: GameEdition::Global,
+                path: fake_cache_path,
+                modified_unix_secs: 1_700_000_000,
+                age_secs: 5,
+            }],
+        };
+        let multi_blob = b"\
+https://gs.hoyoverse.com/gacha?auth_appid=webview_gacha&authkey=TESTKEY111111111111%2B1&game_biz=hk4e_global\x00\
+https://gs.hoyoverse.com/gacha?auth_appid=webview_gacha&authkey=TESTKEY222222222222%2B2&game_biz=hk4e_global\x00\
+https://gs.hoyoverse.com/gacha?auth_appid=webview_gacha&authkey=TESTKEY333333333333%2B3&game_biz=hk4e_global\x00";
+
+        let mut calls = 0usize;
+        let resp = cb
+            .on_wish_url_with(
+                &json!({"action": "extract"}),
+                false,
+                |_| probe.clone(),
+                |_| Ok(multi_blob.to_vec()),
+                |_, _, _| {
+                    calls += 1;
+                    WishValidationOutcome {
+                        network_error: true,
+                        ..Default::default()
+                    }
+                },
+            )
+            .unwrap();
+
+        assert_eq!(calls, 1, "must short-circuit after first network error");
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error_code"], "network_error");
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
 }

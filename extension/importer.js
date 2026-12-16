@@ -75,9 +75,10 @@
   let engineOnline = false;
   let targetReady = false;
   let targetTabId = null;
-  let hoyolabState = { loggedIn: false, tabId: null, markedByMap: {} };
-  let appsampleState = { tabId: null, loggedIn: false, catalogReady: false, foundIds: [] };
+  let hoyolabState = { loggedIn: false, tabId: null, accountId: null, markedByMap: {} };
+  let appsampleState = { tabId: null, loggedIn: false, accountId: null, catalogReady: false, foundIds: [] };
   let kongyingState = { tabId: null, ids: [] };
+  let browserInstanceId = null;
   let currentPreview = null;
   let enabledMaps = new Set();
   let syncRunning = false;
@@ -219,7 +220,12 @@
           (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
           0
         );
-        hoyolabState = { loggedIn: true, tabId: mkRes.tabId || null, markedByMap };
+        hoyolabState = {
+          loggedIn: true,
+          tabId: mkRes.tabId || null,
+          accountId: mkRes.accountId || null,
+          markedByMap
+        };
         return {
           ready: true,
           dot: 'is-ok',
@@ -227,7 +233,7 @@
           text: t('importer.status.hoyolab_ready', { count: totalExisting })
         };
       }
-      hoyolabState = { loggedIn: false, tabId: null, markedByMap: {} };
+      hoyolabState = { loggedIn: false, tabId: null, accountId: null, markedByMap: {} };
       return {
         ready: false,
         dot: 'is-err',
@@ -241,7 +247,7 @@
     if (provider === 'appsample') {
       const asRes = await sendBg({ kind: 'READ_APPSAMPLE_TAB', checkOnly: true });
       if (!asRes || !asRes.ok) {
-        appsampleState = { tabId: null, loggedIn: false, catalogReady: false, foundIds: [] };
+        appsampleState = { tabId: null, loggedIn: false, accountId: null, catalogReady: false, foundIds: [] };
         return {
           ready: false,
           dot: role === 'source' ? 'is-warn' : 'is-err',
@@ -252,6 +258,7 @@
       appsampleState = {
         tabId: asRes.tabId || null,
         loggedIn: Boolean(asRes.loggedIn),
+        accountId: asRes.accountId || null,
         catalogReady: Boolean(asRes.catalogReady),
         foundIds: Array.isArray(asRes.foundIds) ? asRes.foundIds : []
       };
@@ -353,6 +360,33 @@
     }
 
     updateSelectionTotals();
+  }
+
+  async function ensureBrowserInstanceId() {
+    if (browserInstanceId) return browserInstanceId;
+    const res = await sendBg({ kind: 'GET_BROWSER_INSTANCE_ID' });
+    if (res && res.ok && typeof res.browserInstanceId === 'string' && res.browserInstanceId.trim()) {
+      browserInstanceId = res.browserInstanceId.trim();
+    }
+    return browserInstanceId;
+  }
+
+  function isSnapshotAccountMismatch(snap) {
+    const tgt = (snap && snap.target) || 'hoyolab';
+    if (snap && snap.target_account_id) {
+      if (tgt === 'hoyolab' && hoyolabState.loggedIn && hoyolabState.accountId) {
+        return snap.target_account_id !== hoyolabState.accountId;
+      }
+      if (tgt === 'appsample' && appsampleState.loggedIn && appsampleState.accountId) {
+        return snap.target_account_id !== appsampleState.accountId;
+      }
+    }
+    if (snap && snap.browser_instance_id && browserInstanceId) {
+      if (tgt === 'kongying' || !snap.target_account_id) {
+        return snap.browser_instance_id !== browserInstanceId;
+      }
+    }
+    return false;
   }
 
   function showPreviewState(mode) {
@@ -507,6 +541,33 @@
     btnReloadMap.hidden = true;
     showPreviewState('ready');
     updateSelectionTotals();
+  }
+
+  async function ensureBrowserInstanceId() {
+    if (browserInstanceId) return browserInstanceId;
+    const res = await sendBg({ kind: 'GET_BROWSER_INSTANCE_ID' });
+    if (res && res.ok && typeof res.browserInstanceId === 'string' && res.browserInstanceId.trim()) {
+      browserInstanceId = res.browserInstanceId.trim();
+    }
+    return browserInstanceId;
+  }
+
+  function isSnapshotAccountMismatch(snap) {
+    const tgt = (snap && snap.target) || 'hoyolab';
+    if (snap && snap.target_account_id) {
+      if (tgt === 'hoyolab' && hoyolabState.loggedIn && hoyolabState.accountId) {
+        return snap.target_account_id !== hoyolabState.accountId;
+      }
+      if (tgt === 'appsample' && appsampleState.loggedIn && appsampleState.accountId) {
+        return snap.target_account_id !== appsampleState.accountId;
+      }
+    }
+    if (snap && snap.browser_instance_id && browserInstanceId) {
+      if (tgt === 'kongying' || !snap.target_account_id) {
+        return snap.browser_instance_id !== browserInstanceId;
+      }
+    }
+    return false;
   }
 
   async function runPreviewRequest(payload, loadingMsg) {
@@ -815,6 +876,7 @@
   }
 
   async function loadAndRenderHistory() {
+    await ensureBrowserInstanceId();
     const local = await readLocalSnapshots();
     let backend = [];
     if (engineOnline) {
@@ -876,6 +938,10 @@
         undoBtn.type = 'button';
         undoBtn.className = 'btn btn-danger btn-sm';
         undoBtn.textContent = t('importer.history.undo_btn', { count: snap.total_applied || 0 });
+        if (isSnapshotAccountMismatch(snap)) {
+          undoBtn.disabled = true;
+          undoBtn.title = t('importer.history.undo_error', { error: 'account_mismatch' });
+        }
         undoBtn.addEventListener('click', () => handleUndoSnapshot(snap, undoBtn));
         row.appendChild(undoBtn);
       }
@@ -887,7 +953,7 @@
   // Live Batch Mark & 1-Click Rollback Engine
   // -------------------------------------------------------------------------
 
-  async function executeHoyolabBatchLoop(tabId, byMap, isDelete, onProgress) {
+  async function executeHoyolabBatchLoop(tabId, byMap, isDelete, onProgress, expectedAccountId = null) {
     const entries = Object.entries(byMap);
     const totalPins = entries.reduce((sum, [, arr]) => sum + arr.length, 0);
     let donePins = 0;
@@ -909,7 +975,8 @@
             tabId,
             mapId,
             pointIds: slice,
-            isDelete
+            isDelete,
+            expectedAccountId
           });
           if (res && res.ok) {
             batchOk = true;
@@ -933,9 +1000,9 @@
     return { cancelled: false, error: null, donePins, totalPins, appliedByMap };
   }
 
-  async function executeTargetWrite(target, tabId, byMap, isDelete, onProgress) {
+  async function executeTargetWrite(target, tabId, byMap, isDelete, onProgress, expectedAccountId = null) {
     if (target === 'hoyolab') {
-      return executeHoyolabBatchLoop(tabId, byMap, isDelete, onProgress);
+      return executeHoyolabBatchLoop(tabId, byMap, isDelete, onProgress, expectedAccountId);
     }
 
     const entries = Object.entries(byMap);
@@ -959,7 +1026,8 @@
       kind,
       tabId,
       markerIds: flatIds,
-      isDelete
+      isDelete,
+      expectedAccountId
     });
     if (!res || !res.ok) {
       return {
@@ -1001,6 +1069,10 @@
     progressPct.textContent = '0%';
     setBanner(syncBanner, '');
 
+    const startExpectedAccountId =
+      tgt === 'hoyolab'
+        ? (hoyolabState.accountId || null)
+        : (tgt === 'appsample' ? (appsampleState.accountId || null) : null);
     const res = await executeTargetWrite(tgt, targetTabId, byMap, false, (done, tot, mapId) => {
       const pct = tot > 0 ? Math.round((done / tot) * 100) : 100;
       progressBar.style.width = `${pct}%`;
@@ -1008,7 +1080,7 @@
         ? t('importer.sync.progress', { done, total: tot, mapId })
         : t('importer.sync.progress_target', { count: tot, target: providerName(tgt) });
       progressPct.textContent = `${pct}%`;
-    });
+    }, startExpectedAccountId);
 
     syncRunning = false;
     btnCancelSync.hidden = true;
@@ -1023,11 +1095,15 @@
       }
     }
     if (totalApplied > 0) {
+      const instId = await ensureBrowserInstanceId();
+      const acctId = startExpectedAccountId;
       await saveUndoSnapshot({
         id: `imp_${Date.now()}`,
         created_at: Math.floor(Date.now() / 1000),
         source: currentPreview.source || activeSource,
         target: tgt,
+        target_account_id: acctId,
+        browser_instance_id: instId,
         total_applied: totalApplied,
         maps: nonEmptyMaps,
         reverted: false
@@ -1082,6 +1158,16 @@
       );
       return;
     }
+    await ensureBrowserInstanceId();
+    if (isSnapshotAccountMismatch(snap)) {
+      setBanner(
+        syncBanner,
+        t('importer.history.undo_error', { error: 'account_mismatch' }),
+        'error'
+      );
+      await loadAndRenderHistory();
+      return;
+    }
 
     syncRunning = true;
     cancelRequested = false;
@@ -1101,7 +1187,8 @@
           ? t('importer.history.undo_progress', { done, total: tot, mapId })
           : t('importer.sync.progress_target', { count: tot, target: providerName(tgt) });
         progressPct.textContent = `${pct}%`;
-      }
+      },
+      snap.target_account_id || null
     );
 
     syncRunning = false;

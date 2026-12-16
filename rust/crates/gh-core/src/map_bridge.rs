@@ -1827,11 +1827,17 @@ fn solve_component_ssap(
     nv: usize,
     local_edges: &[(usize, usize, f64)],
 ) -> Vec<(usize, usize)> {
-    if local_edges.is_empty() {
+    const MAX_SSAP_EDGE_COST: i64 = 1i64 << 40;
+    let valid_edges: Vec<(usize, usize, f64)> = local_edges
+        .iter()
+        .copied()
+        .filter(|&(u, v, d)| u < nu && v < nv && d.is_finite() && d >= 0.0)
+        .collect();
+    if valid_edges.is_empty() {
         return Vec::new();
     }
     if nu == 1 {
-        let best_v = local_edges
+        let best_v = valid_edges
             .iter()
             .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.cmp(&b.1)))
             .map(|e| e.1)
@@ -1839,7 +1845,7 @@ fn solve_component_ssap(
         return vec![(0, best_v)];
     }
     if nv == 1 {
-        let best_u = local_edges
+        let best_u = valid_edges
             .iter()
             .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)))
             .map(|e| e.0)
@@ -1877,11 +1883,21 @@ fn solve_component_ssap(
         add_edge(&mut adj, 1 + nu + j, snk, 1, 0);
     }
 
-    let mut uv_edge_refs: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(local_edges.len());
-    for &(u_idx, v_idx, dist_val) in local_edges {
+    let mut uv_edge_refs: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(valid_edges.len());
+    for &(u_idx, v_idx, dist_val) in &valid_edges {
         let u_node = 1 + u_idx;
         let v_node = 1 + nu + v_idx;
-        let int_cost = ((dist_val * MICRO_SCALE).round() as i64).max(0);
+        let scaled = dist_val * MICRO_SCALE;
+        let int_cost = if scaled.is_finite() {
+            let rounded = scaled.round();
+            if rounded >= (MAX_SSAP_EDGE_COST as f64) {
+                MAX_SSAP_EDGE_COST
+            } else {
+                (rounded as i64).clamp(0, MAX_SSAP_EDGE_COST)
+            }
+        } else {
+            MAX_SSAP_EDGE_COST
+        };
         let fwd_idx = add_edge(&mut adj, u_node, v_node, 1, int_cost);
         uv_edge_refs.push((u_idx, v_idx, u_node, fwd_idx));
     }
@@ -1907,7 +1923,13 @@ fn solve_component_ssap(
                     continue;
                 }
                 let v = edge.to;
-                let nd = d + edge.cost + pot_u - pot[v];
+                let Some(nd) = d
+                    .checked_add(edge.cost)
+                    .and_then(|s| s.checked_add(pot_u))
+                    .and_then(|s| s.checked_sub(pot[v]))
+                else {
+                    continue;
+                };
                 if nd < dist[v] {
                     dist[v] = nd;
                     parent_node[v] = u;
@@ -1923,14 +1945,22 @@ fn solve_component_ssap(
 
         for node in 0..num_nodes {
             if dist[node] < inf {
-                pot[node] += dist[node];
+                pot[node] = pot[node].saturating_add(dist[node]);
             }
         }
 
         let mut cur = snk;
+        let mut steps = 0usize;
         while cur != src {
+            steps += 1;
+            if steps > num_nodes {
+                break;
+            }
             let prev = parent_node[cur];
             let e_idx = parent_edge[cur];
+            if prev >= num_nodes || e_idx >= adj[prev].len() {
+                break;
+            }
             let rev_idx = adj[prev][e_idx].rev;
             adj[prev][e_idx].cap -= 1;
             adj[cur][rev_idx].cap += 1;
@@ -2045,10 +2075,25 @@ pub fn solve_bipartite_one_to_one(
             }
         }
 
-        for (lu, lv) in solve_component_ssap(comp_u.len(), comp_v.len(), &local_edges) {
-            let gu = comp_u[lu];
-            let gv = comp_v[lv];
-            assignment.insert(gu, (gv, edge_dist[&(gu, gv)]));
+        if comp_u.len() > 60 || comp_v.len() > 60 || local_edges.len() > 4_000 {
+            local_edges.sort_by(|a, b| {
+                a.2.total_cmp(&b.2)
+                    .then_with(|| comp_u[a.0].cmp(&comp_u[b.0]))
+                    .then_with(|| comp_v[a.1].cmp(&comp_v[b.1]))
+            });
+            let mut used_lu = HashSet::new();
+            let mut used_lv = HashSet::new();
+            for (lu, lv, d) in local_edges {
+                if d.is_finite() && d >= 0.0 && used_lu.insert(lu) && used_lv.insert(lv) {
+                    assignment.insert(comp_u[lu], (comp_v[lv], d));
+                }
+            }
+        } else {
+            for (lu, lv) in solve_component_ssap(comp_u.len(), comp_v.len(), &local_edges) {
+                let gu = comp_u[lu];
+                let gv = comp_v[lv];
+                assignment.insert(gu, (gv, edge_dist[&(gu, gv)]));
+            }
         }
     }
 
@@ -2192,9 +2237,9 @@ pub fn match_pins_one_to_one(
     registry: Option<&CategoryRegistry>,
     missing_from_point_list: Option<&[i64]>,
 ) -> CoreResult<TransferReport> {
-    if !options.max_dist.is_finite() || options.max_dist < 0.0 {
+    if !options.max_dist.is_finite() || options.max_dist < 0.0 || options.max_dist > 1e6 {
         return Err(CoreError::InvalidArgument(format!(
-            "max_dist must be finite and non-negative, got {}",
+            "max_dist must be finite and in [0, 1e6], got {}",
             options.max_dist
         )));
     }
@@ -2202,6 +2247,12 @@ pub fn match_pins_one_to_one(
         return Err(CoreError::InvalidArgument(format!(
             "ambiguity_ratio must be >= 1.0, got {}",
             options.ambiguity_ratio
+        )));
+    }
+    if !options.ambiguity_abs_dist.is_finite() || options.ambiguity_abs_dist < 0.0 {
+        return Err(CoreError::InvalidArgument(format!(
+            "ambiguity_abs_dist must be finite and non-negative, got {}",
+            options.ambiguity_abs_dist
         )));
     }
 
@@ -2305,11 +2356,26 @@ pub fn match_pins_one_to_one(
             continue;
         }
 
-        let mut edges: Vec<(usize, usize, f64)> = Vec::new();
-        let mut compat_dists_by_source: HashMap<usize, Vec<(f64, usize)>> = HashMap::new();
-        let mut had_layer_mismatch: HashMap<usize, bool> = HashMap::new();
+        const MAX_MATCH_EDGES_PER_SOURCE: usize = 32;
+        const MAX_TOTAL_MATCH_EDGES: usize = 200_000;
+        let to_grid_cell = |v: f64, cell: f64| -> Option<i64> {
+            if !v.is_finite() || !cell.is_finite() || cell <= 0.0 {
+                return None;
+            }
+            let c = (v / cell).floor();
+            if !c.is_finite() || c.abs() > 1e9 {
+                return None;
+            }
+            Some(c as i64)
+        };
 
-        let use_spatial_grid = (s_indices.len() * t_indices.len()) > 25_000;
+        type TopTwoMatchPair = (Option<(f64, usize)>, Option<(f64, usize)>);
+        let mut edges: Vec<(usize, usize, f64)> = Vec::new();
+        let mut best_pair_by_source: HashMap<usize, TopTwoMatchPair> =
+            HashMap::with_capacity(s_indices.len());
+        let mut had_layer_mismatch: HashMap<usize, bool> = HashMap::with_capacity(s_indices.len());
+
+        let use_spatial_grid = s_indices.len().saturating_mul(t_indices.len()) > 25_000;
         let cell_size = (options.max_dist * options.ambiguity_ratio)
             .max(options.ambiguity_abs_dist)
             .max(1.0);
@@ -2317,75 +2383,111 @@ pub fn match_pins_one_to_one(
         if use_spatial_grid {
             for &t_idx in &t_indices {
                 let tp = &target_pins[t_idx];
-                let cell = (
-                    (tp.x / cell_size).floor() as i64,
-                    (tp.y / cell_size).floor() as i64,
-                );
-                grid.entry(cell).or_default().push(t_idx);
+                if let (Some(cx), Some(cy)) =
+                    (to_grid_cell(tp.x, cell_size), to_grid_cell(tp.y, cell_size))
+                {
+                    grid.entry((cx, cy)).or_default().push(t_idx);
+                }
             }
         }
+
+        let cmp_cand = |a: &(f64, usize), b: &(f64, usize)| -> std::cmp::Ordering {
+            a.0.total_cmp(&b.0).then_with(|| {
+                let tid_a = &target_pins[a.1].target_id;
+                let tid_b = &target_pins[b.1].target_id;
+                tid_a.cmp(tid_b)
+            })
+        };
 
         for &s_idx in &s_indices {
             let s_pin = &source_pins[s_idx];
             let (px, py) = projected_coords[s_idx];
-            let mut compat_list: Vec<(f64, usize)> = Vec::new();
+            if !px.is_finite() || !py.is_finite() {
+                had_layer_mismatch.insert(s_idx, false);
+                best_pair_by_source.insert(s_idx, (None, None));
+                continue;
+            }
+            let mut best1: Option<(f64, usize)> = None;
+            let mut best2: Option<(f64, usize)> = None;
+            let mut src_edges: Vec<(f64, usize)> = Vec::new();
             let mut incompatible_count = 0usize;
 
             let cand_t_indices: Vec<usize> = if use_spatial_grid {
-                let cx = (px / cell_size).floor() as i64;
-                let cy = (py / cell_size).floor() as i64;
-                let mut cands = Vec::new();
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        if let Some(bucket_cells) = grid.get(&(cx + dx, cy + dy)) {
-                            cands.extend(bucket_cells.iter().copied());
+                if let (Some(cx), Some(cy)) =
+                    (to_grid_cell(px, cell_size), to_grid_cell(py, cell_size))
+                {
+                    let mut cands = Vec::new();
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            if let (Some(gx), Some(gy)) = (cx.checked_add(dx), cy.checked_add(dy))
+                                && let Some(bucket_cells) = grid.get(&(gx, gy))
+                            {
+                                cands.extend(bucket_cells.iter().copied());
+                            }
                         }
                     }
+                    cands
+                } else {
+                    Vec::new()
                 }
-                cands
             } else {
                 t_indices.clone()
             };
 
             for t_idx in cand_t_indices {
                 let t_pin = &target_pins[t_idx];
+                if !t_pin.x.is_finite() || !t_pin.y.is_finite() {
+                    continue;
+                }
                 if !layers_compatible(s_pin, t_pin) {
                     incompatible_count += 1;
                     continue;
                 }
                 let d = (px - t_pin.x).hypot(py - t_pin.y);
-                compat_list.push((d, t_idx));
+                if !d.is_finite() {
+                    continue;
+                }
+                let cand = (d, t_idx);
+                if best1.is_none_or(|b1| cmp_cand(&cand, &b1).is_lt()) {
+                    best2 = best1;
+                    best1 = Some(cand);
+                } else if best2.is_none_or(|b2| cmp_cand(&cand, &b2).is_lt()) {
+                    best2 = Some(cand);
+                }
                 if d <= options.max_dist {
-                    edges.push((s_idx, t_idx, d));
+                    src_edges.push(cand);
                 }
             }
 
-            compat_list.sort_by(|a, b| {
-                a.0.total_cmp(&b.0).then_with(|| {
-                    target_pins[a.1]
-                        .target_id
-                        .to_string()
-                        .cmp(&target_pins[b.1].target_id.to_string())
-                })
-            });
-            had_layer_mismatch.insert(s_idx, compat_list.is_empty() && incompatible_count > 0);
-            compat_dists_by_source.insert(s_idx, compat_list);
+            if !src_edges.is_empty() && edges.len() < MAX_TOTAL_MATCH_EDGES {
+                if src_edges.len() > MAX_MATCH_EDGES_PER_SOURCE {
+                    src_edges.sort_by(cmp_cand);
+                    src_edges.truncate(MAX_MATCH_EDGES_PER_SOURCE);
+                }
+                let remain = MAX_TOTAL_MATCH_EDGES.saturating_sub(edges.len());
+                for (d, ti) in src_edges.into_iter().take(remain) {
+                    edges.push((s_idx, ti, d));
+                }
+            }
+            had_layer_mismatch.insert(s_idx, best1.is_none() && incompatible_count > 0);
+            best_pair_by_source.insert(s_idx, (best1, best2));
         }
 
         let assignment = solve_bipartite_one_to_one(&edges, options.use_optimal_assignment);
 
         for s_idx in s_indices {
             let s_pin = &source_pins[s_idx];
-            let compat_list = &compat_dists_by_source[&s_idx];
+            let (best1, best2) = best_pair_by_source.get(&s_idx).copied().unwrap_or((None, None));
             if let Some(&(t_idx, d_assigned)) = assignment.get(&s_idx) {
                 used_target_indices.insert(t_idx);
                 let t_pin = &target_pins[t_idx];
                 let (px, py) = projected_coords[s_idx];
 
-                let second_best = compat_list
-                    .iter()
-                    .find(|(_, cand_ti)| *cand_ti != t_idx)
-                    .map(|(cand_d, _)| *cand_d);
+                let second_best = match (best1, best2) {
+                    (Some((d1, ti1)), _) if ti1 != t_idx => Some(d1),
+                    (_, Some((d2, _))) => Some(d2),
+                    _ => None,
+                };
 
                 let is_ambiguous = second_best.is_some_and(|d2| {
                     d2 <= d_assigned * options.ambiguity_ratio || d2 < options.ambiguity_abs_dist
@@ -2408,19 +2510,7 @@ pub fn match_pins_one_to_one(
                     nearest_distance: None,
                     nearest_target_id: None,
                 });
-            } else if compat_list.is_empty() {
-                unmatched.push(UnmatchedPin {
-                    source: s_pin.clone(),
-                    reason: if use_spatial_grid {
-                        "exceeds_max_dist".to_owned()
-                    } else {
-                        "no_target_in_category".to_owned()
-                    },
-                    nearest_distance: None,
-                    nearest_target_id: None,
-                });
-            } else {
-                let (best_d, best_ti) = compat_list[0];
+            } else if let Some((best_d, best_ti)) = best1 {
                 let reason = if best_d <= options.max_dist {
                     "capacity_exhausted"
                 } else {
@@ -2431,6 +2521,17 @@ pub fn match_pins_one_to_one(
                     reason: reason.to_owned(),
                     nearest_distance: Some(best_d),
                     nearest_target_id: Some(target_pins[best_ti].target_id.clone()),
+                });
+            } else {
+                unmatched.push(UnmatchedPin {
+                    source: s_pin.clone(),
+                    reason: if use_spatial_grid {
+                        "exceeds_max_dist".to_owned()
+                    } else {
+                        "no_target_in_category".to_owned()
+                    },
+                    nearest_distance: None,
+                    nearest_target_id: None,
                 });
             }
         }
@@ -3630,6 +3731,13 @@ pub fn execute_cross_map_export(
         }
     };
 
+    if source_pins.len() > 50_000 {
+        return Err(CoreError::InvalidArgument(format!(
+            "source_pins exceeds maximum ({} > 50000)",
+            source_pins.len()
+        )));
+    }
+
     if format == ExportFormat::Canonical {
         let payload = match &parsed_export {
             Some(res) => CanonicalJsonAdapter::export_parse_result(res, Some(map_id), None),
@@ -3691,6 +3799,13 @@ pub fn execute_cross_map_export(
         }
     };
 
+    if parsed_targets.len() > 50_000 {
+        return Err(CoreError::InvalidArgument(format!(
+            "target_pins exceeds maximum ({} > 50000)",
+            parsed_targets.len()
+        )));
+    }
+
     let affine: Option<AxisAffine> = if let Some(aff_val) = obj.get("affine").filter(|v| v.is_object()) {
         let mut aff = AxisAffine::from_value(aff_val)?;
         if aff.map_id.is_none() {
@@ -3701,6 +3816,11 @@ pub fn execute_cross_map_export(
         obj.get("src_anchors").and_then(|v| v.as_array()),
         obj.get("dst_anchors").and_then(|v| v.as_array()),
     ) {
+        if src_a.len() > 2_000 || dst_a.len() > 2_000 {
+            return Err(CoreError::InvalidArgument(
+                "src_anchors/dst_anchors exceed maximum (2000)".into(),
+            ));
+        }
         let parse_pts = |arr: &[Value]| -> CoreResult<Vec<(f64, f64)>> {
             arr.iter()
                 .map(|v| {
@@ -4277,6 +4397,12 @@ pub fn calibrate_piecewise_from_anchors(
     swap_lat_lng: bool,
     seed_override: Option<&PiecewiseMapTransform>,
 ) -> CoreResult<PiecewiseMapTransform> {
+    if provider_anchors.len() > 2_000 {
+        return Err(CoreError::InvalidArgument(format!(
+            "provider_anchors exceeds maximum ({} > 2000)",
+            provider_anchors.len()
+        )));
+    }
     let prov = provider.trim().to_ascii_lowercase();
     if canonical_anchors.len() < 3 || provider_anchors.len() < 3 {
         if let Some(seed) = seed_override
@@ -4292,6 +4418,62 @@ pub fn calibrate_piecewise_from_anchors(
         )));
     }
 
+    let build_anchor_grid =
+        |cell: f64, inv_sx: f64, inv_sy: f64| -> HashMap<(i64, i64), Vec<usize>> {
+            let mut grid: HashMap<(i64, i64), Vec<usize>> =
+                HashMap::with_capacity(provider_anchors.len().min(4096));
+            let inv_cell = 1.0 / cell.max(1.0);
+            for (pi, p) in provider_anchors.iter().enumerate() {
+                let gx = (p.x * inv_sx * inv_cell).floor();
+                let gy = (p.y * inv_sy * inv_cell).floor();
+                if !gx.is_finite() || !gy.is_finite() || gx.abs() > 1e9 || gy.abs() > 1e9 {
+                    continue;
+                }
+                let bucket = grid.entry((gx as i64, gy as i64)).or_default();
+                if bucket.len() < 64 {
+                    bucket.push(pi);
+                }
+            }
+            grid
+        };
+    let nearest_grid_sq = |grid: &HashMap<(i64, i64), Vec<usize>>,
+                           cell: f64,
+                           pred_x: f64,
+                           pred_y: f64,
+                           inv_sx: f64,
+                           inv_sy: f64|
+     -> (Option<usize>, f64) {
+        let inv_cell = 1.0 / cell.max(1.0);
+        let cx_f = (pred_x * inv_sx * inv_cell).floor();
+        let cy_f = (pred_y * inv_sy * inv_cell).floor();
+        if !cx_f.is_finite() || !cy_f.is_finite() || cx_f.abs() > 1e9 || cy_f.abs() > 1e9 {
+            return (None, f64::INFINITY);
+        }
+        let cx = cx_f as i64;
+        let cy = cy_f as i64;
+        let mut best_j = None;
+        let mut best_sq = f64::INFINITY;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let (Some(gx), Some(gy)) = (cx.checked_add(dx), cy.checked_add(dy))
+                    && let Some(bucket) = grid.get(&(gx, gy))
+                {
+                    for &j in bucket {
+                        let p = &provider_anchors[j];
+                        let ex = (p.x - pred_x) * inv_sx;
+                        let ey = (p.y - pred_y) * inv_sy;
+                        let sq = ex * ex + ey * ey;
+                        if sq < best_sq {
+                            best_sq = sq;
+                            best_j = Some(j);
+                        }
+                    }
+                }
+            }
+        }
+        (best_j, best_sq)
+    };
+
     // 1. Evaluate seed hypothesis first if available (handles single-area partial loads cleanly).
     let mut best_hyp: Option<(usize, f64, f64, f64, f64)> = None;
     let eval_hyp = |sx: f64, bx: f64, sy: f64, dy: f64, thresh: f64| -> usize {
@@ -4300,18 +4482,14 @@ pub fn calibrate_piecewise_from_anchors(
         }
         let inv_sx = 1.0 / sx.abs();
         let inv_sy = 1.0 / sy.abs();
+        let cell = thresh.max(1.0);
+        let grid = build_anchor_grid(cell, inv_sx, inv_sy);
+        let thresh_sq = thresh * thresh;
         let mut count = 0usize;
-        for p in provider_anchors {
-            let mut min_err = f64::INFINITY;
-            for c in canonical_anchors {
-                let ex = (p.x - (sx * c.x + bx)) * inv_sx;
-                let ey = (p.y - (sy * c.y + dy)) * inv_sy;
-                let err = ex.hypot(ey);
-                if err < min_err {
-                    min_err = err;
-                }
-            }
-            if min_err < thresh {
+        for c in canonical_anchors {
+            let pred_x = sx * c.x + bx;
+            let pred_y = sy * c.y + dy;
+            if nearest_grid_sq(&grid, cell, pred_x, pred_y, inv_sx, inv_sy).1 < thresh_sq {
                 count += 1;
             }
         }
@@ -4341,32 +4519,27 @@ pub fn calibrate_piecewise_from_anchors(
             .filter(|a| a.is_statue)
             .collect();
 
-        type Point2Pair = (Vec<(f64, f64)>, Vec<(f64, f64)>);
-        let (src_sub, dst_sub): Point2Pair =
-            if can_statues.len() >= 4 && prv_statues.len() >= 4 && can_statues.len() <= 80 && prv_statues.len() <= 80 {
-                (
-                    can_statues.iter().map(|a| (a.x, a.y)).collect(),
-                    prv_statues.iter().map(|a| (a.x, a.y)).collect(),
-                )
-            } else {
-                // Subsample deterministically to <= 45 points so O(n^2 * m^2) finishes in < 5ms.
-                let step_c = (canonical_anchors.len() / 40).max(1);
-                let step_p = (provider_anchors.len() / 40).max(1);
-                (
-                    canonical_anchors
-                        .iter()
-                        .step_by(step_c)
-                        .take(45)
-                        .map(|a| (a.x, a.y))
-                        .collect(),
-                    provider_anchors
-                        .iter()
-                        .step_by(step_p)
-                        .take(45)
-                        .map(|a| (a.x, a.y))
-                        .collect(),
-                )
-            };
+        let subsample_pts = |pts: Vec<(f64, f64)>, cap: usize| -> Vec<(f64, f64)> {
+            if pts.len() <= cap {
+                return pts;
+            }
+            (0..cap)
+                .map(|i| pts[(i * (pts.len() - 1)) / (cap - 1)])
+                .collect()
+        };
+        type PointPairVecs = (Vec<(f64, f64)>, Vec<(f64, f64)>);
+        let (src_sub, dst_sub): PointPairVecs =
+            if can_statues.len() >= 4 && prv_statues.len() >= 4 {
+            (
+                subsample_pts(can_statues.iter().map(|a| (a.x, a.y)).collect(), 30),
+                subsample_pts(prv_statues.iter().map(|a| (a.x, a.y)).collect(), 30),
+            )
+        } else {
+            (
+                subsample_pts(canonical_anchors.iter().map(|a| (a.x, a.y)).collect(), 30),
+                subsample_pts(provider_anchors.iter().map(|a| (a.x, a.y)).collect(), 30),
+            )
+        };
 
         let target_early = (dst_sub.len().min(src_sub.len()) * 85) / 100;
         let span_x = src_sub
@@ -4382,6 +4555,9 @@ pub fn calibrate_piecewise_from_anchors(
         let min_dx = (span_x * 0.12).max(120.0);
         let min_dy = (span_y * 0.12).max(120.0);
 
+        const MAX_CALIB_HYPOTHESES: usize = 50_000;
+        let mut hypotheses_checked = 0usize;
+
         'outer: for i in 0..src_sub.len() {
             for j in (i + 1)..src_sub.len() {
                 let dx_c = src_sub[j].0 - src_sub[i].0;
@@ -4393,6 +4569,10 @@ pub fn calibrate_piecewise_from_anchors(
                     for b in 0..dst_sub.len() {
                         if a == b {
                             continue;
+                        }
+                        hypotheses_checked += 1;
+                        if hypotheses_checked > MAX_CALIB_HYPOTHESES {
+                            break 'outer;
                         }
                         let sx = (dst_sub[b].0 - dst_sub[a].0) / dx_c;
                         let sy = (dst_sub[b].1 - dst_sub[a].1) / dy_c;
@@ -4417,12 +4597,13 @@ pub fn calibrate_piecewise_from_anchors(
                         let inv_sx = 1.0 / sx.abs();
                         let inv_sy = 1.0 / sy.abs();
                         let mut inl = 0usize;
+                        let r2 = 45.0 * 45.0;
                         for &(px, py) in &dst_sub {
                             let mut ok = false;
                             for &(cx, cy) in &src_sub {
-                                let err = ((px - (sx * cx + bx)) * inv_sx)
-                                    .hypot((py - (sy * cy + dy)) * inv_sy);
-                                if err < 45.0 {
+                                let ex = (px - (sx * cx + bx)) * inv_sx;
+                                let ey = (py - (sy * cy + dy)) * inv_sy;
+                                if ex * ex + ey * ey < r2 {
                                     ok = true;
                                     break;
                                 }
@@ -4462,22 +4643,18 @@ pub fn calibrate_piecewise_from_anchors(
     for &thresh in &ICP_THRESHOLDS {
         let inv_sx = 1.0 / sx.abs();
         let inv_sy = 1.0 / sy.abs();
+        let cell = thresh.max(1.0);
+        let round_grid = build_anchor_grid(cell, inv_sx, inv_sy);
+        let thresh_sq = thresh * thresh;
         let mut round_can = Vec::new();
         let mut round_prv = Vec::new();
         for c in canonical_anchors {
             let pred_x = sx * c.x + bx;
             let pred_y = sy * c.y + dy;
-            let mut best_j = None;
-            let mut best_err = f64::INFINITY;
-            for (j, p) in provider_anchors.iter().enumerate() {
-                let err = ((p.x - pred_x) * inv_sx).hypot((p.y - pred_y) * inv_sy);
-                if err < best_err {
-                    best_err = err;
-                    best_j = Some(j);
-                }
-            }
+            let (best_j, best_sq) =
+                nearest_grid_sq(&round_grid, cell, pred_x, pred_y, inv_sx, inv_sy);
             if let Some(j) = best_j
-                && best_err < thresh
+                && best_sq < thresh_sq
             {
                 round_can.push((c.x, c.y));
                 round_prv.push((provider_anchors[j].x, provider_anchors[j].y));
@@ -4526,56 +4703,70 @@ pub fn calibrate_piecewise_from_anchors(
     let mut unmatched_by_area: BTreeMap<i32, Vec<&CanonicalAnchor>> = BTreeMap::new();
     let mut total_sq_err = 0.0;
     let mut total_matched = 0usize;
+    let scan_grid = build_anchor_grid(35.0, inv_sx, inv_sy);
 
     for c in canonical_anchors {
         let pred_x = sx * c.x + bx;
         let pred_y = sy * c.y + dy;
-        let mut best_err = f64::INFINITY;
-        for p in provider_anchors {
-            let err = ((p.x - pred_x) * inv_sx).hypot((p.y - pred_y) * inv_sy);
-            if err < best_err {
-                best_err = err;
-            }
-        }
-        if best_err < 12.0 {
-            total_sq_err += best_err * best_err;
+        let (_, best_sq) = nearest_grid_sq(&scan_grid, 35.0, pred_x, pred_y, inv_sx, inv_sy);
+        if best_sq < 144.0 {
+            total_sq_err += best_sq;
             total_matched += 1;
-        } else if best_err >= 35.0 {
+        } else if best_sq >= 1225.0 {
             unmatched_by_area.entry(c.area_id).or_default().push(c);
         }
     }
 
+    let zone_cell = 20.0_f64;
+    let zone_grid = build_anchor_grid(zone_cell, inv_sx, inv_sy);
+    let has_nearby_anchor = |px: f64, py: f64| -> bool {
+        nearest_grid_sq(&zone_grid, zone_cell, px, py, inv_sx, inv_sy).1 < 400.0
+    };
+
+    let mut area_clusters: Vec<(i32, Vec<&CanonicalAnchor>)> = unmatched_by_area
+        .into_iter()
+        .filter(|(_, c)| c.len() >= 4)
+        .collect();
+    area_clusters.sort_by_key(|a| std::cmp::Reverse(a.1.len()));
+    area_clusters.truncate(16);
+
     let mut zones = Vec::new();
-    for (area_id, cluster) in unmatched_by_area {
-        if cluster.len() < 4 {
-            continue;
-        }
-        // Translation voting at fixed base scale (sx, sy).
+    for (area_id, cluster) in area_clusters {
+        // Subsample voting set (<= 24) so Stage 4 translation voting stays O(1)-bounded per hypothesis.
+        let eval_cluster: Vec<&CanonicalAnchor> = if cluster.len() <= 24 {
+            cluster.clone()
+        } else {
+            (0..24)
+                .map(|i| cluster[(i * (cluster.len() - 1)) / 23])
+                .collect()
+        };
+        let eval_early = ((eval_cluster.len() * 9) / 10).max(4);
+        // Translation voting at fixed base scale (sx, sy) with O(1) spatial hash grid lookup.
         let mut best_shift: Option<(usize, f64, f64)> = None;
-        for c0 in cluster.iter().take(6) {
+        'vote_loop: for c0 in cluster.iter().take(6) {
             for p0 in provider_anchors {
                 let cand_bx = p0.x - sx * c0.x;
                 let cand_dy = p0.y - sy * c0.y;
                 let mut inl = 0usize;
-                for c in &cluster {
+                for c in &eval_cluster {
                     let px = sx * c.x + cand_bx;
                     let py = sy * c.y + cand_dy;
-                    let ok = provider_anchors
-                        .iter()
-                        .any(|p| ((p.x - px) * inv_sx).hypot((p.y - py) * inv_sy) < 20.0);
-                    if ok {
+                    if has_nearby_anchor(px, py) {
                         inl += 1;
                     }
                 }
                 if best_shift.is_none_or(|(bi, ..)| inl > bi) {
                     best_shift = Some((inl, cand_bx, cand_dy));
+                    if inl >= eval_early {
+                        break 'vote_loop;
+                    }
                 }
             }
         }
         let Some((inl, z_bx, z_dy)) = best_shift else {
             continue;
         };
-        if inl < 4 || inl * 10 < cluster.len() * 7 {
+        if inl < 4 || inl * 10 < eval_cluster.len() * 7 {
             continue;
         }
         // Refine zone offset via mean residual and verify sub-15u RMSE.
@@ -4586,15 +4777,16 @@ pub fn calibrate_piecewise_from_anchors(
         for c in &cluster {
             let px = sx * c.x + z_bx;
             let py = sy * c.y + z_dy;
-            if let Some((best_p, err)) = provider_anchors
-                .iter()
-                .map(|p| (p, ((p.x - px) * inv_sx).hypot((p.y - py) * inv_sy)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                && err < 20.0
+            let (best_j, best_sq) =
+                nearest_grid_sq(&zone_grid, zone_cell, px, py, inv_sx, inv_sy);
+            if let Some(j) = best_j
+                && best_sq < 400.0
             {
+                let best_p = &provider_anchors[j];
+                let err = best_sq.sqrt();
                 c_pts.push((c.x, c.y));
                 p_pts.push((best_p.x, best_p.y));
-                z_sq += err * err;
+                z_sq += best_sq;
                 z_max = z_max.max(err);
             }
         }
@@ -4706,6 +4898,12 @@ pub fn execute_provider_calibration(
 
     let mut provider_anchors = Vec::new();
     if let Some(arr) = obj.get("anchors").and_then(Value::as_array) {
+        if arr.len() > 2_000 {
+            return Err(CoreError::InvalidArgument(format!(
+                "anchors exceeds maximum ({} > 2000)",
+                arr.len()
+            )));
+        }
         for item in arr {
             let Some(m) = item.as_object() else {
                 continue;
@@ -6458,5 +6656,109 @@ mod tests {
                 "appsample map 2 ({cx}, {cy}) did not fall back to base"
             );
         }
+    }
+
+    #[test]
+    fn wave3_ssap_overflow_dense_colocated_and_large_calibration_are_bounded() {
+        let ident_af = AxisAffine {
+            ax: 1.0,
+            bx: 0.0,
+            cy: 1.0,
+            dy: 0.0,
+            map_id: Some(2),
+            rmse: 0.0,
+            max_residual: 0.0,
+            anchor_count: 0,
+            source: "test".to_owned(),
+        };
+        // 1. Extreme SSAP edge costs (1e15) never overflow or infinite-loop
+        let extreme_edges = vec![
+            (0, 0, 1e15_f64),
+            (0, 1, 1.0),
+            (1, 0, 2.0),
+            (1, 1, 1e15_f64),
+            (2, 2, 1e15_f64),
+            (3, 4, f64::NAN),
+        ];
+        let matched = solve_bipartite_one_to_one(&extreme_edges, true);
+        assert!(matched.len() >= 2);
+        assert!(match_pins_one_to_one(
+            &[],
+            &[],
+            &ident_af,
+            MatchOptions {
+                max_dist: 1e15,
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .is_err());
+
+        // 2. Dense N=500 colocated pins finish quickly with capped per-source edges
+        let t0 = std::time::Instant::now();
+        let src: Vec<CanonicalPin> = (0..500)
+            .map(|i| CanonicalPin::new(1000 + i as i64, 2, 2, "statue", 100.0, 200.0))
+            .collect();
+        let dst: Vec<TargetPin> = (0..500)
+            .map(|i| {
+                let mut t = TargetPin::new(TargetId::Int(2000 + i as i64), 100.0, 200.0);
+                t.map_id = Some(2);
+                t.canonical_category = Some("statue".to_owned());
+                t.is_underground = Some(false);
+                t
+            })
+            .collect();
+        let rep = match_pins_one_to_one(
+            &src,
+            &dst,
+            &ident_af,
+            MatchOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(
+            t0.elapsed().as_secs_f64() < 3.0,
+            "dense match took {:?}",
+            t0.elapsed()
+        );
+        assert!(!rep.matched.is_empty());
+
+        // 3. Calibration with 80 statues + 2000 anchors finishes fast
+        let mut can_a = Vec::with_capacity(2_000);
+        let mut prv_a = Vec::with_capacity(2_000);
+        for i in 0..2_000 {
+            let x = (i as f64) * 5.0 - 4000.0;
+            let y = ((i * 7) % 900) as f64 - 450.0;
+            can_a.push(CanonicalAnchor {
+                area_id: i / 500,
+                label_id: if i < 80 { 2 } else { 3 },
+                x,
+                y,
+            });
+            prv_a.push(ProviderAnchor {
+                x: x * 1.2 + 50.0,
+                y: y * -1.2 + 10.0,
+                is_statue: i < 80,
+            });
+        }
+        let t_cal = std::time::Instant::now();
+        let cal = calibrate_piecewise_from_anchors(
+            "appsample",
+            2,
+            &can_a,
+            &prv_a,
+            Some(true),
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(
+            t_cal.elapsed().as_secs_f64() < 5.0,
+            "cal took {:?}",
+            t_cal.elapsed()
+        );
+        assert!(cal.matched_anchors > 10);
     }
 }

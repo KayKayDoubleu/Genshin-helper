@@ -173,7 +173,11 @@ def verify_extension_i18n_and_manifest() -> None:
         "btn-power-toggle",
         "btn-trigger-diag",
         "tab-btn-control",
+        "tab-btn-tools",
+        "tab-btn-wish",
         "tab-btn-settings",
+        "btn-wish-import",
+        "btn-wish-copy-url",
         "toggle-auto-sync",
         "toggle-compact-ui",
         "btn-open-map",
@@ -236,8 +240,18 @@ def verify_extension_i18n_and_manifest() -> None:
         "https://act.hoyolab.com/*",
         "https://v3.yuanshen.site/*",
         "https://genshin-impact-map.appsample.com/*",
+        "https://paimon.moe/*",
     ):
         assert required_origin in host_perms, f"Missing Tier 1 host_permission '{required_origin}' in manifest.json"
+    assert any(
+        entry.get("matches") == ["https://paimon.moe/*"]
+        and "paimon_bridge.js" in entry.get("js", [])
+        and entry.get("world") != "MAIN"
+        for entry in cs
+    ), "paimon_bridge.js must run in ISOLATED world on https://paimon.moe/*"
+    assert '"/wish_url"' not in bg_txt.split("MAP_TAB_ALLOWED_ROUTES")[1].split("});")[0], (
+        "/wish_url must NEVER be in MAP_TAB_ALLOWED_ROUTES"
+    )
     assert any(
         entry.get("world") == "MAIN"
         and "coord_transform.js" in entry.get("js", [])
@@ -265,6 +279,14 @@ def verify_extension_i18n_and_manifest() -> None:
     routes_js_keys = set(re.findall(r"\bt\(\s*'([a-z0-9_.]+)'", routes_js))
     missing_routes_js = sorted(routes_js_keys - set(ext_en.keys()))
     assert not missing_routes_js, f"Undefined i18n keys referenced in routes.js: {missing_routes_js}"
+
+    paimon_js = _read_text("extension/paimon_bridge.js")
+    assert ".innerHTML" not in paimon_js, "paimon_bridge.js MUST remain zero-innerHTML"
+    assert "attachShadow({ mode: 'closed' })" in paimon_js, "paimon_bridge.js MUST mount a closed Shadow DOM"
+    assert "e.isTrusted" in paimon_js, "paimon_bridge.js MUST enforce event.isTrusted on user triggers"
+    paimon_js_keys = set(re.findall(r"\bt\(\s*'([a-z0-9_.]+)'", paimon_js))
+    missing_paimon_js = sorted(paimon_js_keys - set(ext_en.keys()))
+    assert not missing_paimon_js, f"Undefined i18n keys referenced in paimon_bridge.js: {missing_paimon_js}"
 
     # Verify zero eval() and zero dynamic innerHTML/outerHTML/insertAdjacentHTML sinks (AMO lint safety)
     ext_dir = os.path.join(PROJECT_ROOT, "extension")
@@ -418,6 +440,7 @@ def verify_js_with_node() -> None:
         "extension/routes.js",
         "extension/page_main.js",
         "extension/content_bridge.js",
+        "extension/paimon_bridge.js",
         "extension/background.js",
         "extension/route_hook.js",
     ]

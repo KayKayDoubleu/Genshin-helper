@@ -163,6 +163,7 @@
     'step_prev',
     'step_next',
     'set_section',
+    'section',
     'mark_stop',
     'unmark_stop',
     'parse_share_url'

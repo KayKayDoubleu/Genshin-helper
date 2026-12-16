@@ -6,16 +6,15 @@ on:
       - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 jobs:
-  build-and-release:
-    name: Build Windows Setup Installer & Publish Release
+  build-windows:
+    name: Build & Verify Windows Setup Installer
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../gh-cargo-target
     defaults:
@@ -26,7 +25,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -46,26 +45,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "20"
-
       - name: Install Inno Setup 6
         run: choco install innosetup --version 6.7.1 -y --no-progress
 
-      - name: Verify pre-build gates (clippy, nextest, i18n/ext, IP audit)
+      - name: Verify pre-build gates (clippy, nextest, i18n/ext, XPI tests, version/IP audit)
         run: |
           $env:PYTHONUTF8 = "1"
-          cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path rust/Cargo.toml --locked --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo nextest run --manifest-path rust/Cargo.toml --workspace
+          cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/verify_i18n_and_ext_v5.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/build_firefox_xpi.py --out dist/firefox-lint.zip --lint
+          python -m unittest tests/test_build_firefox_xpi.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item -LiteralPath dist/firefox-lint.zip -Force -ErrorAction SilentlyContinue
+          python scripts/bump_version.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/audit_release.py --strict-ip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/audit_release.py --dir rust --strict-ip
@@ -182,9 +177,56 @@ jobs:
           }
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/smoke_test_installer.ps1 -InstallerPath $Setup.FullName -ConfirmCiRunner
 
+      - name: Upload verified Windows installer artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: setup-release-artifacts
+          path: |
+            dist/installer/GenshinHelper-Setup-v*.exe
+            dist/installer/GenshinHelper-Firefox-v*-amo-upload.zip
+            dist/installer/SHA256SUMS.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  firefox-amo:
+    name: Lint & Sign Firefox Extension (.xpi)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      npm_config_ignore_scripts: "true"
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      xpi_staged: ${{ steps.amo_sign.outputs.xpi_staged }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12 (stdlib tooling)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20 (isolated Firefox AMO tooling)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+
+      - name: Lint Firefox WebExtension bundle
+        run: |
+          $env:PYTHONUTF8 = "1"
+          python scripts/build_firefox_xpi.py --out dist/firefox-lint.zip --lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath dist/firefox-lint.zip -Force -ErrorAction SilentlyContinue
+
       # Opt-in Mozilla AMO Self-Distribution Signing (Unlisted .xpi).
-      # Configure both repository secrets (`AMO_JWT_ISSUER`, `AMO_JWT_SECRET` from addons.mozilla.org/developers/addon/api/key/)
-      # on tagged releases (`v*`) to sign & attach `GenshinHelper-Firefox-v*.xpi` automatically.
+      # Isolated from GitHub release/attestation tokens and Windows binaries.
       - name: Check AMO Firefox extension signing configuration
         id: amo_gate
         if: startsWith(github.ref, 'refs/tags/v')
@@ -204,13 +246,18 @@ jobs:
             Write-Host "AMO secrets not configured; skipping automated .xpi signing."
           }
 
-      - name: Sign Firefox Extension (.xpi) via AMO (Unlisted)
+      - name: Sign Firefox Extension (.xpi) via AMO (Unlisted) & verify parity
         id: amo_sign
-        if: startsWith(github.ref, 'refs/tags/v') && steps.amo_gate.outputs.enabled == 'true'
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
+          if ("${{ steps.amo_gate.outputs.enabled }}" -ne "true") {
+            "xpi_staged=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
+          }
+          $env:PYTHONUTF8 = "1"
           $env:WEB_EXT_API_KEY = $env:WEB_EXT_API_KEY.Trim()
           $env:WEB_EXT_API_SECRET = $env:WEB_EXT_API_SECRET.Trim()
           $Mf = Get-Content -LiteralPath "extension/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json
@@ -258,17 +305,94 @@ jobs:
           }
 
           if ($XpiStaged) {
-            $XpiHash = (Get-FileHash -Path $DestPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$XpiHash  $DestName" | Out-File -FilePath "dist/installer/SHA256SUMS.txt" -Append -Encoding utf8
+            python scripts/build_firefox_xpi.py --verify-xpi $DestPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             "xpi_staged=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Signed Firefox .xpi staged: $DestName ($XpiHash)"
+            Write-Host "Verified signed Firefox .xpi staged: $DestName"
           } else {
             "xpi_staged=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
           exit 0
 
+      - name: Upload verified Firefox signed .xpi artifact
+        if: startsWith(github.ref, 'refs/tags/v') && steps.amo_sign.outputs.xpi_staged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: firefox-xpi-artifact
+          path: dist/installer/GenshinHelper-Firefox-v*.xpi
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    name: Attest & Publish GitHub Release
+    needs: [build-windows, firefox-amo]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12 (pure-Python XPI verification)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Download verified Windows installer artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: setup-release-artifacts
+          path: dist/installer
+
+      - name: Download verified Firefox signed .xpi artifact
+        if: startsWith(github.ref, 'refs/tags/v') && needs.firefox-amo.outputs.xpi_staged == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: firefox-xpi-artifact
+          path: dist/installer
+
+      - name: Re-verify XPI source parity & recompute final SHA256SUMS.txt
+        run: |
+          $env:PYTHONUTF8 = "1"
+          $Setup = Get-ChildItem -Path "dist/installer/GenshinHelper-Setup-v*.exe" | Select-Object -First 1
+          if (-not $Setup) {
+            throw "Missing GenshinHelper-Setup-v*.exe in downloaded artifacts."
+          }
+          $Lines = [System.Collections.Generic.List[string]]::new()
+          $SetupHash = (Get-FileHash -Path $Setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $Lines.Add("$SetupHash  $($Setup.Name)")
+
+          if ("${{ needs.firefox-amo.outputs.xpi_staged }}" -eq "true") {
+            $Xpi = Get-ChildItem -Path "dist/installer/GenshinHelper-Firefox-v*.xpi" | Select-Object -First 1
+            if (-not $Xpi) {
+              throw "Expected Firefox .xpi missing from downloaded artifacts."
+            }
+            python scripts/build_firefox_xpi.py --verify-xpi $Xpi.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $XpiHash = (Get-FileHash -Path $Xpi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $Lines.Add("$XpiHash  $($Xpi.Name)")
+          }
+
+          [System.IO.File]::WriteAllLines(
+            (Join-Path (Resolve-Path "dist/installer").Path "SHA256SUMS.txt"),
+            $Lines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          Write-Host "Final SHA256SUMS.txt:"
+          Get-Content -LiteralPath "dist/installer/SHA256SUMS.txt"
+
       - name: Generate GitHub build provenance attestation (Setup only)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.amo_sign.outputs.xpi_staged != 'true'
+        if: startsWith(github.ref, 'refs/tags/v') && needs.firefox-amo.outputs.xpi_staged != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
@@ -276,7 +400,7 @@ jobs:
             ${{ github.workspace }}/dist/installer/SHA256SUMS.txt
 
       - name: Generate GitHub build provenance attestation (Setup + Firefox .xpi)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.amo_sign.outputs.xpi_staged == 'true'
+        if: startsWith(github.ref, 'refs/tags/v') && needs.firefox-amo.outputs.xpi_staged == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |

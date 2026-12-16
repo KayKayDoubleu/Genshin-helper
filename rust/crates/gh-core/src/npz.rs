@@ -5,7 +5,6 @@
 use crate::atomic_io;
 use crate::{CoreError, CoreResult};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
@@ -14,6 +13,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 const NPY_MAGIC: &[u8; 6] = b"\x93NUMPY";
 const MAX_NPY_HEADER_BYTES: usize = 1_048_576;
 const NPY_READ_CHUNK_BYTES: usize = 64 * 1024;
+pub const MAX_NPZ_ENTRIES: usize = 4_096;
+pub const MAX_NPY_NDIM: usize = 16;
+pub const MAX_NPY_ARRAY_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_NPZ_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NpyDType {
@@ -208,7 +211,14 @@ impl NpyArray {
         Ok(slice[0])
     }
 
-    pub fn from_npy_reader<R: Read>(mut reader: R) -> CoreResult<Self> {
+    pub fn from_npy_reader<R: Read>(reader: R) -> CoreResult<Self> {
+        Self::from_npy_reader_with_max_bytes(reader, MAX_NPY_ARRAY_BYTES)
+    }
+
+    pub fn from_npy_reader_with_max_bytes<R: Read>(
+        mut reader: R,
+        max_array_bytes: usize,
+    ) -> CoreResult<Self> {
         let mut magic = [0u8; 6];
         reader.read_exact(&mut magic)?;
         if &magic != NPY_MAGIC {
@@ -252,6 +262,12 @@ impl NpyArray {
         };
 
         let (dtype, fortran_order, shape) = parse_npy_header(&header_str)?;
+        if shape.len() > MAX_NPY_NDIM {
+            return Err(CoreError::InvalidData(format!(
+                "NPY array dimensionality {} exceeds limit ({MAX_NPY_NDIM})",
+                shape.len()
+            )));
+        }
         if fortran_order && shape.len() > 1 {
             return Err(CoreError::InvalidData(
                 "Fortran-ordered multidimensional NPY arrays are not supported".to_owned(),
@@ -262,6 +278,11 @@ impl NpyArray {
         let expected_bytes = elem_count
             .checked_mul(dtype.item_size())
             .ok_or_else(|| CoreError::InvalidData("NPY payload byte size overflow".to_owned()))?;
+        if expected_bytes > max_array_bytes {
+            return Err(CoreError::InvalidData(format!(
+                "NPY payload ({expected_bytes} bytes) exceeds maximum allowed ({max_array_bytes} bytes)"
+            )));
+        }
 
         let raw = read_exact_bounded(reader, expected_bytes)?;
         let data = match dtype {
@@ -401,7 +422,14 @@ impl NpzArchive {
 
     pub fn read_from<R: Read + Seek>(reader: R) -> CoreResult<Self> {
         let mut archive = ZipArchive::new(reader)?;
+        if archive.len() > MAX_NPZ_ENTRIES {
+            return Err(CoreError::InvalidData(format!(
+                "NPZ archive entry count {} exceeds limit ({MAX_NPZ_ENTRIES})",
+                archive.len()
+            )));
+        }
         let mut arrays = BTreeMap::new();
+        let mut total_bytes: usize = 0;
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx)?;
             let name = entry.name()?.into_owned();
@@ -411,21 +439,52 @@ impl NpzArchive {
             let key = name.strip_suffix(".npy").ok_or_else(|| {
                 CoreError::InvalidData(format!("NPZ entry '{name}' does not end with .npy"))
             })?;
+            let remaining = MAX_NPZ_TOTAL_BYTES.saturating_sub(total_bytes);
+            let max_entry_bytes = MAX_NPY_ARRAY_BYTES.min(remaining);
+            if entry.size() > max_entry_bytes.saturating_add(MAX_NPY_HEADER_BYTES + 64) as u64 {
+                return Err(CoreError::InvalidData(format!(
+                    "NPZ entry '{name}' declared size ({}) exceeds archive budget",
+                    entry.size()
+                )));
+            }
             let key_owned = key.to_owned();
-            let arr = NpyArray::from_npy_reader(&mut entry)?;
+            let arr = NpyArray::from_npy_reader_with_max_bytes(&mut entry, max_entry_bytes)?;
+            let payload_bytes = arr.elem_count().saturating_mul(arr.dtype().item_size());
+            total_bytes = total_bytes
+                .checked_add(payload_bytes)
+                .filter(|&sum| sum <= MAX_NPZ_TOTAL_BYTES)
+                .ok_or_else(|| {
+                    CoreError::InvalidData(format!(
+                        "NPZ cumulative payload exceeds limit ({MAX_NPZ_TOTAL_BYTES} bytes)"
+                    ))
+                })?;
             arrays.insert(key_owned, arr);
         }
         Ok(Self { arrays })
     }
 
     pub fn read_file(path: &Path) -> CoreResult<Self> {
-        let file = File::open(path)?;
+        let file = atomic_io::open_file_no_follow_read(path)?;
         Self::read_from(BufReader::new(file))
     }
 
     pub fn read_single_from_file(path: &Path, key: &str) -> CoreResult<NpyArray> {
-        let file = File::open(path)?;
+        Self::read_single_from_file_with_max_bytes(path, key, MAX_NPY_ARRAY_BYTES)
+    }
+
+    pub fn read_single_from_file_with_max_bytes(
+        path: &Path,
+        key: &str,
+        max_bytes: usize,
+    ) -> CoreResult<NpyArray> {
+        let file = atomic_io::open_file_no_follow_read(path)?;
         let mut archive = ZipArchive::new(BufReader::new(file))?;
+        if archive.len() > MAX_NPZ_ENTRIES {
+            return Err(CoreError::InvalidData(format!(
+                "NPZ archive entry count {} exceeds limit ({MAX_NPZ_ENTRIES})",
+                archive.len()
+            )));
+        }
         let clean = key.strip_suffix(".npy").unwrap_or(key);
         let entry_name = format!("{clean}.npy");
         let mut entry = match archive.by_name(&entry_name) {
@@ -438,12 +497,18 @@ impl NpzArchive {
             }
             Err(e) => return Err(CoreError::Zip(e)),
         };
-        NpyArray::from_npy_reader(&mut entry)
+        NpyArray::from_npy_reader_with_max_bytes(&mut entry, max_bytes)
     }
 
     pub fn list_keys_from_file(path: &Path) -> CoreResult<Vec<String>> {
-        let file = File::open(path)?;
+        let file = atomic_io::open_file_no_follow_read(path)?;
         let archive = ZipArchive::new(BufReader::new(file))?;
+        if archive.len() > MAX_NPZ_ENTRIES {
+            return Err(CoreError::InvalidData(format!(
+                "NPZ archive entry count {} exceeds limit ({MAX_NPZ_ENTRIES})",
+                archive.len()
+            )));
+        }
         let mut keys = Vec::with_capacity(archive.len());
         for name_res in archive.file_names() {
             let name = name_res?;
@@ -483,16 +548,19 @@ impl NpzArchive {
     }
 
     pub fn validate_npz_file(path: &Path) -> bool {
-        let Ok(file) = File::open(path) else {
+        let Ok(file) = atomic_io::open_file_no_follow_read(path) else {
             return false;
         };
         let Ok(mut archive) = ZipArchive::new(BufReader::new(file)) else {
             return false;
         };
-        if archive.is_empty() {
+        if archive.is_empty() || archive.len() > MAX_NPZ_ENTRIES {
             return false;
         }
         let mut entry_count = 0usize;
+        let mut total_uncomp: u64 = 0;
+        let max_entry = (MAX_NPY_ARRAY_BYTES + MAX_NPY_HEADER_BYTES + 64) as u64;
+        let max_total = (MAX_NPZ_TOTAL_BYTES + (MAX_NPY_HEADER_BYTES + 64) * MAX_NPZ_ENTRIES) as u64;
         for idx in 0..archive.len() {
             let Ok(mut entry) = archive.by_index(idx) else {
                 return false;
@@ -500,6 +568,16 @@ impl NpzArchive {
             if entry.is_dir() {
                 continue;
             }
+            if entry.size() > max_entry {
+                return false;
+            }
+            let Some(next_total) = total_uncomp.checked_add(entry.size()) else {
+                return false;
+            };
+            if next_total > max_total {
+                return false;
+            }
+            total_uncomp = next_total;
             let Ok(name) = entry.name() else {
                 return false;
             };
@@ -833,8 +911,36 @@ mod tests {
         let err = NpyArray::from_npy_bytes(&raw)
             .expect_err("huge-shape truncated NPY must return Err without OOM abort");
         assert!(
-            matches!(err, CoreError::Io(ref io) if io.kind() == std::io::ErrorKind::UnexpectedEof),
+            matches!(err, CoreError::InvalidData(ref msg) if msg.contains("exceeds maximum allowed")),
             "unexpected error variant: {err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_deflate_npz_bomb_without_large_allocation() {
+        // Craft a tiny Deflate-compressed .npz declaring a 160 MiB array (exceeds MAX_NPY_ARRAY_BYTES).
+        let header = b"{'descr': '|u1', 'fortran_order': False, 'shape': (167772160,)}\n";
+        let mut npy = Vec::with_capacity(10 + header.len() + 64);
+        npy.extend_from_slice(NPY_MAGIC);
+        npy.extend_from_slice(&[1, 0]);
+        npy.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        npy.extend_from_slice(header);
+        npy.extend_from_slice(&[0u8; 64]);
+
+        let mut zip_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut zip_buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zw.start_file("bomb.npy", opts).unwrap();
+            zw.write_all(&npy).unwrap();
+            zw.finish().unwrap();
+        }
+        zip_buf.set_position(0);
+        let err = NpzArchive::read_from(zip_buf)
+            .expect_err("oversized entry must fail upfront before decompressing");
+        assert!(
+            matches!(err, CoreError::InvalidData(_)),
+            "unexpected error: {err:?}"
         );
     }
 

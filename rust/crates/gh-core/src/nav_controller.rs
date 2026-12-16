@@ -1310,6 +1310,11 @@ pub struct InitialNavControllerState {
     pub last_guidance: Option<NavGuidance>,
 }
 
+pub const MAX_NAV_PINS: usize = 15_000;
+const MAX_NAV_HISTORY: usize = 2_000;
+const MAX_COLLECTED_IDS: usize = 50_000;
+const MAX_PROTECTED_PINS: usize = 2_000;
+
 impl Default for NavigationController {
     fn default() -> Self {
         Self::new()
@@ -1404,7 +1409,7 @@ impl NavigationController {
     }
 
     pub fn with_collected_ids(mut self, ids: impl IntoIterator<Item = String>) -> Self {
-        self.collected_ids = ids.into_iter().collect();
+        self.collected_ids = ids.into_iter().take(MAX_COLLECTED_IDS).collect();
         self
     }
 
@@ -1522,7 +1527,7 @@ impl NavigationController {
         self.active_space = None;
         self.last_guidance = None;
 
-        self.collected_ids = st.collected_ids.into_iter().collect();
+        self.collected_ids = st.collected_ids.into_iter().take(MAX_COLLECTED_IDS).collect();
         self.local_only_collected_ids = self.collected_ids.clone();
         self.skipped_ids = st.skipped_ids.into_iter().collect();
         self.blacklisted_ids = st.blacklisted_ids.into_iter().collect();
@@ -1618,12 +1623,41 @@ impl NavigationController {
 
     pub fn protect_pin(&mut self, pin_id: &str, seconds: f64) {
         let now = (self.clock)();
+        self.protected_until.retain(|_, &mut until| until > now);
+        if self.protected_until.len() >= MAX_PROTECTED_PINS
+            && !self.protected_until.contains_key(pin_id)
+            && let Some(earliest_key) = self
+                .protected_until
+                .iter()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(k, _)| k.clone())
+        {
+            self.protected_until.remove(&earliest_key);
+        }
         let dur = if seconds.is_finite() {
             seconds.max(0.0)
         } else {
             0.0
         };
         self.protected_until.insert(pin_id.to_owned(), now + dur);
+    }
+
+    fn push_history_entry(&mut self, entry: HistoryEntry, pin: NavPin) {
+        self.history_pins.insert(entry.pin_id.clone(), pin);
+        self.history.push(entry);
+        if self.history.len() > MAX_NAV_HISTORY {
+            let excess = self.history.len() - MAX_NAV_HISTORY;
+            self.history.drain(..excess);
+            let live: HashSet<&str> = self.history.iter().map(|e| e.pin_id.as_str()).collect();
+            self.history_pins.retain(|k, _| live.contains(k.as_str()));
+        }
+    }
+
+    fn insert_collected_id_bounded(&mut self, pin_id: &str) -> bool {
+        if !self.collected_ids.contains(pin_id) && self.collected_ids.len() >= MAX_COLLECTED_IDS {
+            return false;
+        }
+        self.collected_ids.insert(pin_id.to_owned())
     }
 
     fn is_protected(&mut self, pin_id: &str) -> bool {
@@ -1912,6 +1946,23 @@ impl NavigationController {
         had_lock
     }
 
+    /// Inserts or updates a single synthetic pin in O(1) without cloning all active pins.
+    pub fn upsert_synthetic_pin(&mut self, mut pin: NavPin) -> bool {
+        pin.normalize();
+        let pid = pin.id.clone();
+        if !self.pins_by_id.contains_key(&pid) {
+            if self.pins_by_id.len() >= MAX_NAV_PINS {
+                return false;
+            }
+            self.pin_order.push(pid.clone());
+        }
+        self.pins_by_id.insert(pid, pin.clone());
+        if self.active_space.is_none() {
+            self.active_space = Some(pin.space_key());
+        }
+        true
+    }
+
     /// Locks navigation onto a single target pin until collected/skipped/blacklisted,
     /// cleared via [`Self::clear_target_lock`], or replaced by a loaded route.
     pub fn lock_target_pin(&mut self, mut pin: NavPin) -> NavPin {
@@ -1939,10 +1990,29 @@ impl NavigationController {
             if pin.parent_label_id.is_none() {
                 pin.parent_label_id = existing.parent_label_id;
             }
+            self.pins_by_id.insert(pid.clone(), pin.clone());
         } else {
-            self.pin_order.push(pid.clone());
+            if self.pins_by_id.len() >= MAX_NAV_PINS {
+                let route_ids: HashSet<&str> = self
+                    .route_queue
+                    .as_ref()
+                    .map(|rq| rq.iter().map(String::as_str).collect())
+                    .unwrap_or_default();
+                let evict_idx = self.pin_order.iter().position(|id| {
+                    self.user_locked_id.as_deref() != Some(id.as_str())
+                        && self.pinned_override_id.as_deref() != Some(id.as_str())
+                        && !route_ids.contains(id.as_str())
+                });
+                if let Some(idx) = evict_idx {
+                    let evicted = self.pin_order.remove(idx);
+                    self.pins_by_id.remove(&evicted);
+                }
+            }
+            if self.pins_by_id.len() < MAX_NAV_PINS {
+                self.pin_order.push(pid.clone());
+                self.pins_by_id.insert(pid.clone(), pin.clone());
+            }
         }
-        self.pins_by_id.insert(pid.clone(), pin.clone());
         self.skipped_ids.remove(&pid);
         self.blacklisted_ids.remove(&pid);
         self.target_lock_pin = Some(pin.clone());
@@ -2118,7 +2188,10 @@ impl NavigationController {
         let clamped_sec = section_idx.min(doc.sections.len() - 1);
         for raw_id in collected_ids {
             let pid = raw_id.trim();
-            if !pid.is_empty() && self.collected_ids.insert(pid.to_owned()) {
+            if !pid.is_empty()
+                && self.insert_collected_id_bounded(pid)
+                && self.local_only_collected_ids.len() < MAX_COLLECTED_IDS
+            {
                 self.local_only_collected_ids.insert(pid.to_owned());
             }
         }
@@ -2177,12 +2250,16 @@ impl NavigationController {
         let mut any_unmarked = false;
         for cid in route_collectibles {
             if incoming.contains(cid.as_str()) {
-                if self.collected_ids.insert(cid.clone()) {
+                if self.insert_collected_id_bounded(&cid) {
                     changed = true;
                 }
-                self.web_confirmed_collected.insert(cid.clone());
-                self.local_only_collected_ids.remove(&cid);
-                self.collected_at.remove(&cid);
+                if self.collected_ids.contains(&cid) {
+                    if self.web_confirmed_collected.len() < MAX_COLLECTED_IDS {
+                        self.web_confirmed_collected.insert(cid.clone());
+                    }
+                    self.local_only_collected_ids.remove(&cid);
+                    self.collected_at.remove(&cid);
+                }
             } else if self.collected_ids.remove(&cid) {
                 self.clear_collected_tracking(&cid);
                 changed = true;
@@ -2209,8 +2286,10 @@ impl NavigationController {
         self.manual_section_pending_anchor = false;
         for raw_id in initially_marked_ids {
             let trimmed = raw_id.trim();
-            if !trimmed.is_empty() && self.collected_ids.insert(trimmed.to_owned()) {
-                self.web_confirmed_collected.insert(trimmed.to_owned());
+            if !trimmed.is_empty() && self.insert_collected_id_bounded(trimmed) {
+                if self.web_confirmed_collected.len() < MAX_COLLECTED_IDS {
+                    self.web_confirmed_collected.insert(trimmed.to_owned());
+                }
                 self.local_only_collected_ids.remove(trimmed);
                 self.collected_at.remove(trimmed);
             }
@@ -2564,17 +2643,22 @@ impl NavigationController {
                     let prev_route_idx = Some(self.route_index);
                     let prev_sec_idx = Some(self.active_section_idx);
                     let space_key = pin.space_key();
-                    self.collected_ids.insert(pin.id.clone());
-                    self.mark_local_only_collected(&pin.id);
-                    self.history_pins.insert(pin.id.clone(), pin.clone());
-                    self.history.push(HistoryEntry {
-                        action: HistoryAction::Collected,
-                        pin_id: pin.id.clone(),
-                        space_key,
-                        prev_override_id: self.pinned_override_id.clone(),
-                        prev_route_index: prev_route_idx,
-                        prev_section_index: prev_sec_idx,
-                    });
+                    if self.insert_collected_id_bounded(&pin.id) {
+                        self.mark_local_only_collected(&pin.id);
+                    }
+                    let pin_id = pin.id.clone();
+                    let pin_for_hist = pin.clone();
+                    self.push_history_entry(
+                        HistoryEntry {
+                            action: HistoryAction::Collected,
+                            pin_id,
+                            space_key,
+                            prev_override_id: self.pinned_override_id.clone(),
+                            prev_route_index: prev_route_idx,
+                            prev_section_index: prev_sec_idx,
+                        },
+                        pin_for_hist,
+                    );
                     RouteStopKind::Collectible
                 }
                 _ => {
@@ -3592,17 +3676,20 @@ impl NavigationController {
             None
         };
         let prev_sec_idx = self.active_route.as_ref().map(|_| self.active_section_idx);
-        self.skipped_ids.insert(target.id.clone());
-        self.history_pins.insert(target.id.clone(), target.clone());
-        self.history.push(HistoryEntry {
-            action: HistoryAction::Skip,
-            pin_id: target.id.clone(),
-            space_key: space_key.clone(),
-            prev_override_id: self.pinned_override_id.clone(),
-            prev_route_index: prev_route_idx,
-            prev_section_index: prev_sec_idx,
-        });
-        let next_id = self.advance_after_removal(&target.id, &space_key, false);
+        let skip_id = target.id.clone();
+        self.skipped_ids.insert(skip_id.clone());
+        self.push_history_entry(
+            HistoryEntry {
+                action: HistoryAction::Skip,
+                pin_id: skip_id.clone(),
+                space_key: space_key.clone(),
+                prev_override_id: self.pinned_override_id.clone(),
+                prev_route_index: prev_route_idx,
+                prev_section_index: prev_sec_idx,
+            },
+            target,
+        );
+        let next_id = self.advance_after_removal(&skip_id, &space_key, false);
         next_id.and_then(|id| self.pins_by_id.get(&id))
     }
 
@@ -3621,17 +3708,20 @@ impl NavigationController {
             None
         };
         let prev_sec_idx = self.active_route.as_ref().map(|_| self.active_section_idx);
-        self.blacklisted_ids.insert(target.id.clone());
-        self.history_pins.insert(target.id.clone(), target.clone());
-        self.history.push(HistoryEntry {
-            action: HistoryAction::Blacklist,
-            pin_id: target.id.clone(),
-            space_key: space_key.clone(),
-            prev_override_id: self.pinned_override_id.clone(),
-            prev_route_index: prev_route_idx,
-            prev_section_index: prev_sec_idx,
-        });
-        let next_id = self.advance_after_removal(&target.id, &space_key, false);
+        let bl_id = target.id.clone();
+        self.blacklisted_ids.insert(bl_id.clone());
+        self.push_history_entry(
+            HistoryEntry {
+                action: HistoryAction::Blacklist,
+                pin_id: bl_id.clone(),
+                space_key: space_key.clone(),
+                prev_override_id: self.pinned_override_id.clone(),
+                prev_route_index: prev_route_idx,
+                prev_section_index: prev_sec_idx,
+            },
+            target,
+        );
+        let next_id = self.advance_after_removal(&bl_id, &space_key, false);
         next_id.and_then(|id| self.pins_by_id.get(&id))
     }
 
@@ -3666,37 +3756,47 @@ impl NavigationController {
             {
                 self.clear_target_lock();
             }
-            self.collected_ids.insert(target.id.clone());
-            self.record_collected_tracking(&target.id, now);
-            self.history_pins.insert(target.id.clone(), target.clone());
-            self.history.push(HistoryEntry {
-                action: HistoryAction::Collected,
-                pin_id: target.id,
-                space_key,
-                prev_override_id: self.pinned_override_id.clone(),
-                prev_route_index: prev_route_idx,
-                prev_section_index: prev_sec_idx,
-            });
+            let tid = target.id.clone();
+            if self.insert_collected_id_bounded(&tid) {
+                self.record_collected_tracking(&tid, now);
+            }
+            self.push_history_entry(
+                HistoryEntry {
+                    action: HistoryAction::Collected,
+                    pin_id: tid,
+                    space_key,
+                    prev_override_id: self.pinned_override_id.clone(),
+                    prev_route_index: prev_route_idx,
+                    prev_section_index: prev_sec_idx,
+                },
+                target,
+            );
             let cur_owned = cur_id.clone();
             return self.pins_by_id.get(&cur_owned);
         }
-        self.collected_ids.insert(target.id.clone());
-        self.record_collected_tracking(&target.id, now);
-        self.history_pins.insert(target.id.clone(), target.clone());
-        self.history.push(HistoryEntry {
-            action: HistoryAction::Collected,
-            pin_id: target.id.clone(),
-            space_key: space_key.clone(),
-            prev_override_id: self.pinned_override_id.clone(),
-            prev_route_index: prev_route_idx,
-            prev_section_index: prev_sec_idx,
-        });
-        let next_id = self.advance_after_removal(&target.id, &space_key, true);
+        let tid = target.id.clone();
+        if self.insert_collected_id_bounded(&tid) {
+            self.record_collected_tracking(&tid, now);
+        }
+        self.push_history_entry(
+            HistoryEntry {
+                action: HistoryAction::Collected,
+                pin_id: tid.clone(),
+                space_key: space_key.clone(),
+                prev_override_id: self.pinned_override_id.clone(),
+                prev_route_index: prev_route_idx,
+                prev_section_index: prev_sec_idx,
+            },
+            target,
+        );
+        let next_id = self.advance_after_removal(&tid, &space_key, true);
         next_id.and_then(|id| self.pins_by_id.get(&id))
     }
 
     fn record_collected_tracking(&mut self, pin_id: &str, now: f64) {
-        self.collected_at.insert(pin_id.to_owned(), now);
+        if self.collected_at.len() < MAX_COLLECTED_IDS || self.collected_at.contains_key(pin_id) {
+            self.collected_at.insert(pin_id.to_owned(), now);
+        }
         self.web_confirmed_collected.remove(pin_id);
         self.local_only_collected_ids.remove(pin_id);
     }
@@ -6476,5 +6576,45 @@ mod tests {
                 .is_none(),
             "HoYoLAB collectibles must remain manual even with auto_pass_farm_collectibles=true"
         );
+    }
+
+    #[test]
+    fn wave3_upsert_synthetic_pin_and_caps_enforce_bounds() {
+        let mut t = 0.0_f64;
+        let clock_t = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ct = Arc::clone(&clock_t);
+        let mut nav = NavigationController::with_clock(move || {
+            f64::from_bits(ct.load(std::sync::atomic::Ordering::Acquire))
+        });
+
+        // 1. upsert_synthetic_pin inserts in O(1), updates existing, and enforces MAX_NAV_PINS (15_000)
+        for i in 0..MAX_NAV_PINS {
+            assert!(nav.upsert_synthetic_pin(make_pin(&format!("s_{i}"), "S", i as f64, 0.0)));
+        }
+        assert!(!nav.upsert_synthetic_pin(make_pin("overflow_pin", "X", 0.0, 0.0)));
+        assert!(nav.upsert_synthetic_pin(make_pin("s_0", "Updated", 1.0, 2.0)));
+        assert_eq!(nav.pins_by_id.len(), MAX_NAV_PINS);
+
+        // lock_target_pin keeps pins_by_id <= MAX_NAV_PINS
+        let locked = nav.lock_target_pin(make_pin("lock_new", "Locked", 5.0, 6.0));
+        assert_eq!(locked.id, "lock_new");
+        assert!(nav.pins_by_id.len() <= MAX_NAV_PINS);
+
+        // 2. history & collected_ids & protect_pin caps
+        for i in 0..(MAX_NAV_HISTORY + 200) {
+            nav.mark_collected(Some(&format!("s_{i}")));
+        }
+        assert!(nav.history.len() <= MAX_NAV_HISTORY);
+
+        for i in 0..(MAX_PROTECTED_PINS + 100) {
+            t += 0.01;
+            clock_t.store(t.to_bits(), std::sync::atomic::Ordering::Release);
+            nav.protect_pin(&format!("p_{i}"), 1.0);
+        }
+        assert!(nav.protected_until.len() <= MAX_PROTECTED_PINS);
+
+        let over_ids: Vec<String> = (0..(MAX_COLLECTED_IDS + 200)).map(|i| format!("c_{i}")).collect();
+        let nav_col = NavigationController::new().with_collected_ids(over_ids);
+        assert!(nav_col.collected_ids.len() <= MAX_COLLECTED_IDS);
     }
 }

@@ -154,6 +154,60 @@ pub fn open_file_no_follow_locked_read(path: &Path) -> CoreResult<File> {
     open_file_no_follow_inner(path, true)
 }
 
+/// Reads an entire regular file without following symlinks or NTFS reparse points, rejecting files
+/// larger than `max_bytes`.
+pub fn read_bytes_no_follow_bounded(path: &Path, max_bytes: usize) -> CoreResult<Vec<u8>> {
+    use std::io::Read;
+    let file = open_file_no_follow_read(path)?;
+    let cap = file
+        .metadata()
+        .ok()
+        .and_then(|m| usize::try_from(m.len()).ok())
+        .unwrap_or(max_bytes)
+        .min(max_bytes)
+        .min(4 * 1024 * 1024);
+    let mut buf = Vec::with_capacity(cap);
+    let take_limit = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(take_limit).read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(CoreError::InvalidArgument(format!(
+            "file exceeds maximum allowed size ({max_bytes} bytes)"
+        )));
+    }
+    Ok(buf)
+}
+
+/// Reads a UTF-8 text file without following symlinks or NTFS reparse points, rejecting files
+/// larger than `max_bytes`.
+pub fn read_to_string_no_follow_bounded(path: &Path, max_bytes: usize) -> CoreResult<String> {
+    let bytes = read_bytes_no_follow_bounded(path, max_bytes)?;
+    String::from_utf8(bytes)
+        .map_err(|e| CoreError::InvalidData(format!("non-UTF-8 file contents: {e}")))
+}
+
+/// Removes a regular file without traversing symlinks or NTFS reparse points in its path.
+/// Returns `Ok(())` when the target path does not exist (unless an ancestor is a reparse point).
+pub fn remove_file_no_follow(path: &Path) -> CoreResult<()> {
+    ensure_no_reparse_in_path(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) || meta.is_dir() {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Refusing symlink, reparse point, or directory removal at {}",
+                    path.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(CoreError::Io(err)),
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CoreError::Io(err)),
+    }
+}
+
 /// Exclusively creates a new regular file without following symlinks or reparse points.
 pub fn create_file_no_follow_exclusive(path: &Path) -> CoreResult<File> {
     if let Some(parent) = path.parent()
@@ -566,6 +620,33 @@ mod tests {
         };
         assert!(!temp_path.exists());
         assert!(!dst.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bounded_no_follow_readers_enforce_size_limit_and_remove_works() {
+        let base = make_temp_dir("bounded_read");
+        let small = base.join("small.txt");
+        std::fs::write(&small, "hello-world").expect("write small");
+        assert_eq!(
+            read_to_string_no_follow_bounded(&small, 11).expect("exact limit"),
+            "hello-world"
+        );
+        let err = read_bytes_no_follow_bounded(&small, 10)
+            .expect_err("over-limit read must fail cleanly");
+        assert!(matches!(err, CoreError::InvalidArgument(_)));
+
+        let dir = base.join("subdir");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        assert!(matches!(
+            remove_file_no_follow(&dir),
+            Err(CoreError::InvalidArgument(_))
+        ));
+
+        remove_file_no_follow(&small).expect("remove regular file");
+        assert!(!small.exists());
+        remove_file_no_follow(&small).expect("idempotent missing file");
 
         let _ = std::fs::remove_dir_all(&base);
     }

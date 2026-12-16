@@ -1,4 +1,7 @@
 ﻿; Genshin Helper Off-Store Public Installer (Inno Setup 6)
+#if VER < EncodeVer(6, 7, 0)
+  #error "Inno Setup 6.7+ required for RedirectionGuard"
+#endif
 #define MyAppName "Genshin Helper"
 #define MyAppVersion "5.9.1"
 #define MyAppPublisher "Genshin-Helper Contributors"
@@ -34,6 +37,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 CloseApplicationsFilter=*.exe
 RestartApplications=no
+RedirectionGuard=yes
 ShowLanguageDialog=yes
 
 [Languages]
@@ -100,11 +104,11 @@ Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\{#NativeHostName}"; V
 
 [Run]
 ; Elevated Scheduled Task allows Extension Native Host to wake/start GenshinHelper silently with zero UAC prompt
-Filename: "{sys}\schtasks.exe"; Parameters: "/create /f /rl HIGHEST /sc ONLOGON /tn ""{#ElevatedTaskName}"" /tr ""\""{app}\{#MyAppExeName}\"" --minimized"""; Tasks: autostart; Flags: runhidden waituntilterminated
-Filename: "{sys}\schtasks.exe"; Parameters: "/create /f /rl HIGHEST /sc ONCE /sd 01/01/2000 /st 00:00 /tn ""{#ElevatedTaskName}"" /tr ""\""{app}\{#MyAppExeName}\"" --minimized"""; Tasks: not autostart; Flags: runhidden waituntilterminated
+Filename: "{sys}\schtasks.exe"; Parameters: "/create /f /rl HIGHEST /sc ONLOGON /tn ""{#ElevatedTaskName}"" /tr ""\""{app}\{#MyAppExeName}\"" --minimized"""; Tasks: autostart; Flags: runhidden waituntilterminated; Check: IsInstallDirAdminProtected
+Filename: "{sys}\schtasks.exe"; Parameters: "/create /f /rl HIGHEST /sc ONCE /sd 01/01/2000 /st 00:00 /tn ""{#ElevatedTaskName}"" /tr ""\""{app}\{#MyAppExeName}\"" --minimized"""; Tasks: not autostart; Flags: runhidden waituntilterminated; Check: IsInstallDirAdminProtected
 
 ; Post-install actions on Finish page (interactive installs)
-Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn ""{#ElevatedTaskName}"""; Description: "{cm:RunLaunchTray}"; Flags: runhidden nowait postinstall skipifsilent
+Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn ""{#ElevatedTaskName}"""; Description: "{cm:RunLaunchTray}"; Flags: runhidden nowait postinstall skipifsilent; Check: IsInstallDirAdminProtected
 Filename: "{app}\install_extension.html"; Description: "{cm:RunOpenGuide}"; Flags: shellexec postinstall skipifsilent runasoriginaluser
 ; Auto-relaunch elevated app after 1-click silent in-app update (skipped when /AUTOUPDATE=exit applies on user Quit)
 Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn ""{#ElevatedTaskName}"""; Flags: runhidden nowait skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
@@ -118,16 +122,54 @@ Filename: "{sys}\schtasks.exe"; Parameters: "/delete /f /tn ""{#ElevatedTaskName
 Type: files; Name: "{app}\extension_path.js"
 
 [Code]
+type
+  TFileDispositionInfo = record
+    DeleteFile: Byte;
+  end;
+  TFileBasicInfo = record
+    CreationTimeLo: Cardinal;
+    CreationTimeHi: Cardinal;
+    LastAccessTimeLo: Cardinal;
+    LastAccessTimeHi: Cardinal;
+    LastWriteTimeLo: Cardinal;
+    LastWriteTimeHi: Cardinal;
+    ChangeTimeLo: Cardinal;
+    ChangeTimeHi: Cardinal;
+    FileAttributes: Cardinal;
+    Padding: Cardinal;
+  end;
+  TByHandleFileInfo = record
+    dwFileAttributes: Cardinal;
+    ftCreationTimeLo: Cardinal;
+    ftCreationTimeHi: Cardinal;
+    ftLastAccessTimeLo: Cardinal;
+    ftLastAccessTimeHi: Cardinal;
+    ftLastWriteTimeLo: Cardinal;
+    ftLastWriteTimeHi: Cardinal;
+    dwVolumeSerialNumber: Cardinal;
+    nFileSizeHigh: Cardinal;
+    nFileSizeLow: Cardinal;
+    nNumberOfLinks: Cardinal;
+    nFileIndexHigh: Cardinal;
+    nFileIndexLow: Cardinal;
+  end;
+
 function PostMessageW(hWnd: HWND; Msg: Cardinal; wParam, lParam: LongInt): Integer;
   external 'PostMessageW@user32.dll stdcall';
 function GetFileAttributesW(lpFileName: string): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
-function RemoveDirectoryW(lpPathName: string): Integer;
-  external 'RemoveDirectoryW@kernel32.dll stdcall';
-function DeleteFileW(lpFileName: string): Integer;
-  external 'DeleteFileW@kernel32.dll stdcall';
-function SetFileAttributesW(lpFileName: string; dwFileAttributes: Cardinal): Integer;
-  external 'SetFileAttributesW@kernel32.dll stdcall';
+function CreateFileW(lpFileName: string; dwDesiredAccess, dwShareMode: Cardinal; lpSecurityAttributes: THandle; dwCreationDisposition, dwFlagsAndAttributes: Cardinal; hTemplateFile: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
+function GetFileInformationByHandle(hFile: THandle; var lpFileInformation: TByHandleFileInfo): Integer;
+  external 'GetFileInformationByHandle@kernel32.dll stdcall';
+function SetFileDispositionByHandle(hFile: THandle; FileInformationClass: Cardinal; var lpFileInformation: TFileDispositionInfo; dwBufferSize: Cardinal): Integer;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function SetFileBasicInfoByHandle(hFile: THandle; FileInformationClass: Cardinal; var lpFileInformation: TFileBasicInfo; dwBufferSize: Cardinal): Integer;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function SetProcessMitigationPolicy(MitigationPolicy: Cardinal; var lpBuffer: Cardinal; dwLength: Cardinal): Integer;
+  external 'SetProcessMitigationPolicy@kernel32.dll stdcall delayload';
 
 var
   GExistingInstall: Boolean;
@@ -136,6 +178,7 @@ var
   ModePage: TInputOptionWizardPage;
   GPurgeUserData: Boolean;
   GExtUninstallSignaled: Boolean;
+  GInstallDirLocked: Boolean;
 
 function GetUILang(): string;
 var
@@ -161,9 +204,131 @@ begin
   end;
 end;
 
+function IsSafeLocalInstallDir(const Dir: string): Boolean;
+var
+  D: string;
+begin
+  D := RemoveBackslashUnlessRoot(Trim(Dir));
+  Result := False;
+  if Length(D) < 3 then
+    Exit;
+  if not (((D[1] >= 'A') and (D[1] <= 'Z')) or ((D[1] >= 'a') and (D[1] <= 'z'))) then
+    Exit;
+  if (D[2] <> ':') or (D[3] <> '\') then
+    Exit;
+  if Pos('..', D) > 0 then
+    Exit;
+  if Pos('\\', Copy(D, 3, Length(D))) > 0 then
+    Exit;
+  Result := True;
+end;
+
+function HasReparseInPath(const Dir: string): Boolean;
+var
+  Clean, Prefix: string;
+  I: Integer;
+  Attrs: Cardinal;
+begin
+  Result := False;
+  Clean := RemoveBackslashUnlessRoot(Trim(Dir));
+  if Length(Clean) < 3 then
+    Exit;
+  I := 4;
+  while I <= Length(Clean) + 1 do
+  begin
+    if (I > Length(Clean)) or (Clean[I] = '\') then
+    begin
+      Prefix := Copy(Clean, 1, I - 1);
+      Attrs := GetFileAttributesW(Prefix);
+      if (Attrs <> $FFFFFFFF) and ((Attrs and $0400) <> 0) then
+      begin
+        Result := True;
+        Exit;
+      end;
+    end;
+    I := I + 1;
+  end;
+end;
+
+function UnsafeInstallDirMessage(const Dir: string): string;
+begin
+  if GetUILang() = 'vi' then
+    Result :=
+      'Thư mục cài đặt không an toàn hoặc chứa symlink / junction (reparse point):' + #13#10 +
+      Dir + #13#10 + #13#10 +
+      'Hãy chọn một thư mục cục bộ tiêu chuẩn (ví dụ: C:\Program Files\Genshin Helper).'
+  else if GetUILang() = 'ja' then
+    Result :=
+      'インストール先フォルダが安全でないか、シンボリックリンク / ジャンクションが含まれています:' + #13#10 +
+      Dir + #13#10 + #13#10 +
+      '標準のローカルフォルダ (例: C:\Program Files\Genshin Helper) を選択してください。'
+  else
+    Result :=
+      'The destination folder is unsafe or contains a symlink / junction (reparse point):' + #13#10 +
+      Dir + #13#10 + #13#10 +
+      'Please choose a standard local directory (for example: C:\Program Files\Genshin Helper).';
+end;
+
+function LockInstallDirAcls(const AppDir: string): Boolean;
+var
+  Params: string;
+  ResultCode: Integer;
+begin
+  Result := False;
+  if (not IsSafeLocalInstallDir(AppDir)) or HasReparseInPath(AppDir) then
+    Exit;
+  // Lock install directory ACLs to Administrators (F), SYSTEM (F), Authenticated Users (RX)
+  // before registering/launching any elevated scheduled task pointing into {app}.
+  Params :=
+    '"' + AppDir + '" /inheritance:r ' +
+    '/grant:r "*S-1-5-32-544:(OI)(CI)F" ' +
+    '/grant:r "*S-1-5-18:(OI)(CI)F" ' +
+    '/grant:r "*S-1-5-11:(OI)(CI)RX" /T /C';
+  if Exec(ExpandConstant('{sys}\icacls.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := (ResultCode = 0);
+end;
+
+function IsInstallDirAdminProtected(): Boolean;
+var
+  AppDir: string;
+begin
+  if GInstallDirLocked then
+  begin
+    Result := True;
+    Exit;
+  end;
+  AppDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
+  if LockInstallDirAcls(AppDir) then
+  begin
+    GInstallDirLocked := True;
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
 function ShouldRelaunchAfterSilentUpdate(): Boolean;
 begin
-  Result := WizardSilent() and (Lowercase(ExpandConstant('{param:AUTOUPDATE|1}')) <> 'exit');
+  Result :=
+    IsInstallDirAdminProtected() and
+    WizardSilent() and
+    (Lowercase(ExpandConstant('{param:AUTOUPDATE|1}')) <> 'exit');
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ChosenDir: string;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then
+  begin
+    ChosenDir := RemoveBackslashUnlessRoot(Trim(WizardDirValue()));
+    if (not IsSafeLocalInstallDir(ChosenDir)) or HasReparseInPath(ChosenDir) then
+    begin
+      MsgBox(UnsafeInstallDirMessage(ChosenDir), mbError, MB_OK);
+      Result := False;
+    end;
+  end;
 end;
 
 function SanitizeSemVer(const S: string): string;
@@ -184,23 +349,6 @@ begin
        (Ch = '.') or (Ch = '-') or (Ch = '+') then
       Result := Result + Ch;
   end;
-end;
-
-function IsSafeLocalInstallDir(const Dir: string): Boolean;
-var
-  D: string;
-begin
-  D := RemoveBackslashUnlessRoot(Trim(Dir));
-  Result := False;
-  if Length(D) < 3 then
-    Exit;
-  if not (((D[1] >= 'A') and (D[1] <= 'Z')) or ((D[1] >= 'a') and (D[1] <= 'z'))) then
-    Exit;
-  if (D[2] <> ':') or (D[3] <> '\') then
-    Exit;
-  if Pos('..', D) > 0 then
-    Exit;
-  Result := True;
 end;
 
 procedure DetectExistingInstall();
@@ -426,6 +574,8 @@ begin
   try
     HttpReq := CreateOleObject('WinHttp.WinHttpRequest.5.1');
     HttpReq.SetTimeouts(400, 400, 800, 1200);
+    // WinHttpRequestOption_EnableRedirects = 6: never follow HTTP redirects during shutdown
+    HttpReq.Option(6) := False;
     HttpReq.Open('POST', 'http://127.0.0.1:8765/shutdown', False);
     HttpReq.SetRequestHeader('Content-Type', 'application/json');
     HttpReq.Send(Payload);
@@ -484,9 +634,16 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  PromptMsg, AbortMsg, RetryMsg, SilentFailMsg: string;
+  AppDir, PromptMsg, AbortMsg, RetryMsg, SilentFailMsg: string;
 begin
   Result := '';
+  GInstallDirLocked := False;
+  AppDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
+  if (not IsSafeLocalInstallDir(AppDir)) or HasReparseInPath(AppDir) then
+  begin
+    Result := UnsafeInstallDirMessage(AppDir);
+    Exit;
+  end;
   if GetUILang() = 'vi' then
   begin
     PromptMsg :=
@@ -543,16 +700,61 @@ begin
   end;
 end;
 
+procedure EnableRedirectionTrustMitigation();
+var
+  Flags: Cardinal;
+begin
+  // ProcessRedirectionTrustPolicy (16), EnforceRedirectionTrust = 1 ($00000001)
+  Flags := $00000001;
+  try
+    SetProcessMitigationPolicy(16, Flags, 4);
+  except
+    // Not fatal on pre-Windows 10/11 builds lacking this mitigation policy
+  end;
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
+  EnableRedirectionTrustMitigation();
   GExtUninstallSignaled := False;
   GPurgeUserData := HasUninstallSwitch('/PURGEDATA');
 end;
 
-procedure SafeDeleteTreeNoReparse(const TargetPath: string);
+procedure ClearReadOnlyByHandle(const H: THandle; const CurAttrs: Cardinal);
 var
-  Attrs: Cardinal;
+  BasicInfo: TFileBasicInfo;
+begin
+  if (CurAttrs and $0001) = 0 then
+    Exit;
+  BasicInfo.CreationTimeLo := 0;
+  BasicInfo.CreationTimeHi := 0;
+  BasicInfo.LastAccessTimeLo := 0;
+  BasicInfo.LastAccessTimeHi := 0;
+  BasicInfo.LastWriteTimeLo := 0;
+  BasicInfo.LastWriteTimeHi := 0;
+  BasicInfo.ChangeTimeLo := 0;
+  BasicInfo.ChangeTimeHi := 0;
+  BasicInfo.FileAttributes := CurAttrs and (not $0001);
+  if BasicInfo.FileAttributes = 0 then
+    BasicInfo.FileAttributes := $00000080; // FILE_ATTRIBUTE_NORMAL
+  BasicInfo.Padding := 0;
+  SetFileBasicInfoByHandle(H, 0 {FileBasicInfo}, BasicInfo, 40);
+end;
+
+procedure DeleteByHandle(const H: THandle);
+var
+  DispInfo: TFileDispositionInfo;
+begin
+  DispInfo.DeleteFile := 1;
+  SetFileDispositionByHandle(H, 4 {FileDispositionInfo}, DispInfo, 1);
+end;
+
+procedure SafeDeleteTreeNoReparseInternal(const TargetPath: string);
+var
+  Attrs, AccessMask, ShareMode, FlagsMask: Cardinal;
+  H: THandle;
+  Info: TByHandleFileInfo;
   FindRec: TFindRec;
   ChildPath: string;
 begin
@@ -561,20 +763,40 @@ begin
   Attrs := GetFileAttributesW(TargetPath);
   if Attrs = $FFFFFFFF then
     Exit;
-  // Security (#33): unlink reparse points / junctions directly without recursing into target
-  if (Attrs and $0400) <> 0 then
+
+  // DELETE ($00010000) | FILE_READ_ATTRIBUTES ($0080) | FILE_WRITE_ATTRIBUTES ($0100)
+  AccessMask := $00010180;
+  // Open leaf files/reparse points exclusively (0); pin real directories against junction swap (READ|WRITE, no DELETE)
+  if ((Attrs and $0400) = 0) and ((Attrs and $0010) <> 0) then
+    ShareMode := $00000003 // FILE_SHARE_READ | FILE_SHARE_WRITE
+  else
+    ShareMode := 0;
+  // FILE_FLAG_OPEN_REPARSE_POINT ($00200000) | FILE_FLAG_BACKUP_SEMANTICS ($02000000)
+  FlagsMask := $02200000;
+
+  H := CreateFileW(TargetPath, AccessMask, ShareMode, 0, 3 {OPEN_EXISTING}, FlagsMask, 0);
+  if (H = 0) or (H = THandle(-1)) then
+    Exit;
+
+  if GetFileInformationByHandle(H, Info) = 0 then
   begin
-    if (Attrs and $0010) <> 0 then
-      RemoveDirectoryW(TargetPath)
-    else
-      DeleteFileW(TargetPath);
+    CloseHandle(H);
     Exit;
   end;
-  if (Attrs and $0010) = 0 then
+
+  // Verify on the pinned handle itself that this entry is not a reparse point / junction
+  if (Info.dwFileAttributes and $0400) <> 0 then
   begin
-    if (Attrs and $0001) <> 0 then
-      SetFileAttributesW(TargetPath, Attrs and (not $0001));
-    DeleteFileW(TargetPath);
+    DeleteByHandle(H);
+    CloseHandle(H);
+    Exit;
+  end;
+
+  if (Info.dwFileAttributes and $0010) = 0 then
+  begin
+    ClearReadOnlyByHandle(H, Info.dwFileAttributes);
+    DeleteByHandle(H);
+    CloseHandle(H);
     Exit;
   end;
 
@@ -585,16 +807,30 @@ begin
         if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
         begin
           ChildPath := TargetPath + '\' + FindRec.Name;
-          SafeDeleteTreeNoReparse(ChildPath);
+          SafeDeleteTreeNoReparseInternal(ChildPath);
         end;
       until not FindNext(FindRec);
     finally
       FindClose(FindRec);
     end;
   end;
-  if (Attrs and $0001) <> 0 then
-    SetFileAttributesW(TargetPath, Attrs and (not $0001));
-  RemoveDirectoryW(TargetPath);
+
+  ClearReadOnlyByHandle(H, Info.dwFileAttributes);
+  DeleteByHandle(H);
+  CloseHandle(H);
+end;
+
+procedure SafeDeleteTreeNoReparse(const TargetPath: string);
+var
+  Clean, ParentDir: string;
+begin
+  Clean := RemoveBackslashUnlessRoot(Trim(TargetPath));
+  if not IsSafeLocalInstallDir(Clean) then
+    Exit;
+  ParentDir := ExtractFileDir(Clean);
+  if (ParentDir <> '') and HasReparseInPath(ParentDir) then
+    Exit;
+  SafeDeleteTreeNoReparseInternal(Clean);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

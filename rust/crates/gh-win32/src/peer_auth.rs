@@ -1,0 +1,244 @@
+//! Windows loopback peer process identity and integrity-level inspection.
+//!
+//! Used by `gh-net::sync_server` (via callback injection from `gh-app`) to prevent
+//! Medium-IL, Low-IL, AppContainer, or cross-user loopback peers from invoking
+//! privileged routes when the desktop server is elevated or bound locally.
+
+use std::mem::size_of;
+use std::path::PathBuf;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{
+    EqualSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+    IsValidSid, PSID, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    TokenElevation, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::core::PWSTR;
+
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+
+/// Security identity attributes of a local process connecting over loopback TCP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopbackPeerInfo {
+    pub pid: u32,
+    pub same_user_sid: bool,
+    pub is_app_container: bool,
+    pub is_low_integrity: bool,
+    pub is_elevated: bool,
+    pub exe_path: Option<PathBuf>,
+}
+
+struct HandleGuard(HANDLE);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` is an owned Win32 kernel/token handle.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn query_token_info_words(
+    token: HANDLE,
+    class: windows::Win32::Security::TOKEN_INFORMATION_CLASS,
+) -> Option<Vec<u64>> {
+    let mut needed = 0u32;
+    // SAFETY: Queries exact byte length required for token information class.
+    let _ = unsafe { GetTokenInformation(token, class, None, 0, &mut needed) };
+    if needed == 0 || needed > 64 * 1024 {
+        return None;
+    }
+    let word_len = (needed as usize).div_ceil(size_of::<u64>()).max(1);
+    let mut words = vec![0u64; word_len];
+    let mut actual = 0u32;
+    // SAFETY: `words` is 8-byte aligned (`Vec<u64>`) and provides at least `needed` writable bytes.
+    unsafe {
+        GetTokenInformation(
+            token,
+            class,
+            Some(words.as_mut_ptr().cast()),
+            (words.len() * size_of::<u64>()) as u32,
+            &mut actual,
+        )
+    }
+    .ok()?;
+    Some(words)
+}
+
+fn copy_sid_bytes(psid: PSID) -> Option<Vec<u8>> {
+    if psid.0.is_null() {
+        return None;
+    }
+    // SAFETY: Caller obtained `psid` from valid `TOKEN_USER` / `TOKEN_MANDATORY_LABEL`.
+    if !unsafe { IsValidSid(psid) }.as_bool() {
+        return None;
+    }
+    // SAFETY: `psid` was just verified valid by `IsValidSid`.
+    let sid_len = unsafe { GetLengthSid(psid) } as usize;
+    if sid_len == 0 || sid_len > 1024 {
+        return None;
+    }
+    let mut out = vec![0u8; sid_len];
+    // SAFETY: `psid` points to `sid_len` readable bytes inside `GetLengthSid` bounds.
+    unsafe {
+        std::ptr::copy_nonoverlapping(psid.0.cast::<u8>(), out.as_mut_ptr(), sid_len);
+    }
+    Some(out)
+}
+
+fn current_process_user_sid() -> Option<Vec<u8>> {
+    let mut tok = HANDLE::default();
+    // SAFETY: `GetCurrentProcess()` returns the pseudo-handle for this process.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) }.ok()?;
+    let _tok_guard = HandleGuard(tok);
+    let words = query_token_info_words(tok, TokenUser)?;
+    // SAFETY: `words` is `Vec<u64>` populated by `GetTokenInformation(TokenUser)`.
+    let tu = unsafe { &*(words.as_ptr().cast::<TOKEN_USER>()) };
+    copy_sid_bytes(tu.User.Sid)
+}
+
+fn query_process_exe_path(proc_handle: HANDLE) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` is valid for `len` UTF-16 code units.
+    unsafe {
+        QueryFullProcessImageNameW(
+            proc_handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let actual = len as usize;
+    if actual == 0 || actual > buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..actual])))
+}
+
+/// Inspects a live Windows process's user SID, AppContainer flag, integrity level, elevation, and executable path.
+pub fn inspect_process_identity(pid: u32) -> Option<LoopbackPeerInfo> {
+    if pid == 0 {
+        return None;
+    }
+
+    // SAFETY: Opens read-only metadata handle; wrapped in `HandleGuard`.
+    let proc_handle =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let _proc_guard = HandleGuard(proc_handle);
+
+    let exe_path = query_process_exe_path(proc_handle);
+
+    let mut tok = HANDLE::default();
+    // SAFETY: `proc_handle` is a valid process handle.
+    unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &mut tok) }.ok()?;
+    let _tok_guard = HandleGuard(tok);
+
+    // 1. User SID comparison
+    let self_sid = current_process_user_sid()?;
+    let peer_user_words = query_token_info_words(tok, TokenUser)?;
+    // SAFETY: `peer_user_words` was populated by `GetTokenInformation(TokenUser)`.
+    let peer_tu = unsafe { &*(peer_user_words.as_ptr().cast::<TOKEN_USER>()) };
+    let peer_sid = copy_sid_bytes(peer_tu.User.Sid)?;
+    // SAFETY: Both SID byte slices were copied after `IsValidSid`.
+    let same_user_sid = unsafe {
+        EqualSid(
+            PSID(self_sid.as_ptr() as *mut _),
+            PSID(peer_sid.as_ptr() as *mut _),
+        )
+    }
+    .is_ok();
+
+    // 2. AppContainer check
+    let mut app_container: u32 = 0;
+    let mut ac_len: u32 = 0;
+    // SAFETY: `app_container` is writable 4-byte `u32`.
+    let is_app_container = unsafe {
+        GetTokenInformation(
+            tok,
+            TokenIsAppContainer,
+            Some((&mut app_container as *mut u32).cast()),
+            size_of::<u32>() as u32,
+            &mut ac_len,
+        )
+    }
+    .is_ok()
+        && app_container != 0;
+
+    // 3. Integrity level (< Medium RID 0x2000 counts as low/untrusted integrity)
+    let is_low_integrity = if let Some(il_words) = query_token_info_words(tok, TokenIntegrityLevel) {
+        // SAFETY: `il_words` was populated by `GetTokenInformation(TokenIntegrityLevel)`.
+        let tml = unsafe { &*(il_words.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+        let psid = tml.Label.Sid;
+        if !psid.0.is_null() && unsafe { IsValidSid(psid) }.as_bool() {
+            // SAFETY: `psid` is valid; count pointer points to at least 1 `u8`.
+            let sub_count = unsafe { *GetSidSubAuthorityCount(psid) };
+            if sub_count > 0 {
+                // SAFETY: Index `sub_count - 1` is strictly within `0..sub_count`.
+                let rid = unsafe { *GetSidSubAuthority(psid, u32::from(sub_count - 1)) };
+                rid < SECURITY_MANDATORY_MEDIUM_RID
+            } else {
+                true
+            }
+        } else {
+            true
+        }
+    } else {
+        true
+    };
+
+    // 4. Elevation flag
+    let mut elev = TOKEN_ELEVATION::default();
+    let mut elev_len: u32 = 0;
+    // SAFETY: `elev` matches `size_of::<TOKEN_ELEVATION>()` for `TokenElevation`.
+    let is_elevated = unsafe {
+        GetTokenInformation(
+            tok,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut elev_len,
+        )
+    }
+    .is_ok()
+        && elev.TokenIsElevated != 0;
+
+    Some(LoopbackPeerInfo {
+        pid,
+        same_user_sid,
+        is_app_container,
+        is_low_integrity,
+        is_elevated,
+        exe_path,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_self_and_invalid_pids() {
+        assert!(inspect_process_identity(0).is_none());
+        assert!(inspect_process_identity(u32::MAX).is_none());
+
+        let self_pid = std::process::id();
+        let info = inspect_process_identity(self_pid).expect("current process inspectable");
+        assert_eq!(info.pid, self_pid);
+        assert!(info.same_user_sid);
+        assert!(!info.is_app_container);
+        assert!(!info.is_low_integrity);
+        assert_eq!(
+            info.is_elevated,
+            crate::game_settings::is_process_elevated()
+        );
+        assert!(info.exe_path.is_some());
+    }
+}

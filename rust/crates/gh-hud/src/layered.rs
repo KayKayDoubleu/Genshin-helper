@@ -7,9 +7,11 @@ use gh_win32::capture::{
     WindowFinder, ensure_default_desktop, ensure_dpi_awareness, BITBLT_ROP_SRCCOPY,
 };
 use gh_win32::game_settings::refresh_exclude_from_capture;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -386,13 +388,37 @@ impl LayeredDibSurface {
         global_alpha: u8,
         show_topmost: bool,
     ) -> bool {
-        if hwnd.0.is_null() || !self.is_ready() || self.width <= 0 || self.height <= 0 {
+        let Some(snap) = self.snapshot() else {
+            return false;
+        };
+        Self::present_snapshot(snap, hwnd, dst_pos, global_alpha, show_topmost)
+    }
+
+    fn snapshot(&self) -> Option<SurfaceSnapshot> {
+        if !self.is_ready() || self.width <= 0 || self.height <= 0 {
+            return None;
+        }
+        Some(SurfaceSnapshot {
+            memdc: self.memdc,
+            width: self.width,
+            height: self.height,
+        })
+    }
+
+    fn present_snapshot(
+        snap: SurfaceSnapshot,
+        hwnd: HWND,
+        dst_pos: Option<(i32, i32)>,
+        global_alpha: u8,
+        show_topmost: bool,
+    ) -> bool {
+        if hwnd.0.is_null() || snap.memdc.is_invalid() || snap.width <= 0 || snap.height <= 0 {
             return false;
         }
         let pt_src = POINT { x: 0, y: 0 };
         let sz = SIZE {
-            cx: self.width,
-            cy: self.height,
+            cx: snap.width,
+            cy: snap.height,
         };
         let pt_dst_val = dst_pos.map(|(x, y)| POINT { x, y });
         let pt_dst_ptr = pt_dst_val
@@ -405,14 +431,14 @@ impl LayeredDibSurface {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
 
-        // SAFETY: `hwnd` and `self.memdc` are valid handles on the owning UI thread.
+        // SAFETY: `hwnd` and `snap.memdc` are valid handles on the owning UI thread.
         let ok = unsafe {
             UpdateLayeredWindow(
                 hwnd,
                 None,
                 pt_dst_ptr,
                 Some(&sz),
-                Some(self.memdc),
+                Some(snap.memdc),
                 Some(&pt_src),
                 COLORREF(0),
                 Some(&blend),
@@ -430,8 +456,8 @@ impl LayeredDibSurface {
                         Some(HWND_TOPMOST),
                         x,
                         y,
-                        self.width,
-                        self.height,
+                        snap.width,
+                        snap.height,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
@@ -739,15 +765,17 @@ pub(crate) fn join_with_timeout(handle: JoinHandle<()>, timeout: Duration) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SurfaceSnapshot {
+    memdc: HDC,
+    width: i32,
+    height: i32,
+}
+
 /// Safe UI-thread context passed to `LayeredHandler` callbacks inside `wndproc`.
 pub struct LayeredWindowCtx<'a> {
     hwnd: HWND,
-    shared: &'a Arc<HostShared>,
-    surface: &'a mut LayeredDibSurface,
-    visible: &'a mut bool,
-    dragging: &'a mut bool,
-    edit_mode: &'a mut bool,
-    click_through: &'a mut bool,
+    inner: &'a WindowInner,
 }
 
 impl<'a> LayeredWindowCtx<'a> {
@@ -759,32 +787,33 @@ impl<'a> LayeredWindowCtx<'a> {
         self.hwnd.0 as isize
     }
 
-    pub const fn is_visible(&self) -> bool {
-        *self.visible
+    pub fn is_visible(&self) -> bool {
+        self.inner.visible.get()
     }
 
-    pub const fn is_dragging(&self) -> bool {
-        *self.dragging
+    pub fn is_dragging(&self) -> bool {
+        self.inner.dragging.get()
     }
 
-    pub const fn is_edit_mode(&self) -> bool {
-        *self.edit_mode
+    pub fn is_edit_mode(&self) -> bool {
+        self.inner.edit_mode.get()
     }
 
-    pub const fn is_click_through(&self) -> bool {
-        *self.click_through
+    pub fn is_click_through(&self) -> bool {
+        self.inner.click_through.get()
     }
 
     pub fn surface_size(&self) -> (i32, i32) {
-        self.surface.size()
+        self.inner.surface.borrow().size()
     }
 
     pub fn surface_realloc_count(&self) -> usize {
-        self.surface.realloc_count()
+        self.inner.surface.borrow().realloc_count()
     }
 
     pub fn screen_offset(&self) -> (i32, i32) {
-        self.shared
+        self.inner
+            .shared
             .state
             .lock()
             .expect("layered host lock poisoned")
@@ -792,40 +821,60 @@ impl<'a> LayeredWindowCtx<'a> {
     }
 
     fn sync_shared_flags(&self) {
-        let mut guard = self.shared.state.lock().expect("layered host lock poisoned");
-        guard.visible = *self.visible;
-        guard.edit_mode = *self.edit_mode;
-        guard.surface_size = self.surface.size();
-        guard.surface_realloc_count = self.surface.realloc_count();
+        let (surf_size, realloc_count) = {
+            let surf = self.inner.surface.borrow();
+            (surf.size(), surf.realloc_count())
+        };
+        let mut guard = self
+            .inner
+            .shared
+            .state
+            .lock()
+            .expect("layered host lock poisoned");
+        guard.visible = self.inner.visible.get();
+        guard.edit_mode = self.inner.edit_mode.get();
+        guard.surface_size = surf_size;
+        guard.surface_realloc_count = realloc_count;
         guard.state_seq = guard.state_seq.wrapping_add(1);
         drop(guard);
-        self.shared.state_cv.notify_all();
+        self.inner.shared.state_cv.notify_all();
     }
 
     /// Toggles edit mode and updates `WS_EX_TRANSPARENT` + `SWP_FRAMECHANGED`.
     pub fn set_edit_mode(&mut self, enabled: bool) {
-        *self.edit_mode = enabled;
+        self.inner.edit_mode.set(enabled);
         self.apply_click_through(!enabled);
         self.sync_shared_flags();
     }
 
     /// Updates `WDA_NONE` / `WDA_EXCLUDEFROMCAPTURE` immediately from the UI thread.
     pub fn set_capture_visible(&mut self, visible: bool) {
-        self.shared.capture_visible.store(visible, Ordering::Release);
-        if self.shared.config.enable_wda
+        self.inner
+            .shared
+            .capture_visible
+            .store(visible, Ordering::Release);
+        if self.inner.shared.config.enable_wda
             && !self.hwnd.0.is_null()
             && refresh_exclude_from_capture(self.hwnd.0 as isize, !visible)
         {
-            self.shared.wda_refresh_count.fetch_add(1, Ordering::AcqRel);
-            let mut guard = self.shared.state.lock().expect("layered host lock poisoned");
+            self.inner
+                .shared
+                .wda_refresh_count
+                .fetch_add(1, Ordering::AcqRel);
+            let mut guard = self
+                .inner
+                .shared
+                .state
+                .lock()
+                .expect("layered host lock poisoned");
             guard.state_seq = guard.state_seq.wrapping_add(1);
             drop(guard);
-            self.shared.state_cv.notify_all();
+            self.inner.shared.state_cv.notify_all();
         }
     }
 
     fn apply_click_through(&mut self, click_through: bool) {
-        if *self.click_through == click_through || self.hwnd.0.is_null() {
+        if self.inner.click_through.get() == click_through || self.hwnd.0.is_null() {
             return;
         }
         let style = if click_through {
@@ -846,7 +895,7 @@ impl<'a> LayeredWindowCtx<'a> {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
-        *self.click_through = click_through;
+        self.inner.click_through.set(click_through);
     }
 
     /// Uploads premultiplied RGBA8 pixels and presents the layered window.
@@ -861,7 +910,14 @@ impl<'a> LayeredWindowCtx<'a> {
         global_alpha: u8,
         keep_position: bool,
     ) -> HudResult<()> {
-        self.surface.upload_premultiplied_rgba(w, h, pm_rgba)?;
+        {
+            let mut surf = self
+                .inner
+                .surface
+                .try_borrow_mut()
+                .map_err(|_| HudError::Win32("surface busy".into()))?;
+            surf.upload_premultiplied_rgba(w, h, pm_rgba)?;
+        }
         self.present_uploaded(x, y, global_alpha, keep_position)
     }
 
@@ -877,7 +933,14 @@ impl<'a> LayeredWindowCtx<'a> {
         global_alpha: u8,
         keep_position: bool,
     ) -> HudResult<()> {
-        self.surface.upload_straight_rgba(w, h, rgba)?;
+        {
+            let mut surf = self
+                .inner
+                .surface
+                .try_borrow_mut()
+                .map_err(|_| HudError::Win32("surface busy".into()))?;
+            surf.upload_straight_rgba(w, h, rgba)?;
+        }
         self.present_uploaded(x, y, global_alpha, keep_position)
     }
 
@@ -888,15 +951,19 @@ impl<'a> LayeredWindowCtx<'a> {
         global_alpha: u8,
         keep_position: bool,
     ) -> HudResult<()> {
-        let dst_pos = if keep_position && *self.visible {
+        let dst_pos = if keep_position && self.inner.visible.get() {
             None
         } else {
             let (ox, oy) = self.screen_offset();
             Some((x + ox, y + oy))
         };
-        let show_topmost = !*self.visible;
-        if self.surface.present(self.hwnd, dst_pos, global_alpha, show_topmost) {
-            *self.visible = true;
+        let show_topmost = !self.inner.visible.get();
+        let snap = self.inner.surface.borrow().snapshot();
+        let Some(snap) = snap else {
+            return Err(HudError::Win32("UpdateLayeredWindow failed".into()));
+        };
+        if LayeredDibSurface::present_snapshot(snap, self.hwnd, dst_pos, global_alpha, show_topmost) {
+            self.inner.visible.set(true);
             self.sync_shared_flags();
             Ok(())
         } else {
@@ -906,38 +973,45 @@ impl<'a> LayeredWindowCtx<'a> {
 
     /// Updates `SourceConstantAlpha` without re-uploading pixels (smooth toast fade-out).
     pub fn present_alpha(&mut self, global_alpha: u8) -> bool {
-        self.surface.present(self.hwnd, None, global_alpha, false)
+        let snap = self.inner.surface.borrow().snapshot();
+        snap.is_some_and(|s| {
+            LayeredDibSurface::present_snapshot(s, self.hwnd, None, global_alpha, false)
+        })
     }
 
     /// Moves the layered window smoothly without re-uploading pixels (instant direct drag).
     pub fn present_position(&mut self, x: i32, y: i32, global_alpha: u8) -> bool {
         let (ox, oy) = self.screen_offset();
-        self.surface
-            .present(self.hwnd, Some((x + ox, y + oy)), global_alpha, false)
+        let snap = self.inner.surface.borrow().snapshot();
+        snap.is_some_and(|s| {
+            LayeredDibSurface::present_snapshot(s, self.hwnd, Some((x + ox, y + oy)), global_alpha, false)
+        })
     }
 
     /// Hides the layered window without destroying its DIBSection.
     pub fn hide(&mut self) {
         if !self.hwnd.0.is_null() {
-            // SAFETY: Valid HWND on owning UI thread.
+            // SAFETY: Valid HWND on owning UI thread; zero borrows held across Win32 dispatch.
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
-        *self.visible = false;
+        self.inner.visible.set(false);
         self.sync_shared_flags();
     }
 
     /// Hides the layered window AND releases its GDI `DIBSection` backing memory.
     pub fn hide_and_release_surface(&mut self) {
         if !self.hwnd.0.is_null() {
-            // SAFETY: Valid HWND on owning UI thread.
+            // SAFETY: Valid HWND on owning UI thread; zero borrows held across Win32 dispatch.
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
-        self.surface.release();
-        *self.visible = false;
+        if let Ok(mut surf) = self.inner.surface.try_borrow_mut() {
+            surf.release();
+        }
+        self.inner.visible.set(false);
         self.sync_shared_flags();
     }
 
@@ -971,27 +1045,19 @@ struct DirectDragState {
 
 struct WindowInner {
     shared: Arc<HostShared>,
-    surface: LayeredDibSurface,
-    visible: bool,
-    dragging: bool,
-    direct_drag: Option<DirectDragState>,
-    edit_mode: bool,
-    click_through: bool,
-    wda_timer_active: bool,
-    destroyed: bool,
+    surface: RefCell<LayeredDibSurface>,
+    visible: Cell<bool>,
+    dragging: Cell<bool>,
+    direct_drag: Cell<Option<DirectDragState>>,
+    edit_mode: Cell<bool>,
+    click_through: Cell<bool>,
+    wda_timer_active: Cell<bool>,
+    destroyed: Cell<bool>,
 }
 
 impl WindowInner {
-    fn ctx(&mut self, hwnd: HWND) -> LayeredWindowCtx<'_> {
-        LayeredWindowCtx {
-            hwnd,
-            shared: &self.shared,
-            surface: &mut self.surface,
-            visible: &mut self.visible,
-            dragging: &mut self.dragging,
-            edit_mode: &mut self.edit_mode,
-            click_through: &mut self.click_through,
-        }
+    fn ctx(&self, hwnd: HWND) -> LayeredWindowCtx<'_> {
+        LayeredWindowCtx { hwnd, inner: self }
     }
 
     fn apply_wda(&self, hwnd: HWND) {
@@ -1011,11 +1077,21 @@ impl WindowInner {
 
 struct WindowState<H: LayeredHandler> {
     inner: WindowInner,
-    handler: H,
+    handler: RefCell<H>,
 }
 
 struct CreateParams<H: LayeredHandler> {
-    state: Option<Box<WindowState<H>>>,
+    state: Option<Rc<WindowState<H>>>,
+}
+
+fn with_handler_ctx<H: LayeredHandler, R>(
+    state: &WindowState<H>,
+    hwnd: HWND,
+    f: impl FnOnce(&mut H, &mut LayeredWindowCtx<'_>) -> R,
+) -> Option<R> {
+    let mut handler = state.handler.try_borrow_mut().ok()?;
+    let mut ctx = state.inner.ctx(hwnd);
+    Some(f(&mut *handler, &mut ctx))
 }
 
 unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
@@ -1029,10 +1105,10 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
         let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
         if !cs.lpCreateParams.is_null() {
             // SAFETY: `lpCreateParams` is a valid `&mut CreateParams<H>` for the duration of
-            // `CreateWindowExW`; `.take()` transfers `WindowState<H>` ownership to `GWLP_USERDATA`.
+            // `CreateWindowExW`; `.take()` transfers owning `Rc<WindowState<H>>` to `GWLP_USERDATA`.
             let params = unsafe { &mut *(cs.lpCreateParams as *mut CreateParams<H>) };
-            if let Some(state_box) = params.state.take() {
-                let state_ptr = Box::into_raw(state_box);
+            if let Some(state_rc) = params.state.take() {
+                let state_ptr = Rc::into_raw(state_rc);
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
                 }
@@ -1042,373 +1118,370 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
     }
 
     // SAFETY: Reading `WindowState<H>` pointer set during `WM_NCCREATE`.
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState<H>;
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState<H>;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
+    // SAFETY: `GWLP_USERDATA` owns one strong `Rc` until `WM_NCDESTROY` swaps it to 0 and drops it.
+    // Increment strong count for the duration of this stack frame so re-entrant `WM_NCDESTROY`
+    // can never free `WindowState<H>` while outer `wnd_proc` frames are still running.
+    let state: Rc<WindowState<H>> = unsafe {
+        Rc::increment_strong_count(ptr);
+        Rc::from_raw(ptr)
+    };
 
-    if msg == WM_NCDESTROY {
-        // SAFETY: Last message for this window; reclaim boxed `WindowState<H>` and clear pointer.
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            let mut boxed = Box::from_raw(ptr);
-            boxed.inner.surface.release();
-            drop(boxed);
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if msg == WM_NCDESTROY {
+            state.inner.destroyed.set(true);
+            if let Ok(mut surf) = state.inner.surface.try_borrow_mut() {
+                surf.release();
+            }
+            // SAFETY: Atomically clears `GWLP_USERDATA` once and reclaims the window's owning `Rc`.
+            let prev_ptr =
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const WindowState<H>;
+            if !prev_ptr.is_null() {
+                // SAFETY: Reclaims the single `Rc::into_raw` stored in `WM_NCCREATE`.
+                unsafe {
+                    drop(Rc::from_raw(prev_ptr));
+                }
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
-    }
 
-    if msg == WM_APP_HOST_CLOSE {
-        {
-            // SAFETY: `ptr` remains live until `WM_NCDESTROY`; drop the `&mut` reference before
-            // `DestroyWindow` synchronously triggers `WM_NCDESTROY` and frees `WindowState<H>`.
-            let state = unsafe { &mut *ptr };
-            if state.inner.wda_timer_active {
+        if msg == WM_APP_HOST_CLOSE {
+            if state.inner.wda_timer_active.get() {
                 // SAFETY: Valid HWND on owning UI thread.
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_ID_WDA_REFRESH);
                 }
-                state.inner.wda_timer_active = false;
+                state.inner.wda_timer_active.set(false);
             }
+            // SAFETY: Destroys our own window on the owning UI thread; active `Rc` guards re-entrancy.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
         }
-        // SAFETY: Destroys our own window on the owning UI thread with no live `&mut WindowState`.
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
-        return LRESULT(0);
-    }
 
-    // SAFETY: `ptr` remains live until `WM_NCDESTROY`.
-    let state = unsafe { &mut *ptr };
-
-    match msg {
-        WM_APP_CAPTURE_AFFINITY => {
-            state.inner.apply_wda(hwnd);
-            LRESULT(0)
-        }
-        WM_TIMER => {
-            if wparam.0 == TIMER_ID_WDA_REFRESH {
-                if state.inner.shared.closed_atomic.load(Ordering::Acquire) {
-                    if state.inner.wda_timer_active {
-                        // SAFETY: Valid HWND on owning UI thread.
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), TIMER_ID_WDA_REFRESH);
+        match msg {
+            WM_APP_CAPTURE_AFFINITY => {
+                state.inner.apply_wda(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                if wparam.0 == TIMER_ID_WDA_REFRESH {
+                    if state.inner.shared.closed_atomic.load(Ordering::Acquire) {
+                        if state.inner.wda_timer_active.get() {
+                            // SAFETY: Valid HWND on owning UI thread.
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_ID_WDA_REFRESH);
+                            }
+                            state.inner.wda_timer_active.set(false);
                         }
-                        state.inner.wda_timer_active = false;
+                        return LRESULT(0);
+                    }
+                    state.inner.apply_wda(hwnd);
+                    if state.inner.visible.get() {
+                        // SAFETY: Re-asserts topmost z-order without activating or moving.
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(HWND_TOPMOST),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
                     }
                     return LRESULT(0);
                 }
-                state.inner.apply_wda(hwnd);
-                if state.inner.visible {
-                    // SAFETY: Re-asserts topmost z-order without activating or moving.
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            Some(HWND_TOPMOST),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                        );
-                    }
-                }
-                return LRESULT(0);
+                with_handler_ctx(&state, hwnd, |h, ctx| h.on_timer(ctx, wparam.0));
+                LRESULT(0)
             }
-            let mut ctx = state.inner.ctx(hwnd);
-            state.handler.on_timer(&mut ctx, wparam.0);
-            LRESULT(0)
-        }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_NCHITTEST => {
-            if state.inner.edit_mode {
-                if state.inner.shared.config.resizable {
-                    // Use direct pointer capture (`WM_LBUTTONDOWN` + `SetCapture`) instead of
-                    // `DefWindowProcW`'s modal sizing/moving loop so Windows 11 DWM edge-Snap
-                    // never stretches the orthogonal axis or fights `UpdateLayeredWindow`.
-                    return LRESULT(HTCLIENT as isize);
-                }
-                LRESULT(HTCAPTION as isize)
-            } else {
-                // SAFETY: Standard Win32 default hit-testing when click-through.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-            }
-        }
-        WM_SETCURSOR => {
-            if state.inner.edit_mode {
-                let cursor_id = if state.inner.shared.config.resizable {
-                    let hit = if let Some(drag) = state.inner.direct_drag {
-                        drag.hit
-                    } else {
-                        let mut pt = POINT::default();
-                        let mut rc = RECT::default();
-                        // SAFETY: Valid HWND on owning UI thread.
-                        if unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() } {
-                            let rect = RectI32 {
-                                x: rc.left,
-                                y: rc.top,
-                                width: rc.right - rc.left,
-                                height: rc.bottom - rc.top,
-                            };
-                            compute_resize_hit_test(
-                                pt.x,
-                                pt.y,
-                                rect,
-                                state.inner.shared.config.resize_border_px,
-                            )
-                        } else {
-                            HTCAPTION
-                        }
-                    };
-                    match hit {
-                        HTTOPLEFT | HTBOTTOMRIGHT => IDC_SIZENWSE,
-                        HTTOPRIGHT | HTBOTTOMLEFT => IDC_SIZENESW,
-                        HTLEFT | HTRIGHT => IDC_SIZEWE,
-                        HTTOP | HTBOTTOM => IDC_SIZENS,
-                        _ => IDC_SIZEALL,
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_NCHITTEST => {
+                if state.inner.edit_mode.get() {
+                    if state.inner.shared.config.resizable {
+                        return LRESULT(HTCLIENT as isize);
                     }
+                    LRESULT(HTCAPTION as isize)
                 } else {
-                    IDC_SIZEALL
-                };
-                // SAFETY: Sets drag/resize cursor during edit mode.
-                unsafe {
-                    if let Ok(cur) = LoadCursorW(None, cursor_id) {
-                        let _ = SetCursor(Some(cur));
-                    }
+                    // SAFETY: Standard Win32 default hit-testing when click-through.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
-                LRESULT(1)
-            } else {
-                // SAFETY: Standard Win32 cursor fallback.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
-        }
-        WM_LBUTTONDOWN => {
-            if state.inner.edit_mode && state.inner.shared.config.resizable {
-                let mut pt = POINT::default();
-                let mut rc = RECT::default();
-                // SAFETY: Valid HWND on owning UI thread.
-                if unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() } {
-                    let (ox, oy) = state
-                        .inner
-                        .shared
-                        .state
-                        .lock()
-                        .expect("layered host lock poisoned")
-                        .screen_offset;
-                    let start_rect = RectI32 {
-                        x: rc.left - ox,
-                        y: rc.top - oy,
-                        width: rc.right - rc.left,
-                        height: rc.bottom - rc.top,
+            WM_SETCURSOR => {
+                if state.inner.edit_mode.get() {
+                    let cursor_id = if state.inner.shared.config.resizable {
+                        let hit = if let Some(drag) = state.inner.direct_drag.get() {
+                            drag.hit
+                        } else {
+                            let mut pt = POINT::default();
+                            let mut rc = RECT::default();
+                            // SAFETY: Valid HWND on owning UI thread.
+                            if unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() } {
+                                let rect = RectI32 {
+                                    x: rc.left,
+                                    y: rc.top,
+                                    width: rc.right - rc.left,
+                                    height: rc.bottom - rc.top,
+                                };
+                                compute_resize_hit_test(
+                                    pt.x,
+                                    pt.y,
+                                    rect,
+                                    state.inner.shared.config.resize_border_px,
+                                )
+                            } else {
+                                HTCAPTION
+                            }
+                        };
+                        match hit {
+                            HTTOPLEFT | HTBOTTOMRIGHT => IDC_SIZENWSE,
+                            HTTOPRIGHT | HTBOTTOMLEFT => IDC_SIZENESW,
+                            HTLEFT | HTRIGHT => IDC_SIZEWE,
+                            HTTOP | HTBOTTOM => IDC_SIZENS,
+                            _ => IDC_SIZEALL,
+                        }
+                    } else {
+                        IDC_SIZEALL
                     };
-                    let screen_rect = RectI32 {
+                    // SAFETY: Sets drag/resize cursor during edit mode.
+                    unsafe {
+                        if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                            let _ = SetCursor(Some(cur));
+                        }
+                    }
+                    LRESULT(1)
+                } else {
+                    // SAFETY: Standard Win32 cursor fallback.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if state.inner.edit_mode.get() && state.inner.shared.config.resizable {
+                    let mut pt = POINT::default();
+                    let mut rc = RECT::default();
+                    // SAFETY: Valid HWND on owning UI thread.
+                    if unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() } {
+                        let (ox, oy) = state
+                            .inner
+                            .shared
+                            .state
+                            .lock()
+                            .expect("layered host lock poisoned")
+                            .screen_offset;
+                        let start_rect = RectI32 {
+                            x: rc.left - ox,
+                            y: rc.top - oy,
+                            width: rc.right - rc.left,
+                            height: rc.bottom - rc.top,
+                        };
+                        let screen_rect = RectI32 {
+                            x: rc.left,
+                            y: rc.top,
+                            width: rc.right - rc.left,
+                            height: rc.bottom - rc.top,
+                        };
+                        let hit = compute_resize_hit_test(
+                            pt.x,
+                            pt.y,
+                            screen_rect,
+                            state.inner.shared.config.resize_border_px,
+                        );
+                        let cx = start_rect.x + start_rect.width / 2;
+                        let cy = start_rect.y + start_rect.height / 2;
+                        let wa = if state.inner.shared.config.clamp_to_monitor {
+                            query_monitor_bounds(cx, cy)
+                        } else {
+                            query_monitor_work_area(cx, cy)
+                        };
+                        state.inner.direct_drag.set(Some(DirectDragState {
+                            hit,
+                            start_cursor: (pt.x, pt.y),
+                            start_rect,
+                            last_rect: start_rect,
+                            work_area: wa,
+                        }));
+                        state.inner.dragging.set(true);
+                        // SAFETY: Captures mouse for smooth direct drag/resize until release (zero handler borrow held).
+                        unsafe {
+                            let _ = SetCapture(hwnd);
+                        }
+                        with_handler_ctx(&state, hwnd, |h, ctx| h.on_drag_start(ctx));
+                    }
+                    LRESULT(0)
+                } else {
+                    // SAFETY: Standard Win32 default handling outside resizable edit mode.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_MOUSEMOVE => {
+                if let Some(mut drag) = state.inner.direct_drag.get() {
+                    if !state.inner.edit_mode.get() {
+                        state.inner.direct_drag.set(None);
+                        state.inner.dragging.set(false);
+                        // SAFETY: Releases capture if edit mode ended mid-drag (zero handler borrow held).
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        return LRESULT(0);
+                    }
+                    let mut pt = POINT::default();
+                    // SAFETY: Plain Win32 read-only cursor query.
+                    if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                        let dx = pt.x - drag.start_cursor.0;
+                        let dy = pt.y - drag.start_cursor.1;
+                        let next_rect = apply_direct_drag_resize(
+                            drag.hit,
+                            drag.start_rect,
+                            dx,
+                            dy,
+                            state.inner.shared.config.min_size,
+                            state.inner.shared.config.max_size,
+                            Some(drag.work_area),
+                        );
+                        if next_rect != drag.last_rect {
+                            drag.last_rect = next_rect;
+                            state.inner.direct_drag.set(Some(drag));
+                            with_handler_ctx(&state, hwnd, |h, ctx| {
+                                if drag.hit == HTCAPTION {
+                                    h.on_moving(ctx, next_rect);
+                                } else {
+                                    h.on_sizing(ctx, next_rect);
+                                }
+                            });
+                        }
+                    }
+                    LRESULT(0)
+                } else {
+                    // SAFETY: Standard Win32 mouse move handling when not dragging.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => {
+                if let Some(drag) = state.inner.direct_drag.take() {
+                    state.inner.dragging.set(false);
+                    if msg != WM_CAPTURECHANGED {
+                        // SAFETY: Releases our own mouse capture with zero handler borrow held.
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                    }
+                    with_handler_ctx(&state, hwnd, |h, ctx| h.on_drag_end(ctx, drag.last_rect));
+                    LRESULT(0)
+                } else {
+                    // SAFETY: Standard Win32 default handling.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_SIZING => {
+                if state.inner.edit_mode.get() && state.inner.shared.config.resizable && lparam.0 != 0 {
+                    // SAFETY: `lparam` points to a mutable `RECT` owned by Win32 during `WM_SIZING`.
+                    let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
+                    let mut rect = RectI32 {
                         x: rc.left,
                         y: rc.top,
                         width: rc.right - rc.left,
                         height: rc.bottom - rc.top,
                     };
-                    let hit = compute_resize_hit_test(
-                        pt.x,
-                        pt.y,
-                        screen_rect,
-                        state.inner.shared.config.resize_border_px,
-                    );
-                    let cx = start_rect.x + start_rect.width / 2;
-                    let cy = start_rect.y + start_rect.height / 2;
-                    let wa = if state.inner.shared.config.clamp_to_monitor {
-                        query_monitor_bounds(cx, cy)
-                    } else {
-                        query_monitor_work_area(cx, cy)
-                    };
-                    state.inner.direct_drag = Some(DirectDragState {
-                        hit,
-                        start_cursor: (pt.x, pt.y),
-                        start_rect,
-                        last_rect: start_rect,
-                        work_area: wa,
-                    });
-                    state.inner.dragging = true;
-                    // SAFETY: Captures mouse for smooth direct drag/resize until release.
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
-                    let mut ctx = state.inner.ctx(hwnd);
-                    state.handler.on_drag_start(&mut ctx);
-                }
-                LRESULT(0)
-            } else {
-                // SAFETY: Standard Win32 default handling outside resizable edit mode.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-            }
-        }
-        WM_MOUSEMOVE => {
-            if let Some(mut drag) = state.inner.direct_drag {
-                if !state.inner.edit_mode {
-                    state.inner.direct_drag = None;
-                    state.inner.dragging = false;
-                    // SAFETY: Releases capture if edit mode ended mid-drag.
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
-                    return LRESULT(0);
-                }
-                let mut pt = POINT::default();
-                // SAFETY: Plain Win32 read-only cursor query.
-                if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                    let dx = pt.x - drag.start_cursor.0;
-                    let dy = pt.y - drag.start_cursor.1;
-                    let next_rect = apply_direct_drag_resize(
-                        drag.hit,
-                        drag.start_rect,
-                        dx,
-                        dy,
+                    clamp_sizing_rect(
+                        wparam.0,
+                        &mut rect,
                         state.inner.shared.config.min_size,
                         state.inner.shared.config.max_size,
-                        Some(drag.work_area),
                     );
-                    if next_rect != drag.last_rect {
-                        drag.last_rect = next_rect;
-                        state.inner.direct_drag = Some(drag);
-                        let mut ctx = state.inner.ctx(hwnd);
-                        if drag.hit == HTCAPTION {
-                            state.handler.on_moving(&mut ctx, next_rect);
-                        } else {
-                            state.handler.on_sizing(&mut ctx, next_rect);
-                        }
-                    }
+                    rc.left = rect.x;
+                    rc.top = rect.y;
+                    rc.right = rect.x + rect.width;
+                    rc.bottom = rect.y + rect.height;
+                    with_handler_ctx(&state, hwnd, |h, ctx| h.on_sizing(ctx, rect));
+                    LRESULT(1)
+                } else {
+                    // SAFETY: Default Win32 sizing handling when not resizable.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
-                LRESULT(0)
-            } else {
-                // SAFETY: Standard Win32 mouse move handling when not dragging.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
-        }
-        WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => {
-            if let Some(drag) = state.inner.direct_drag.take() {
-                state.inner.dragging = false;
-                if msg != WM_CAPTURECHANGED {
-                    // SAFETY: Releases our own mouse capture.
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
+            WM_MOUSEWHEEL => {
+                if state.inner.edit_mode.get() && state.inner.shared.config.resizable {
+                    let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+                    let ctrl_held = (wparam.0 & 0x0008) != 0; // MK_CONTROL
+                    with_handler_ctx(&state, hwnd, |h, ctx| h.on_wheel(ctx, delta, ctrl_held));
+                    LRESULT(0)
+                } else {
+                    // SAFETY: Default wheel handling outside edit mode.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
-                let mut ctx = state.inner.ctx(hwnd);
-                state.handler.on_drag_end(&mut ctx, drag.last_rect);
+            }
+            WM_ENTERSIZEMOVE => {
+                state.inner.dragging.set(true);
+                with_handler_ctx(&state, hwnd, |h, ctx| h.on_drag_start(ctx));
                 LRESULT(0)
-            } else {
-                // SAFETY: Standard Win32 default handling.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
-        }
-        WM_SIZING => {
-            if state.inner.edit_mode && state.inner.shared.config.resizable && lparam.0 != 0 {
-                // SAFETY: `lparam` points to a mutable `RECT` owned by Win32 during `WM_SIZING`.
-                let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
-                let mut rect = RectI32 {
-                    x: rc.left,
-                    y: rc.top,
-                    width: rc.right - rc.left,
-                    height: rc.bottom - rc.top,
-                };
-                clamp_sizing_rect(
-                    wparam.0,
-                    &mut rect,
-                    state.inner.shared.config.min_size,
-                    state.inner.shared.config.max_size,
-                );
-                rc.left = rect.x;
-                rc.top = rect.y;
-                rc.right = rect.x + rect.width;
-                rc.bottom = rect.y + rect.height;
-                let mut ctx = state.inner.ctx(hwnd);
-                state.handler.on_sizing(&mut ctx, rect);
-                LRESULT(1)
-            } else {
-                // SAFETY: Default Win32 sizing handling when not resizable.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-            }
-        }
-        WM_MOUSEWHEEL => {
-            if state.inner.edit_mode && state.inner.shared.config.resizable {
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                let ctrl_held = (wparam.0 & 0x0008) != 0; // MK_CONTROL
-                let mut ctx = state.inner.ctx(hwnd);
-                state.handler.on_wheel(&mut ctx, delta, ctrl_held);
-                LRESULT(0)
-            } else {
-                // SAFETY: Default wheel handling outside edit mode.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-            }
-        }
-        WM_ENTERSIZEMOVE => {
-            state.inner.dragging = true;
-            let mut ctx = state.inner.ctx(hwnd);
-            state.handler.on_drag_start(&mut ctx);
-            LRESULT(0)
-        }
-        WM_EXITSIZEMOVE => {
-            state.inner.dragging = false;
-            let mut rc = RECT::default();
-            // SAFETY: Valid HWND on owning UI thread.
-            let ok = unsafe { GetWindowRect(hwnd, &mut rc).is_ok() };
-            let rect = if ok {
-                RectI32 {
-                    x: rc.left,
-                    y: rc.top,
-                    width: rc.right - rc.left,
-                    height: rc.bottom - rc.top,
-                }
-            } else {
-                RectI32::default()
-            };
-            let mut ctx = state.inner.ctx(hwnd);
-            state.handler.on_drag_end(&mut ctx, rect);
-            LRESULT(0)
-        }
-        WM_DESTROY => {
-            if state.inner.wda_timer_active {
+            WM_EXITSIZEMOVE => {
+                state.inner.dragging.set(false);
+                let mut rc = RECT::default();
                 // SAFETY: Valid HWND on owning UI thread.
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_ID_WDA_REFRESH);
+                let ok = unsafe { GetWindowRect(hwnd, &mut rc).is_ok() };
+                let rect = if ok {
+                    RectI32 {
+                        x: rc.left,
+                        y: rc.top,
+                        width: rc.right - rc.left,
+                        height: rc.bottom - rc.top,
+                    }
+                } else {
+                    RectI32::default()
+                };
+                with_handler_ctx(&state, hwnd, |h, ctx| h.on_drag_end(ctx, rect));
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if state.inner.wda_timer_active.get() {
+                    // SAFETY: Valid HWND on owning UI thread.
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_ID_WDA_REFRESH);
+                    }
+                    state.inner.wda_timer_active.set(false);
                 }
-                state.inner.wda_timer_active = false;
+                if !state.inner.destroyed.replace(true) {
+                    with_handler_ctx(&state, hwnd, |h, ctx| h.on_destroy(ctx));
+                }
+                if let Ok(mut surf) = state.inner.surface.try_borrow_mut() {
+                    surf.release();
+                }
+                state.inner.visible.set(false);
+                {
+                    let mut guard = state
+                        .inner
+                        .shared
+                        .state
+                        .lock()
+                        .expect("layered host lock poisoned");
+                    guard.visible = false;
+                    guard.surface_size = (0, 0);
+                }
+                // SAFETY: Terminates the dedicated UI thread message loop.
+                unsafe { PostQuitMessage(0) };
+                LRESULT(0)
             }
-            if !state.inner.destroyed {
-                state.inner.destroyed = true;
-                let mut ctx = state.inner.ctx(hwnd);
-                state.handler.on_destroy(&mut ctx);
+            _ if (WM_APP..=0xBFFF).contains(&msg) => {
+                if let Some(Some(res)) =
+                    with_handler_ctx(&state, hwnd, |h, ctx| h.on_app_message(ctx, msg, wparam.0, lparam.0))
+                {
+                    LRESULT(res)
+                } else {
+                    // SAFETY: Default handling for unhandled app messages.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
             }
-            state.inner.surface.release();
-            state.inner.visible = false;
-            {
-                let mut guard = state
-                    .inner
-                    .shared
-                    .state
-                    .lock()
-                    .expect("layered host lock poisoned");
-                guard.visible = false;
-                guard.surface_size = (0, 0);
-            }
-            // SAFETY: Terminates the dedicated UI thread message loop.
-            unsafe { PostQuitMessage(0) };
-            LRESULT(0)
+            // SAFETY: Standard Win32 default window procedure.
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
-        _ if (WM_APP..=0xBFFF).contains(&msg) => {
-            let mut ctx = state.inner.ctx(hwnd);
-            if let Some(res) = state
-                .handler
-                .on_app_message(&mut ctx, msg, wparam.0, lparam.0)
-            {
-                LRESULT(res)
-            } else {
-                // SAFETY: Default handling for unhandled app messages.
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-            }
-        }
-        // SAFETY: Standard Win32 default window procedure.
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    }))
+    .unwrap_or(LRESULT(0))
 }
 
 /// Thread-safe Win32 layered window host with lazy UI-thread startup and clean shutdown.
@@ -1559,22 +1632,22 @@ impl LayeredWindowHost {
             return;
         }
 
-        let state_box = Box::new(WindowState {
+        let state_rc = Rc::new(WindowState {
             inner: WindowInner {
                 shared: Arc::clone(&shared),
-                surface: LayeredDibSurface::new(),
-                visible: false,
-                dragging: false,
-                direct_drag: None,
-                edit_mode: false,
-                click_through: true,
-                wda_timer_active: false,
-                destroyed: false,
+                surface: RefCell::new(LayeredDibSurface::new()),
+                visible: Cell::new(false),
+                dragging: Cell::new(false),
+                direct_drag: Cell::new(None),
+                edit_mode: Cell::new(false),
+                click_through: Cell::new(true),
+                wda_timer_active: Cell::new(false),
+                destroyed: Cell::new(false),
             },
-            handler: make_handler(),
+            handler: RefCell::new(make_handler()),
         });
         let params_ptr = Box::into_raw(Box::new(CreateParams {
-            state: Some(state_box),
+            state: Some(state_rc),
         }));
 
         let (init_x, init_y) = shared
@@ -1634,9 +1707,9 @@ impl LayeredWindowHost {
                         None,
                     );
                     // Mark active directly inside `WindowState` if pointer is still stored.
-                    let cur = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState<H>;
+                    let cur = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState<H>;
                     if !cur.is_null() {
-                        (*cur).inner.wda_timer_active = true;
+                        (*cur).inner.wda_timer_active.set(true);
                     }
                 }
             }
@@ -2278,5 +2351,92 @@ mod tests {
             Some(wa),
         );
         assert_eq!(r_move, RectI32 { x: 0, y: 0, width: 460, height: 320 });
+    }
+
+    #[test]
+    fn wave3_layered_reentrant_set_capture_set_window_pos_and_destroy_no_ub() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct ReentrantHandler {
+            app_calls: Arc<AtomicUsize>,
+            destroy_calls: Arc<AtomicUsize>,
+            done: Arc<(Mutex<bool>, Condvar)>,
+        }
+
+        impl LayeredHandler for ReentrantHandler {
+            fn on_app_message(
+                &mut self,
+                ctx: &mut LayeredWindowCtx<'_>,
+                msg: u32,
+                _wparam: usize,
+                _lparam: isize,
+            ) -> Option<isize> {
+                if msg == WM_APP + 0x55 {
+                    self.app_calls.fetch_add(1, Ordering::AcqRel);
+                    let px = vec![200u8; 4 * 4 * 4];
+                    // Presents pixel buffer (drops surface borrow before UpdateLayeredWindow / SetWindowPos)
+                    ctx.present_straight_rgba(10, 10, 4, 4, &px, 255, false)
+                        .expect("present inside on_app_message");
+                    // Triggers SetWindowLongPtrW + SetWindowPos(SWP_FRAMECHANGED) synchronously inside handler
+                    ctx.set_edit_mode(true);
+                    let hwnd = HWND(ctx.raw_hwnd() as *mut c_void);
+                    // Synchronous SendMessage re-entrancy (`WM_CAPTURECHANGED` + `WM_APP`) must not alias or panic
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                        let _ = ReleaseCapture();
+                        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                            hwnd,
+                            WM_CAPTURECHANGED,
+                            Some(WPARAM(0)),
+                            Some(LPARAM(0)),
+                        );
+                    }
+                    ctx.hide_and_release_surface();
+                    let (lock, cv) = &*self.done;
+                    *lock.lock().unwrap() = true;
+                    cv.notify_all();
+                    return Some(1);
+                }
+                None
+            }
+
+            fn on_destroy(&mut self, _ctx: &mut LayeredWindowCtx<'_>) {
+                self.destroy_calls.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let app_calls = Arc::new(AtomicUsize::new(0));
+        let destroy_calls = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let ac = Arc::clone(&app_calls);
+        let dc = Arc::clone(&destroy_calls);
+        let dn = Arc::clone(&done);
+
+        let host = LayeredWindowHost::new(LayeredWindowConfig {
+            class_prefix: "GHWave3LayeredTest",
+            window_title: "GHWave3LayeredTest",
+            screen_offset: OFFSCREEN_TEST_OFFSET,
+            enable_wda: false,
+            ..Default::default()
+        });
+        host.ensure_started(move || ReentrantHandler {
+            app_calls: ac,
+            destroy_calls: dc,
+            done: dn,
+        })
+        .expect("start host");
+
+        assert!(host.post_message(WM_APP + 0x55, 0, 0));
+        {
+            let (lock, cv) = &*done;
+            let guard = lock.lock().unwrap();
+            let (guard, _) = cv
+                .wait_timeout_while(guard, Duration::from_secs(5), |done| !*done)
+                .unwrap();
+            assert!(*guard, "reentrant app message did not finish");
+        }
+        assert_eq!(app_calls.load(Ordering::Acquire), 1);
+        host.close();
+        assert_eq!(destroy_calls.load(Ordering::Acquire), 1);
     }
 }

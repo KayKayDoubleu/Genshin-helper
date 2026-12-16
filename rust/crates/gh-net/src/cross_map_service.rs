@@ -11,10 +11,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gh_core::atomic_io::{
-    create_dir_all_no_reparse, open_file_no_follow_read, write_bytes_atomic,
+    create_dir_all_no_reparse, is_reparse_or_symlink, open_file_no_follow_read,
+    read_to_string_no_follow_bounded, write_bytes_atomic,
 };
 use gh_core::cross_map_import::{
     AppsampleMarkerLite, HoyolabPointLite, KongyingMarkerLite, MapImportPlan, PERMANENT_MAP_IDS,
@@ -24,7 +26,7 @@ use gh_core::cross_map_import::{
     parse_appsample_markers_v5, parse_hoyolab_points_lite,
 };
 use gh_core::{CoreError, CoreResult};
-use reqwest::Client;
+use reqwest::{Client, Url, redirect};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -34,11 +36,28 @@ const HOYOLAB_STATIC_BASE: &str =
     "https://sg-public-api-static.hoyolab.com/common/map_user/ys_obc";
 const KONGYING_WEB_ROOT: &str = "https://v3.yuanshen.site";
 const KONGYING_API_BASE: &str = "https://cloud.yuanshen.site";
+const ALLOWED_CROSSMAP_HOSTS: &[&str] = &[
+    "sg-public-api-static.hoyolab.com",
+    "v3.yuanshen.site",
+    "cloud.yuanshen.site",
+];
 
 const HOYOLAB_CACHE_TTL_SECS: u64 = 12 * 3600;
 const KONGYING_REF_CACHE_TTL_SECS: u64 = 24 * 3600;
 const MAX_UNDO_SNAPSHOTS: usize = 10;
+const MAX_UNDO_SNAPSHOT_MAPS: usize = 32;
+const MAX_UNDO_SNAPSHOT_PINS: usize = 200_000;
+const MAX_INLINE_IMPORT_MAPS: usize = 32;
+const MAX_INLINE_IMPORT_ITEMS: usize = 200_000;
+const MAX_INLINE_KONGYING_ANCHORS: usize = 50_000;
 const MAX_CROSSMAP_CACHE_JSON_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HOYOLAB_POINTS_BYTES: usize = 64 * 1024 * 1024;
+const MAX_KONGYING_API_BYTES: usize = 16 * 1024 * 1024;
+const MAX_KONGYING_HTML_BYTES: usize = 2 * 1024 * 1024;
+const MAX_KONGYING_JS_BYTES: usize = 16 * 1024 * 1024;
+const MAX_KONGYING_SCRIPTS: usize = 24;
+
+static HISTORY_FILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn read_cached_json_bounded(path: &Path) -> Option<Value> {
     let file = open_file_no_follow_read(path).ok()?;
@@ -59,7 +78,17 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn build_http_client() -> CoreResult<Client> {
+fn is_allowed_crossmap_redirect_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|h| ALLOWED_CROSSMAP_HOSTS.iter().any(|a| h.eq_ignore_ascii_case(a)))
+}
+
+fn build_http_client_with_redirect(policy: redirect::Policy) -> CoreResult<Client> {
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
@@ -72,14 +101,77 @@ fn build_http_client() -> CoreResult<Client> {
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
+        .redirect(policy)
         .build()
         .map_err(|e| CoreError::Sync(format!("HTTP client init failed: {e}")))
 }
 
+fn build_http_client() -> CoreResult<Client> {
+    let policy = redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("too many redirects");
+        }
+        if is_allowed_crossmap_redirect_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("redirect target blocked by cross-map host allowlist")
+        }
+    });
+    build_http_client_with_redirect(policy)
+}
+
+fn build_no_redirect_http_client() -> CoreResult<Client> {
+    build_http_client_with_redirect(redirect::Policy::none())
+}
+
+async fn read_limited_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> CoreResult<Vec<u8>> {
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(CoreError::Sync(format!(
+            "{label}: HTTP {}",
+            status.as_u16()
+        )));
+    }
+    if let Some(cl) = resp.content_length()
+        && cl > max_bytes as u64
+    {
+        return Err(CoreError::Sync(format!(
+            "{label}: content length {cl} exceeds cap {max_bytes}"
+        )));
+    }
+    let init_cap = resp
+        .content_length()
+        .and_then(|cl| usize::try_from(cl).ok())
+        .unwrap_or(8192)
+        .min(max_bytes)
+        .min(256 * 1024);
+    let mut out = Vec::with_capacity(init_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| CoreError::Sync(format!("{label}: read failed: {e}")))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(CoreError::Sync(format!(
+                "{label}: response exceeded size cap {max_bytes}"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 fn file_is_fresh(path: &Path, ttl_secs: u64) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return false;
+    }
     let Ok(modified) = meta.modified() else {
         return false;
     };
@@ -114,13 +206,15 @@ async fn fetch_hoyolab_map_points_cached(
             .send()
             .await
             .map_err(|e| CoreError::Sync(format!("HoYoLAB point/list map={map_id}: {e}")))?;
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| CoreError::Sync(format!("HoYoLAB point/list read map={map_id}: {e}")))?;
-        let v: Value = serde_json::from_str(&text)?;
+        let bytes = read_limited_response_bytes(
+            resp,
+            MAX_HOYOLAB_POINTS_BYTES,
+            &format!("HoYoLAB point/list map={map_id}"),
+        )
+        .await?;
+        let v: Value = serde_json::from_slice(&bytes)?;
         let _ = create_dir_all_no_reparse(cache_dir);
-        let _ = write_bytes_atomic(&pt_cache, text.as_bytes());
+        let _ = write_bytes_atomic(&pt_cache, &bytes);
         v
     };
 
@@ -138,11 +232,17 @@ async fn fetch_hoyolab_map_points_cached(
             .send()
             .await
         {
-            Ok(resp) => match resp.text().await {
-                Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(resp) => match read_limited_response_bytes(
+                resp,
+                MAX_KONGYING_API_BYTES,
+                &format!("HoYoLAB label/tree map={map_id}"),
+            )
+            .await
+            {
+                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                     Ok(v) => {
                         let _ = create_dir_all_no_reparse(cache_dir);
-                        let _ = write_bytes_atomic(&tree_cache, text.as_bytes());
+                        let _ = write_bytes_atomic(&tree_cache, &bytes);
                         Some(v)
                     }
                     Err(_) => None,
@@ -193,19 +293,59 @@ fn extract_script_srcs(html: &str) -> Vec<String> {
         };
         let tag = &html[start..start + end_rel + 1];
         let tag_lower = &lower[start..start + end_rel + 1];
-        if let Some(src_idx) = tag_lower.find("src=") {
+        let mut attr_pos = 0;
+        while let Some(rel) = tag_lower[attr_pos..].find("src=") {
+            let src_idx = attr_pos + rel;
+            attr_pos = src_idx + 4;
+            if src_idx == 0 || !tag_lower.as_bytes()[src_idx - 1].is_ascii_whitespace() {
+                continue;
+            }
             let after = &tag[src_idx + 4..];
             let trimmed = after.trim_start();
             if let Some(q) = trimmed.bytes().next().filter(|&b| b == b'"' || b == b'\'') {
                 let rest = &trimmed[1..];
                 if let Some(close) = rest.find(q as char) {
                     out.push(rest[..close].to_owned());
+                    if out.len() >= 256 {
+                        return out;
+                    }
+                    break;
                 }
             }
         }
         pos = start + end_rel + 1;
     }
     out
+}
+
+fn validate_kongying_script_url(web_root_url: &Url, raw_src: &str) -> Option<Url> {
+    let trimmed = raw_src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = web_root_url.join(trimmed).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.scheme() != web_root_url.scheme()
+        || parsed.host_str() != web_root_url.host_str()
+        || parsed.port_or_known_default() != web_root_url.port_or_known_default()
+    {
+        return None;
+    }
+    #[cfg(not(test))]
+    if parsed.scheme() != "https"
+        || !parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("v3.yuanshen.site"))
+        || parsed.port().is_some()
+    {
+        return None;
+    }
+    if !parsed.path().to_ascii_lowercase().ends_with(".js") {
+        return None;
+    }
+    Some(parsed)
 }
 
 fn extract_guest_basic_token(js: &str) -> Option<String> {
@@ -248,14 +388,23 @@ async fn post_kongying_json_retry(
             req = req.json(b);
         }
         match req.send().await {
-            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                Ok(v) => return Ok(v),
-                Err(e) => last_err = format!("JSON decode failed: {e}"),
-            },
+            Ok(resp) if resp.status().is_success() => {
+                match read_limited_response_bytes(resp, MAX_KONGYING_API_BYTES, "Kongying API")
+                    .await
+                {
+                    Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                        Ok(v) => return Ok(v),
+                        Err(e) => last_err = format!("JSON decode failed: {e}"),
+                    },
+                    Err(e) => last_err = e.to_string(),
+                }
+            }
             Ok(resp) => {
                 let st = resp.status();
                 last_err = format!("HTTP {}", st.as_u16());
-                if st.is_client_error() && st != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                if st.is_redirection()
+                    || (st.is_client_error() && st != reqwest::StatusCode::TOO_MANY_REQUESTS)
+                {
                     break;
                 }
             }
@@ -270,40 +419,58 @@ async fn post_kongying_json_retry(
     )))
 }
 
-async fn obtain_kongying_guest_bearer(client: &Client) -> CoreResult<String> {
-    let html = client
-        .get(KONGYING_WEB_ROOT)
+async fn obtain_kongying_guest_bearer(
+    client: &Client,
+    auth_client: &Client,
+) -> CoreResult<String> {
+    let token_url = format!("{KONGYING_API_BASE}/oauth/token?scope=all&grant_type=client_credentials");
+    obtain_kongying_guest_bearer_from(client, auth_client, KONGYING_WEB_ROOT, &token_url).await
+}
+
+async fn obtain_kongying_guest_bearer_from(
+    client: &Client,
+    auth_client: &Client,
+    web_root: &str,
+    token_url: &str,
+) -> CoreResult<String> {
+    let root_url = Url::parse(web_root)
+        .map_err(|e| CoreError::Sync(format!("Invalid Kongying web root URL: {e}")))?;
+    let resp = client
+        .get(root_url.as_str())
         .send()
         .await
-        .map_err(|e| CoreError::Sync(format!("Kongying web root fetch failed: {e}")))?
-        .text()
-        .await
-        .map_err(|e| CoreError::Sync(format!("Kongying web root read failed: {e}")))?;
+        .map_err(|e| CoreError::Sync(format!("Kongying web root fetch failed: {e}")))?;
+    let html_bytes =
+        read_limited_response_bytes(resp, MAX_KONGYING_HTML_BYTES, "Kongying HTML").await?;
+    let html = String::from_utf8(html_bytes)
+        .map_err(|e| CoreError::Sync(format!("Kongying web root UTF-8 decode failed: {e}")))?;
 
     let mut guest_basic: Option<String> = None;
+    let mut fetched_scripts = 0usize;
     for src in extract_script_srcs(&html) {
-        if !src.ends_with(".js") {
+        let Some(script_url) = validate_kongying_script_url(&root_url, &src) else {
             continue;
-        }
-        let full_url = if src.starts_with("http://") || src.starts_with("https://") {
-            src
-        } else {
-            format!("{KONGYING_WEB_ROOT}/{}", src.trim_start_matches('/'))
         };
-        if let Ok(resp) = client.get(&full_url).send().await
-            && let Ok(js) = resp.text().await
-            && let Some(tok) = extract_guest_basic_token(&js)
-        {
-            guest_basic = Some(tok);
+        if fetched_scripts >= MAX_KONGYING_SCRIPTS {
             break;
+        }
+        fetched_scripts += 1;
+        if let Ok(resp) = client.get(script_url.as_str()).send().await
+            && let Ok(js_bytes) =
+                read_limited_response_bytes(resp, MAX_KONGYING_JS_BYTES, "Kongying JS bundle").await
+        {
+            let js = String::from_utf8_lossy(&js_bytes);
+            if let Some(tok) = extract_guest_basic_token(&js) {
+                guest_basic = Some(tok);
+                break;
+            }
         }
     }
 
     let basic = guest_basic.ok_or_else(|| {
         CoreError::Sync("Could not discover Kongying public guest OAuth bootstrap".into())
     })?;
-    let token_url = format!("{KONGYING_API_BASE}/oauth/token?scope=all&grant_type=client_credentials");
-    let tok_json = post_kongying_json_retry(client, &token_url, &basic, None).await?;
+    let tok_json = post_kongying_json_retry(auth_client, token_url, &basic, None).await?;
     let access = tok_json
         .get("access_token")
         .and_then(Value::as_str)
@@ -416,7 +583,7 @@ async fn load_or_fetch_kongying_ref(
 ) -> CoreResult<KongyingRefCache> {
     let ref_path = cache_dir.join("crossmap_kongying_ref_v1.json");
     if file_is_fresh(&ref_path, KONGYING_REF_CACHE_TTL_SECS)
-        && let Ok(raw) = std::fs::read_to_string(&ref_path)
+        && let Ok(raw) = read_to_string_no_follow_bounded(&ref_path, MAX_CROSSMAP_CACHE_JSON_BYTES)
         && let Ok(cached) = serde_json::from_str::<KongyingRefCache>(&raw)
         && !cached.anchor_markers.is_empty()
     {
@@ -544,7 +711,7 @@ async fn load_or_fetch_kongying_ref(
         item_meta,
         anchor_markers: anchors_by_id.into_values().collect(),
     };
-    let _ = std::fs::create_dir_all(cache_dir);
+    let _ = create_dir_all_no_reparse(cache_dir);
     if let Ok(bytes) = serde_json::to_vec(&cache) {
         let _ = write_bytes_atomic(&ref_path, &bytes);
     }
@@ -553,17 +720,18 @@ async fn load_or_fetch_kongying_ref(
 
 async fn resolve_kongying_user_markers(
     client: &Client,
+    auth_client: &Client,
     cache_dir: &Path,
     user_ids: &[i64],
 ) -> CoreResult<(Vec<KongyingMarkerLite>, Vec<KongyingMarkerLite>)> {
-    let bearer = obtain_kongying_guest_bearer(client).await?;
-    let ref_cache = load_or_fetch_kongying_ref(client, cache_dir, &bearer).await?;
+    let bearer = obtain_kongying_guest_bearer(client, auth_client).await?;
+    let ref_cache = load_or_fetch_kongying_ref(auth_client, cache_dir, &bearer).await?;
 
     let byid_url = format!("{KONGYING_API_BASE}/api/marker/get/list_byid");
     let mut resolved: HashMap<i64, KongyingMarkerLite> = HashMap::with_capacity(user_ids.len());
     for chunk in user_ids.chunks(400) {
         let r = post_kongying_json_retry(
-            client,
+            auth_client,
             &byid_url,
             &bearer,
             Some(&json!({"markerIdList": chunk})),
@@ -589,7 +757,7 @@ async fn load_or_fetch_kongying_map_catalog(
 ) -> CoreResult<Vec<KongyingMarkerLite>> {
     let cat_path = cache_dir.join(format!("crossmap_kongying_catalog_map{map_id}_v1.json"));
     if file_is_fresh(&cat_path, KONGYING_REF_CACHE_TTL_SECS)
-        && let Ok(raw) = std::fs::read_to_string(&cat_path)
+        && let Ok(raw) = read_to_string_no_follow_bounded(&cat_path, MAX_CROSSMAP_CACHE_JSON_BYTES)
         && let Ok(cached) = serde_json::from_str::<KongyingMapCatalogCache>(&raw)
         && !cached.markers.is_empty()
     {
@@ -631,7 +799,7 @@ async fn load_or_fetch_kongying_map_catalog(
         map_id,
         markers: markers.clone(),
     };
-    let _ = std::fs::create_dir_all(cache_dir);
+    let _ = create_dir_all_no_reparse(cache_dir);
     if let Ok(bytes) = serde_json::to_vec(&cache) {
         let _ = write_bytes_atomic(&cat_path, &bytes);
     }
@@ -647,7 +815,7 @@ fn parse_i64_array_loose(v: &Value) -> Vec<i64> {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
-    for item in arr {
+    for item in arr.iter().take(MAX_INLINE_IMPORT_ITEMS) {
         if let Some(i) = item.as_i64() {
             seen.insert(i);
         } else if let Some(s) = item.as_str()
@@ -659,43 +827,97 @@ fn parse_i64_array_loose(v: &Value) -> Vec<i64> {
     seen.into_iter().collect()
 }
 
-fn parse_already_marked_by_map(req: &Map<String, Value>) -> HashMap<i64, HashSet<i64>> {
+fn check_inline_list_cap(v: &Value, field: &str, max_items: usize) -> CoreResult<()> {
+    let count_opt = v
+        .as_array()
+        .map(Vec::len)
+        .or_else(|| {
+            v.get("data")
+                .and_then(|d| d.get("point_list").or(Some(d)))
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        })
+        .or_else(|| {
+            v.get("data")
+                .and_then(|d| d.get("positions").or_else(|| d.get("pins")))
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        });
+    if let Some(n) = count_opt
+        && n > max_items
+    {
+        return Err(CoreError::InvalidArgument(format!(
+            "{field} exceeds maximum ({n} > {max_items})"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_already_marked_by_map(req: &Map<String, Value>) -> CoreResult<HashMap<i64, HashSet<i64>>> {
     let mut out: HashMap<i64, HashSet<i64>> = HashMap::new();
     let Some(obj) = req
         .get("already_marked_by_map")
         .or_else(|| req.get("hoyolab_marked_by_map"))
         .and_then(Value::as_object)
     else {
-        return out;
+        return Ok(out);
     };
+    if obj.len() > MAX_INLINE_IMPORT_MAPS {
+        return Err(CoreError::InvalidArgument(format!(
+            "already_marked_by_map has too many maps ({} > {MAX_INLINE_IMPORT_MAPS})",
+            obj.len()
+        )));
+    }
+    let mut total_ids = 0usize;
     for (k, v) in obj {
         let Ok(mid) = k.trim().parse::<i64>() else {
             continue;
         };
+        check_inline_list_cap(v, "already_marked_by_map", MAX_INLINE_IMPORT_ITEMS)?;
         let ids: HashSet<i64> = parse_i64_array_loose(v).into_iter().collect();
+        total_ids = total_ids.saturating_add(ids.len());
+        if total_ids > MAX_INLINE_IMPORT_ITEMS {
+            return Err(CoreError::InvalidArgument(format!(
+                "already_marked_by_map total IDs exceed {MAX_INLINE_IMPORT_ITEMS}"
+            )));
+        }
         out.insert(mid, ids);
     }
-    out
+    Ok(out)
 }
 
 fn parse_inline_hoyolab_points_by_map(
     req: &Map<String, Value>,
-) -> HashMap<i64, Vec<HoyolabPointLite>> {
+) -> CoreResult<HashMap<i64, Vec<HoyolabPointLite>>> {
     let mut out = HashMap::new();
     let Some(obj) = req.get("hoyolab_points_by_map").and_then(Value::as_object) else {
-        return out;
+        return Ok(out);
     };
+    if obj.len() > MAX_INLINE_IMPORT_MAPS {
+        return Err(CoreError::InvalidArgument(format!(
+            "hoyolab_points_by_map has too many maps ({} > {MAX_INLINE_IMPORT_MAPS})",
+            obj.len()
+        )));
+    }
     let trees = req.get("hoyolab_trees_by_map").and_then(Value::as_object);
+    let mut total_pts = 0usize;
     for (k, v) in obj {
         let Ok(mid) = k.trim().parse::<i64>() else {
             continue;
         };
+        check_inline_list_cap(v, "hoyolab_points_by_map", MAX_INLINE_IMPORT_ITEMS)?;
         let tree = trees.and_then(|t| t.get(k));
         if let Ok(pts) = parse_hoyolab_points_lite(v, tree) {
+            total_pts = total_pts.saturating_add(pts.len());
+            if total_pts > MAX_INLINE_IMPORT_ITEMS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "hoyolab_points_by_map total points exceed {MAX_INLINE_IMPORT_ITEMS}"
+                )));
+            }
             out.insert(mid, pts);
         }
     }
-    out
+    Ok(out)
 }
 
 fn extract_kongying_ids(req: &Map<String, Value>) -> Vec<i64> {
@@ -801,12 +1023,13 @@ pub async fn execute_cross_map_import_preview(
     }
 
     let filter_map_id = req.get("map_id").and_then(Value::as_i64);
-    let already_by_map = parse_already_marked_by_map(req);
-    let target_marked_set = parse_target_marked_ids(req);
-    let inline_hoyo = parse_inline_hoyolab_points_by_map(req);
+    let already_by_map = parse_already_marked_by_map(req)?;
+    let target_marked_set = Arc::new(parse_target_marked_ids(req));
+    let inline_hoyo = parse_inline_hoyolab_points_by_map(req)?;
     let client = build_http_client()?;
+    let auth_client = build_no_redirect_http_client()?;
 
-    let appsample_target_catalog: Option<Vec<AppsampleMarkerLite>> = if target == "appsample" {
+    let appsample_target_catalog: Option<Arc<Vec<AppsampleMarkerLite>>> = if target == "appsample" {
         let raw_target_cat = req
             .get("appsample_target_catalog")
             .or_else(|| req.get("target_catalog"))
@@ -816,22 +1039,36 @@ pub async fn execute_cross_map_import_preview(
                     "Appsample target requires 'appsample_target_catalog' or 'target_catalog'".into(),
                 )
             })?;
-        Some(parse_appsample_markers_v5(raw_target_cat)?)
+        check_inline_list_cap(raw_target_cat, "appsample_target_catalog", MAX_INLINE_IMPORT_ITEMS)?;
+        let parsed = parse_appsample_markers_v5(raw_target_cat)?;
+        if parsed.len() > MAX_INLINE_IMPORT_ITEMS {
+            return Err(CoreError::InvalidArgument(format!(
+                "appsample_target_catalog exceeds {MAX_INLINE_IMPORT_ITEMS}"
+            )));
+        }
+        Some(Arc::new(parsed))
     } else {
         None
     };
 
-    let inline_ky_targets: Option<(Vec<KongyingMarkerLite>, Vec<KongyingMarkerLite>)> =
+    type SharedKongyingPair = (Arc<Vec<KongyingMarkerLite>>, Arc<Vec<KongyingMarkerLite>>);
+    let inline_ky_targets: Option<SharedKongyingPair> =
         if target == "kongying"
             && let (Some(a_val), Some(t_val)) = (
                 req.get("kongying_anchors"),
                 req.get("kongying_target_markers"),
             )
         {
-            Some((
-                serde_json::from_value(a_val.clone())?,
-                serde_json::from_value(t_val.clone())?,
-            ))
+            check_inline_list_cap(a_val, "kongying_anchors", MAX_INLINE_KONGYING_ANCHORS)?;
+            check_inline_list_cap(t_val, "kongying_target_markers", MAX_INLINE_IMPORT_ITEMS)?;
+            let a_vec: Vec<KongyingMarkerLite> = serde_json::from_value(a_val.clone())?;
+            let t_vec: Vec<KongyingMarkerLite> = serde_json::from_value(t_val.clone())?;
+            if a_vec.len() > MAX_INLINE_KONGYING_ANCHORS || t_vec.len() > MAX_INLINE_IMPORT_ITEMS {
+                return Err(CoreError::InvalidArgument(
+                    "Inline Kongying markers exceed limit".into(),
+                ));
+            }
+            Some((Arc::new(a_vec), Arc::new(t_vec)))
         } else {
             None
         };
@@ -851,14 +1088,20 @@ pub async fn execute_cross_map_import_preview(
                         "Appsample import requires 'markers' or 'catalog' payload".into(),
                     )
                 })?;
-            let catalog: Vec<AppsampleMarkerLite> = parse_appsample_markers_v5(raw_catalog)?;
-            let found_set: Option<HashSet<i64>> = req
+            check_inline_list_cap(raw_catalog, "catalog", MAX_INLINE_IMPORT_ITEMS)?;
+            let catalog_vec: Vec<AppsampleMarkerLite> = parse_appsample_markers_v5(raw_catalog)?;
+            if catalog_vec.len() > MAX_INLINE_IMPORT_ITEMS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Appsample catalog exceeds {MAX_INLINE_IMPORT_ITEMS}"
+                )));
+            }
+            let found_set: Option<Arc<HashSet<i64>>> = req
                 .get("found_ids")
                 .or_else(|| req.get("ids"))
-                .map(|v| parse_i64_array_loose(v).into_iter().collect());
+                .map(|v| Arc::new(parse_i64_array_loose(v).into_iter().collect()));
 
             let mut touched_maps: BTreeSet<i64> = BTreeSet::new();
-            for m in &catalog {
+            for m in &catalog_vec {
                 if !PERMANENT_MAP_IDS.contains(&m.map_id) {
                     continue;
                 }
@@ -871,12 +1114,16 @@ pub async fn execute_cross_map_import_preview(
                     touched_maps.insert(m.map_id);
                 }
             }
+            let catalog = Arc::new(catalog_vec);
 
             if target == "kongying" && inline_ky_targets.is_none() && !touched_maps.is_empty() {
-                let bearer = obtain_kongying_guest_bearer(&client).await?;
-                let ref_cache = load_or_fetch_kongying_ref(&client, cache_dir, &bearer).await?;
+                let bearer = obtain_kongying_guest_bearer(&client, &auth_client).await?;
+                let ref_cache = load_or_fetch_kongying_ref(&auth_client, cache_dir, &bearer).await?;
                 ky_auth = Some((bearer, ref_cache));
             }
+            let ky_anchors_arc = ky_auth
+                .as_ref()
+                .map(|(_, rc)| Arc::new(rc.anchor_markers.clone()));
 
             for mid in touched_maps {
                 let hoyo_pts = if let Some(pts) = inline_hoyo.get(&mid) {
@@ -885,46 +1132,70 @@ pub async fn execute_cross_map_import_preview(
                     fetch_hoyolab_map_points_cached(&client, cache_dir, mid).await?
                 };
                 let plan = if target == "hoyolab" {
-                    let already = already_by_map.get(&mid).unwrap_or(&empty_already);
-                    match_appsample_map_to_hoyolab(mid, &catalog, found_set.as_ref(), &hoyo_pts, already)
+                    let already = already_by_map.get(&mid).unwrap_or(&empty_already).clone();
+                    let cat_c = Arc::clone(&catalog);
+                    let fs_c = found_set.clone();
+                    tokio::task::spawn_blocking(move || {
+                        match_appsample_map_to_hoyolab(mid, &cat_c, fs_c.as_deref(), &hoyo_pts, &already)
+                    })
+                    .await
+                    .map_err(|e| CoreError::Sync(e.to_string()))?
                 } else {
-                    let (anchors, ky_targets) = if let Some((a, t)) = &inline_ky_targets {
-                        (a.as_slice(), t.clone())
+                    let (anchors_arc, ky_targets_arc) = if let Some((a, t)) = &inline_ky_targets {
+                        (Arc::clone(a), Arc::clone(t))
                     } else {
                         let (bearer, ref_cache) = ky_auth.as_ref().expect("ky_auth initialized");
                         let targets = load_or_fetch_kongying_map_catalog(
-                            &client,
+                            &auth_client,
                             cache_dir,
                             bearer,
                             ref_cache,
                             mid,
                         )
                         .await?;
-                        (ref_cache.anchor_markers.as_slice(), targets)
+                        (
+                            Arc::clone(ky_anchors_arc.as_ref().expect("ky_anchors initialized")),
+                            Arc::new(targets),
+                        )
                     };
-                    match_appsample_map_to_kongying(
-                        mid,
-                        &catalog,
-                        found_set.as_ref(),
-                        &hoyo_pts,
-                        anchors,
-                        &ky_targets,
-                        &target_marked_set,
-                    )
+                    let cat_c = Arc::clone(&catalog);
+                    let fs_c = found_set.clone();
+                    let tm_c = Arc::clone(&target_marked_set);
+                    tokio::task::spawn_blocking(move || {
+                        match_appsample_map_to_kongying(
+                            mid,
+                            &cat_c,
+                            fs_c.as_deref(),
+                            &hoyo_pts,
+                            &anchors_arc,
+                            &ky_targets_arc,
+                            &tm_c,
+                        )
+                    })
+                    .await
+                    .map_err(|e| CoreError::Sync(e.to_string()))?
                 };
                 map_plans.push(plan);
             }
         }
         "kongying" => {
-            let (anchors, user_markers): (Vec<KongyingMarkerLite>, Vec<KongyingMarkerLite>) =
+            let (anchors_vec, user_markers_vec): (Vec<KongyingMarkerLite>, Vec<KongyingMarkerLite>) =
                 if let (Some(a_val), Some(u_val)) = (
                     req.get("kongying_anchors"),
                     req.get("kongying_user_markers"),
                 ) {
-                    (
-                        serde_json::from_value(a_val.clone())?,
-                        serde_json::from_value(u_val.clone())?,
-                    )
+                    check_inline_list_cap(a_val, "kongying_anchors", MAX_INLINE_KONGYING_ANCHORS)?;
+                    check_inline_list_cap(u_val, "kongying_user_markers", MAX_INLINE_IMPORT_ITEMS)?;
+                    let a_v: Vec<KongyingMarkerLite> = serde_json::from_value(a_val.clone())?;
+                    let u_v: Vec<KongyingMarkerLite> = serde_json::from_value(u_val.clone())?;
+                    if a_v.len() > MAX_INLINE_KONGYING_ANCHORS
+                        || u_v.len() > MAX_INLINE_IMPORT_ITEMS
+                    {
+                        return Err(CoreError::InvalidArgument(
+                            "Inline Kongying payload exceeds limit".into(),
+                        ));
+                    }
+                    (a_v, u_v)
                 } else {
                     let ids = extract_kongying_ids(req);
                     if ids.is_empty() {
@@ -932,11 +1203,11 @@ pub async fn execute_cross_map_import_preview(
                             "Kongying import requires non-empty Data_KYJG / kongying_ids".into(),
                         ));
                     }
-                    resolve_kongying_user_markers(&client, cache_dir, &ids).await?
+                    resolve_kongying_user_markers(&client, &auth_client, cache_dir, &ids).await?
                 };
 
             let mut touched_maps: BTreeSet<i64> = BTreeSet::new();
-            for m in &user_markers {
+            for m in &user_markers_vec {
                 if !PERMANENT_MAP_IDS.contains(&m.map_id) {
                     continue;
                 }
@@ -947,6 +1218,8 @@ pub async fn execute_cross_map_import_preview(
                 }
                 touched_maps.insert(m.map_id);
             }
+            let anchors = Arc::new(anchors_vec);
+            let user_markers = Arc::new(user_markers_vec);
 
             for mid in touched_maps {
                 let hoyo_pts = if let Some(pts) = inline_hoyo.get(&mid) {
@@ -955,20 +1228,28 @@ pub async fn execute_cross_map_import_preview(
                     fetch_hoyolab_map_points_cached(&client, cache_dir, mid).await?
                 };
                 let plan = if target == "hoyolab" {
-                    let already = already_by_map.get(&mid).unwrap_or(&empty_already);
-                    match_kongying_map_to_hoyolab(mid, &anchors, &user_markers, &hoyo_pts, already)
+                    let already = already_by_map.get(&mid).unwrap_or(&empty_already).clone();
+                    let a_c = Arc::clone(&anchors);
+                    let u_c = Arc::clone(&user_markers);
+                    tokio::task::spawn_blocking(move || {
+                        match_kongying_map_to_hoyolab(mid, &a_c, &u_c, &hoyo_pts, &already)
+                    })
+                    .await
+                    .map_err(|e| CoreError::Sync(e.to_string()))?
                 } else {
-                    let app_cat = appsample_target_catalog
-                        .as_deref()
-                        .expect("appsample_target_catalog initialized");
-                    match_kongying_map_to_appsample(
-                        mid,
-                        &anchors,
-                        &user_markers,
-                        &hoyo_pts,
-                        app_cat,
-                        &target_marked_set,
-                    )
+                    let app_cat = Arc::clone(
+                        appsample_target_catalog
+                            .as_ref()
+                            .expect("appsample_target_catalog initialized"),
+                    );
+                    let a_c = Arc::clone(&anchors);
+                    let u_c = Arc::clone(&user_markers);
+                    let tm_c = Arc::clone(&target_marked_set);
+                    tokio::task::spawn_blocking(move || {
+                        match_kongying_map_to_appsample(mid, &a_c, &u_c, &hoyo_pts, &app_cat, &tm_c)
+                    })
+                    .await
+                    .map_err(|e| CoreError::Sync(e.to_string()))?
                 };
                 map_plans.push(plan);
             }
@@ -976,6 +1257,12 @@ pub async fn execute_cross_map_import_preview(
         _ => {
             // Source == "hoyolab"
             let source_by_map = parse_hoyolab_source_marked_by_map(req, filter_map_id);
+            if source_by_map.len() > MAX_INLINE_IMPORT_MAPS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "source_marked_by_map has too many maps ({} > {MAX_INLINE_IMPORT_MAPS})",
+                    source_by_map.len()
+                )));
+            }
             let mut touched_maps: BTreeSet<i64> = BTreeSet::new();
             for (&mid, ids) in &source_by_map {
                 if !PERMANENT_MAP_IDS.contains(&mid) || ids.is_empty() {
@@ -990,32 +1277,36 @@ pub async fn execute_cross_map_import_preview(
             }
 
             if target == "kongying" && inline_ky_targets.is_none() && !touched_maps.is_empty() {
-                let bearer = obtain_kongying_guest_bearer(&client).await?;
-                let ref_cache = load_or_fetch_kongying_ref(&client, cache_dir, &bearer).await?;
+                let bearer = obtain_kongying_guest_bearer(&client, &auth_client).await?;
+                let ref_cache = load_or_fetch_kongying_ref(&auth_client, cache_dir, &bearer).await?;
                 ky_auth = Some((bearer, ref_cache));
             }
+            let ky_anchors_arc = ky_auth
+                .as_ref()
+                .map(|(_, rc)| Arc::new(rc.anchor_markers.clone()));
 
             for mid in touched_maps {
-                let src_ids = &source_by_map[&mid];
+                let src_ids = source_by_map[&mid].clone();
                 let hoyo_pts = if let Some(pts) = inline_hoyo.get(&mid) {
                     pts.clone()
                 } else {
                     fetch_hoyolab_map_points_cached(&client, cache_dir, mid).await?
                 };
                 let plan = if target == "appsample" {
-                    let app_cat = appsample_target_catalog
-                        .as_deref()
-                        .expect("appsample_target_catalog initialized");
-                    match_hoyolab_map_to_appsample(
-                        mid,
-                        src_ids,
-                        &hoyo_pts,
-                        app_cat,
-                        &target_marked_set,
-                    )
+                    let app_cat = Arc::clone(
+                        appsample_target_catalog
+                            .as_ref()
+                            .expect("appsample_target_catalog initialized"),
+                    );
+                    let tm_c = Arc::clone(&target_marked_set);
+                    tokio::task::spawn_blocking(move || {
+                        match_hoyolab_map_to_appsample(mid, &src_ids, &hoyo_pts, &app_cat, &tm_c)
+                    })
+                    .await
+                    .map_err(|e| CoreError::Sync(e.to_string()))?
                 } else {
-                    let (anchors, ky_targets) = if let Some((a, t)) = &inline_ky_targets {
-                        (a.as_slice(), t.clone())
+                    let (anchors_arc, ky_targets_arc) = if let Some((a, t)) = &inline_ky_targets {
+                        (Arc::clone(a), Arc::clone(t))
                     } else {
                         let (bearer, ref_cache) = ky_auth.as_ref().expect("ky_auth initialized");
                         let targets = load_or_fetch_kongying_map_catalog(
@@ -1026,16 +1317,24 @@ pub async fn execute_cross_map_import_preview(
                             mid,
                         )
                         .await?;
-                        (ref_cache.anchor_markers.as_slice(), targets)
+                        (
+                            Arc::clone(ky_anchors_arc.as_ref().expect("ky_anchors initialized")),
+                            Arc::new(targets),
+                        )
                     };
-                    match_hoyolab_map_to_kongying(
-                        mid,
-                        src_ids,
-                        &hoyo_pts,
-                        anchors,
-                        &ky_targets,
-                        &target_marked_set,
-                    )
+                    let tm_c = Arc::clone(&target_marked_set);
+                    tokio::task::spawn_blocking(move || {
+                        match_hoyolab_map_to_kongying(
+                            mid,
+                            &src_ids,
+                            &hoyo_pts,
+                            &anchors_arc,
+                            &ky_targets_arc,
+                            &tm_c,
+                        )
+                    })
+                    .await
+                    .map_err(|e| CoreError::Sync(e.to_string()))?
                 };
                 map_plans.push(plan);
             }
@@ -1090,6 +1389,8 @@ fn default_undo_target() -> String {
     "hoyolab".to_owned()
 }
 
+type OptId = Option<String>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportUndoSnapshot {
     pub id: String,
@@ -1097,6 +1398,10 @@ pub struct ImportUndoSnapshot {
     pub source: String,
     #[serde(default = "default_undo_target")]
     pub target: String,
+    #[serde(default)]
+    pub target_account_id: OptId,
+    #[serde(default)]
+    pub browser_instance_id: Option<String>,
     pub total_applied: usize,
     pub maps: BTreeMap<String, Vec<i64>>,
     #[serde(default)]
@@ -1109,16 +1414,21 @@ fn history_file_path(cache_dir: &Path) -> PathBuf {
     cache_dir.join("crossmap_import_history.json")
 }
 
-pub fn load_import_history(cache_dir: &Path) -> Vec<ImportUndoSnapshot> {
+fn load_import_history_unlocked(cache_dir: &Path) -> Vec<ImportUndoSnapshot> {
     let p = history_file_path(cache_dir);
-    let Ok(raw) = std::fs::read_to_string(&p) else {
+    let Ok(raw) = read_to_string_no_follow_bounded(&p, MAX_CROSSMAP_CACHE_JSON_BYTES) else {
         return Vec::new();
     };
     serde_json::from_str::<Vec<ImportUndoSnapshot>>(&raw).unwrap_or_default()
 }
 
-fn save_import_history(cache_dir: &Path, items: &[ImportUndoSnapshot]) -> CoreResult<()> {
-    let _ = std::fs::create_dir_all(cache_dir);
+pub fn load_import_history(cache_dir: &Path) -> Vec<ImportUndoSnapshot> {
+    let _guard = HISTORY_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_import_history_unlocked(cache_dir)
+}
+
+fn save_import_history_unlocked(cache_dir: &Path, items: &[ImportUndoSnapshot]) -> CoreResult<()> {
+    create_dir_all_no_reparse(cache_dir)?;
     let bytes = serde_json::to_vec_pretty(items)?;
     write_bytes_atomic(&history_file_path(cache_dir), &bytes)?;
     Ok(())
@@ -1128,8 +1438,9 @@ pub fn handle_import_history_command(
     req: Option<&Map<String, Value>>,
     cache_dir: &Path,
 ) -> CoreResult<Value> {
+    let _guard = HISTORY_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(obj) = req else {
-        let snapshots = load_import_history(cache_dir);
+        let snapshots = load_import_history_unlocked(cache_dir);
         return Ok(json!({ "ok": true, "snapshots": snapshots }));
     };
     let action = obj
@@ -1141,7 +1452,7 @@ pub fn handle_import_history_command(
 
     match action.as_str() {
         "list" | "" => {
-            let snapshots = load_import_history(cache_dir);
+            let snapshots = load_import_history_unlocked(cache_dir);
             Ok(json!({ "ok": true, "snapshots": snapshots }))
         }
         "save" => {
@@ -1149,17 +1460,37 @@ pub fn handle_import_history_command(
                 .get("snapshot")
                 .ok_or_else(|| CoreError::InvalidArgument("Missing snapshot object".into()))?;
             let mut snap: ImportUndoSnapshot = serde_json::from_value(snap_val.clone())?;
+            if snap.maps.len() > MAX_UNDO_SNAPSHOT_MAPS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Snapshot maps exceed max ({MAX_UNDO_SNAPSHOT_MAPS})"
+                )));
+            }
+            let total_pins: usize = snap.maps.values().map(Vec::len).sum();
+            if total_pins > MAX_UNDO_SNAPSHOT_PINS {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Snapshot total pin IDs exceed max ({MAX_UNDO_SNAPSHOT_PINS})"
+                )));
+            }
+            if snap.id.len() > 128 {
+                snap.id.truncate(128);
+            }
+            if snap.source.len() > 64 {
+                snap.source.truncate(64);
+            }
+            if snap.target.len() > 64 {
+                snap.target.truncate(64);
+            }
             if snap.id.trim().is_empty() {
                 snap.id = format!("imp_{}", now_unix_secs());
             }
             if snap.created_at == 0 {
                 snap.created_at = now_unix_secs();
             }
-            let mut list = load_import_history(cache_dir);
+            let mut list = load_import_history_unlocked(cache_dir);
             list.retain(|s| s.id != snap.id);
             list.insert(0, snap.clone());
             list.truncate(MAX_UNDO_SNAPSHOTS);
-            save_import_history(cache_dir, &list)?;
+            save_import_history_unlocked(cache_dir, &list)?;
             Ok(json!({ "ok": true, "snapshot": snap, "snapshots": list }))
         }
         "mark_reverted" => {
@@ -1168,7 +1499,7 @@ pub fn handle_import_history_command(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let mut list = load_import_history(cache_dir);
+            let mut list = load_import_history_unlocked(cache_dir);
             let mut found = false;
             for s in &mut list {
                 if s.id == id {
@@ -1177,7 +1508,7 @@ pub fn handle_import_history_command(
                     found = true;
                 }
             }
-            save_import_history(cache_dir, &list)?;
+            save_import_history_unlocked(cache_dir, &list)?;
             Ok(json!({ "ok": true, "updated": found, "snapshots": list }))
         }
         "delete" => {
@@ -1186,10 +1517,10 @@ pub fn handle_import_history_command(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let mut list = load_import_history(cache_dir);
+            let mut list = load_import_history_unlocked(cache_dir);
             let before = list.len();
             list.retain(|s| s.id != id);
-            save_import_history(cache_dir, &list)?;
+            save_import_history_unlocked(cache_dir, &list)?;
             Ok(json!({ "ok": true, "deleted": list.len() < before, "snapshots": list }))
         }
         other => Err(CoreError::InvalidArgument(format!(
@@ -1489,5 +1820,209 @@ mod tests {
         assert_eq!(saved["snapshot"]["target"], "kongying");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn wave4_script_src_redirect_and_streaming_body_caps() {
+        use axum::Router;
+        use axum::http::header::LOCATION;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        // 1. data-src= must NOT match src=, and strict URL validator rejects off-origin / non-HTTPS / userinfo / bad port
+        let tricky_html = r#"<!doctype html><script data-src="/evil.js" src="/assets/ok.js"></script><script data-src="/only-data.js"></script>"#;
+        assert_eq!(extract_script_srcs(tricky_html), vec!["/assets/ok.js"]);
+
+        let prod_root = Url::parse(KONGYING_WEB_ROOT).unwrap();
+        assert!(validate_kongying_script_url(&prod_root, "/assets/app.js?v=1").is_some());
+        assert!(validate_kongying_script_url(&prod_root, "https://v3.yuanshen.site:8443/app.js").is_none());
+        assert!(validate_kongying_script_url(&prod_root, "https://evil.example/app.js").is_none());
+        assert!(validate_kongying_script_url(&prod_root, "http://v3.yuanshen.site/app.js").is_none());
+        assert!(validate_kongying_script_url(&prod_root, "https://user:pw@v3.yuanshen.site/app.js").is_none());
+        assert!(validate_kongying_script_url(&prod_root, "/assets/style.css").is_none());
+
+        let evil_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let eh = Arc::clone(&evil_hits);
+        let auth_redir_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ah = Arc::clone(&auth_redir_hits);
+
+        let evil_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let evil_port = evil_listener.local_addr().unwrap().port();
+        let evil_app = Router::new()
+            .route(
+                "/evil.js",
+                get(move || {
+                    eh.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    async { "const h = 'Basic dGVzdF9ndWVzdF90b2tlbg==';" }
+                }),
+            )
+            .route(
+                "/auth-leak",
+                post(move || {
+                    ah.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    async { axum::Json(json!({"access_token": "leaked"})) }
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(evil_listener, evil_app).await;
+        });
+
+        let main_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let main_port = main_listener.local_addr().unwrap().port();
+        let main_app = Router::new()
+            .route(
+                "/",
+                get(move || async move {
+                    axum::response::Html(format!(
+                        r#"<!doctype html>
+                        <script data-src="/fake.js"></script>
+                        <script src="http://127.0.0.1:{evil_port}/evil.js"></script>
+                        <script src="https://evil.example/evil.js"></script>
+                        <script src="/assets/guest.js?h=123"></script>"#
+                    ))
+                }),
+            )
+            .route(
+                "/assets/guest.js",
+                get(|| async { "const h = 'Basic dGVzdF9ndWVzdF90b2tlbg==';" }),
+            )
+            .route(
+                "/oauth/token",
+                post(|| async { axum::Json(json!({"access_token": "guest_ok_tok"})) }),
+            )
+            .route(
+                "/redir-to-http",
+                get(move || async move {
+                    (
+                        StatusCode::FOUND,
+                        [(LOCATION, format!("http://127.0.0.1:{evil_port}/evil.js"))],
+                        "",
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/redir-to-evil-https",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(LOCATION, "https://evil.example/payload")],
+                        "",
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/auth-redir",
+                post(move || async move {
+                    (
+                        StatusCode::FOUND,
+                        [(LOCATION, format!("http://127.0.0.1:{evil_port}/auth-leak"))],
+                        "",
+                    )
+                        .into_response()
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(main_listener, main_app).await;
+        });
+
+        // Raw chunked TCP server emitting >2 MiB without Content-Length
+        let chunk_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let chunk_port = chunk_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            if let Ok((mut s, _)) = chunk_listener.accept().await {
+                // Consume HTTP request headers before streaming response
+                let mut req_buf = Vec::with_capacity(1024);
+                let mut tmp = [0u8; 512];
+                while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req_buf.extend_from_slice(&tmp[..n]);
+                            if req_buf.len() > 16 * 1024 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let mut frame = Vec::with_capacity(65536 + 16);
+                frame.extend_from_slice(b"10000\r\n");
+                frame.resize(frame.len() + 65536, b'A');
+                frame.extend_from_slice(b"\r\n");
+                for _ in 0..40 {
+                    if s.write_all(&frame).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = s.write_all(b"0\r\n\r\n").await;
+            }
+        });
+
+        let client = build_http_client().unwrap();
+        let auth_client = build_no_redirect_http_client().unwrap();
+        let web_root = format!("http://127.0.0.1:{main_port}");
+        let tok_url = format!("{web_root}/oauth/token");
+        let bearer = obtain_kongying_guest_bearer_from(&client, &auth_client, &web_root, &tok_url)
+            .await
+            .expect("guest bearer");
+        assert_eq!(bearer, "Bearer guest_ok_tok");
+        assert_eq!(
+            evil_hits.load(std::sync::atomic::Ordering::Acquire),
+            0,
+            "off-origin/data-src scripts must never be fetched"
+        );
+
+        // 2. Redirects to HTTP loopback or off-origin HTTPS must be blocked; auth redirect must not forward Authorization
+        assert!(
+            client
+                .get(format!("{web_root}/redir-to-http"))
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .get(format!("{web_root}/redir-to-evil-https"))
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            post_kongying_json_retry(
+                &auth_client,
+                &format!("{web_root}/auth-redir"),
+                "Bearer secret",
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            auth_redir_hits.load(std::sync::atomic::Ordering::Acquire),
+            0,
+            "no-redirect auth client must never follow 302"
+        );
+
+        // 3. Oversized streaming chunked response without Content-Length is rejected cleanly
+        let over_resp = client
+            .get(format!("http://127.0.0.1:{chunk_port}/oversized"))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            read_limited_response_bytes(over_resp, MAX_KONGYING_HTML_BYTES, "stream cap test")
+                .await
+                .is_err()
+        );
     }
 }

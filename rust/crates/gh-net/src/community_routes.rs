@@ -40,6 +40,54 @@ const MAX_TREE_JSON_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_BGI_FILES: usize = 250;
 const HARD_MAX_BGI_FILES: usize = 250;
 const PARALLEL_DOWNLOAD_THREADS: usize = 6;
+const MAX_JOB_ID_BYTES: usize = 128;
+const MAX_JOB_TITLE_BYTES: usize = 256;
+const MAX_PROGRESS_REGISTRY_ENTRIES: usize = 64;
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+struct ProgressFinishGuard<'a> {
+    registry: Option<&'a DownloadProgressRegistry>,
+    job_id: String,
+    title: String,
+    done: usize,
+    total: usize,
+    finished: bool,
+    error: Option<String>,
+}
+
+impl Drop for ProgressFinishGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        update_download_progress(
+            self.registry,
+            CommunityDownloadProgress {
+                job_id: self.job_id.clone(),
+                title: self.title.clone(),
+                done: self.done,
+                total: self.total,
+                phase: "error".to_owned(),
+                finished: true,
+                error: Some(
+                    self.error
+                        .take()
+                        .unwrap_or_else(|| "Download aborted early".to_owned()),
+                ),
+            },
+        );
+    }
+}
 const COMMUNITY_UA: &str = "Genshin-Helper/5.9 (Community-Routes)";
 
 const PROD_HOYOLAB_API_BASE: &str = "https://sg-public-api.hoyolab.com/common/map_user/ys_obc";
@@ -2677,27 +2725,45 @@ fn localize_bettergi_route_doc(
 
 fn update_download_progress(
     registry: Option<&DownloadProgressRegistry>,
-    progress: CommunityDownloadProgress,
+    mut progress: CommunityDownloadProgress,
 ) {
     let Some(reg) = registry else {
         return;
     };
-    let jid = progress.job_id.trim();
-    if jid.is_empty() {
+    let capped_id = truncate_utf8_bytes(progress.job_id.trim(), MAX_JOB_ID_BYTES).to_owned();
+    if capped_id.is_empty() {
         return;
     }
-    let jid_owned = jid.to_owned();
+    progress.job_id = capped_id.clone();
+    if progress.title.len() > MAX_JOB_TITLE_BYTES {
+        progress.title = truncate_utf8_bytes(&progress.title, MAX_JOB_TITLE_BYTES).to_owned();
+    }
     if let Ok(mut guard) = reg.lock() {
-        guard.insert(jid_owned.clone(), progress);
-        if guard.len() > 32 {
-            let remove_keys: Vec<String> = guard
+        guard.insert(capped_id.clone(), progress);
+        if guard.len() > MAX_PROGRESS_REGISTRY_ENTRIES {
+            let mut finished_keys: Vec<String> = guard
                 .iter()
-                .filter(|(k, v)| v.finished && k.as_str() != jid_owned.as_str())
+                .filter(|(k, v)| v.finished && k.as_str() != capped_id.as_str())
                 .map(|(k, _)| k.clone())
-                .take(16)
                 .collect();
-            for k in remove_keys {
+            for k in finished_keys.drain(..) {
+                if guard.len() <= MAX_PROGRESS_REGISTRY_ENTRIES {
+                    break;
+                }
                 guard.remove(&k);
+            }
+            if guard.len() > MAX_PROGRESS_REGISTRY_ENTRIES {
+                let extra_keys: Vec<String> = guard
+                    .keys()
+                    .filter(|k| k.as_str() != capped_id.as_str())
+                    .cloned()
+                    .collect();
+                for k in extra_keys {
+                    if guard.len() <= MAX_PROGRESS_REGISTRY_ENTRIES {
+                        break;
+                    }
+                    guard.remove(&k);
+                }
             }
         }
     }
@@ -2753,13 +2819,20 @@ fn download_community_route_with_endpoints(
         req_map
     };
 
-    let job_id = req.job_id.as_deref();
-    let initial_title = req
-        .title_override
+    let job_id_capped = req
+        .job_id
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&req.pack_id);
+        .map(|s| truncate_utf8_bytes(s.trim(), MAX_JOB_ID_BYTES))
+        .filter(|s| !s.is_empty());
+    let job_id_owned = job_id_capped.unwrap_or_default().to_owned();
+    let initial_title = truncate_utf8_bytes(
+        req.title_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&req.pack_id),
+        MAX_JOB_TITLE_BYTES,
+    );
 
     let cache_fname =
         download_cache_filename(&src, &req.pack_id, cache_key_map, h_lang, &req.selected_paths);
@@ -2774,7 +2847,7 @@ fn download_community_route_with_endpoints(
         update_download_progress(
             progress,
             CommunityDownloadProgress {
-                job_id: job_id.unwrap_or_default().to_owned(),
+                job_id: job_id_owned,
                 title: doc.title.clone(),
                 done: secs,
                 total: secs,
@@ -2791,10 +2864,20 @@ fn download_community_route_with_endpoints(
         });
     }
 
+    let mut finish_guard = ProgressFinishGuard {
+        registry: progress,
+        job_id: job_id_owned.clone(),
+        title: initial_title.to_owned(),
+        done: 0,
+        total: 1,
+        finished: false,
+        error: None,
+    };
+
     update_download_progress(
         progress,
         CommunityDownloadProgress {
-            job_id: job_id.unwrap_or_default().to_owned(),
+            job_id: job_id_owned.clone(),
             title: initial_title.to_owned(),
             done: 0,
             total: 1,
@@ -2807,18 +2890,7 @@ fn download_community_route_with_endpoints(
     let client = match build_blocking_client(endpoints.allow_loopback) {
         Ok(c) => c,
         Err(e) => {
-            update_download_progress(
-                progress,
-                CommunityDownloadProgress {
-                    job_id: job_id.unwrap_or_default().to_owned(),
-                    title: initial_title.to_owned(),
-                    done: 0,
-                    total: 1,
-                    phase: "error".to_owned(),
-                    finished: true,
-                    error: Some(e.to_string()),
-                },
-            );
+            finish_guard.error = Some(e.to_string());
             return Err(e);
         }
     };
@@ -2923,7 +2995,7 @@ fn download_community_route_with_endpoints(
                     all_under_prefix.iter().map(String::as_str).collect();
                 let mut seen = HashSet::new();
                 let mut out = Vec::new();
-                for raw in &req.selected_paths {
+                for raw in req.selected_paths.iter().take(HARD_MAX_BGI_FILES) {
                     let p = raw.trim();
                     if p.is_empty()
                         || p.contains("..")
@@ -2963,10 +3035,12 @@ fn download_community_route_with_endpoints(
             }
 
             let total_files = matching.len();
+            finish_guard.title = truncate_utf8_bytes(&pack_title, MAX_JOB_TITLE_BYTES).to_owned();
+            finish_guard.total = total_files;
             update_download_progress(
                 progress,
                 CommunityDownloadProgress {
-                    job_id: job_id.unwrap_or_default().to_owned(),
+                    job_id: job_id_owned.clone(),
                     title: pack_title.clone(),
                     done: 0,
                     total: total_files,
@@ -2980,124 +3054,134 @@ fn download_community_route_with_endpoints(
             headers.insert(USER_AGENT, HeaderValue::from_static(COMMUNITY_UA));
             headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
 
-            let slots: Vec<Mutex<Option<CoreResult<Value>>>> =
-                (0..total_files).map(|_| Mutex::new(None)).collect();
-            let next_idx = AtomicUsize::new(0);
-            let done_count = AtomicUsize::new(0);
-            let workers = PARALLEL_DOWNLOAD_THREADS.min(total_files).max(1);
-
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    let cli = client.clone();
-                    let hdrs = headers.clone();
-                    let raw_base = endpoints.github_raw_base.trim_end_matches('/');
-                    let allow_lb = endpoints.allow_loopback;
-                    let matching_ref = &matching;
-                    let slots_ref = &slots;
-                    let next_ref = &next_idx;
-                    let done_ref = &done_count;
-                    let pack_title_ref = &pack_title;
-                    scope.spawn(move || {
-                        loop {
-                            let i = next_ref.fetch_add(1, AtomicOrdering::Relaxed);
-                            if i >= matching_ref.len() {
-                                break;
-                            }
-                            let rel = &matching_ref[i];
-                            let raw_cache_fname = raw_bgi_cache_filename(rel);
-                            let val_res = if !req.refresh
-                                && let Some(cached) =
-                                    read_disk_cache(cache_dir, &raw_cache_fname, CACHE_TTL_SECS)
-                            {
-                                Ok(cached)
-                            } else {
-                                let raw_url = format!(
-                                    "{raw_base}/{}",
-                                    encode_repo_url_path(rel)
-                                );
-                                match http_get_json(
-                                    &cli,
-                                    &raw_url,
-                                    hdrs.clone(),
-                                    MAX_JSON_BYTES,
-                                    allow_lb,
-                                ) {
-                                    Ok(v) => {
-                                        write_disk_cache(cache_dir, &raw_cache_fname, &v);
-                                        Ok(v)
-                                    }
-                                    Err(e) => Err(map_github_error(e)),
-                                }
-                            };
-                            if let Ok(mut g) = slots_ref[i].lock() {
-                                *g = Some(val_res);
-                            }
-                            let cur_done = done_ref.fetch_add(1, AtomicOrdering::Relaxed) + 1;
-                            update_download_progress(
-                                progress,
-                                CommunityDownloadProgress {
-                                    job_id: job_id.unwrap_or_default().to_owned(),
-                                    title: pack_title_ref.clone(),
-                                    done: cur_done,
-                                    total: total_files,
-                                    phase: "downloading".to_owned(),
-                                    finished: false,
-                                    error: None,
-                                },
-                            );
-                        }
-                    });
-                }
-            });
-
             let mut parsed_docs: Vec<RouteDocument> = Vec::new();
             let mut per_section_labels: Vec<String> = Vec::new();
             let mut map_counts: HashMap<i32, usize> = HashMap::new();
             let mut approx_stops = 0usize;
             let mut first_rate_err: Option<CoreError> = None;
+            let done_count = AtomicUsize::new(0);
+            let mut stop_chunking = false;
 
-            for (idx, rel) in matching.iter().enumerate() {
-                let slot_res = slots[idx]
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.take());
-                let val = match slot_res {
-                    Some(Ok(v)) => v,
-                    Some(Err(e)) => {
-                        if first_rate_err.is_none() && is_github_rate_limit_err(&e) {
-                            first_rate_err = Some(e);
-                        }
-                        continue;
-                    }
-                    None => continue,
-                };
-                if let Ok(d) = BetterGiRouteAdapter.parse(&val, db) {
-                    let seg_stop_count: usize = d.sections.iter().map(|s| s.stops.len()).sum();
-                    if approx_stops + seg_stop_count > MAX_ROUTE_NODES {
-                        break;
-                    }
-                    let base_seg_lbl = segment_label_map
-                        .get(rel)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            let stem = rel
-                                .rsplit('/')
-                                .next()
-                                .and_then(|f| f.strip_suffix(".json"))
-                                .unwrap_or("segment");
-                            localize_segment_label(stem, idx + 1, short, None)
+            for (chunk_idx, chunk) in matching.chunks(PARALLEL_DOWNLOAD_THREADS).enumerate() {
+                let chunk_base = chunk_idx * PARALLEL_DOWNLOAD_THREADS;
+                let chunk_slots: Vec<Mutex<Option<CoreResult<Value>>>> =
+                    (0..chunk.len()).map(|_| Mutex::new(None)).collect();
+                let next_idx = AtomicUsize::new(0);
+                let workers = chunk.len().clamp(1, PARALLEL_DOWNLOAD_THREADS);
+
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        let cli = client.clone();
+                        let hdrs = headers.clone();
+                        let raw_base = endpoints.github_raw_base.trim_end_matches('/');
+                        let allow_lb = endpoints.allow_loopback;
+                        let slots_ref = &chunk_slots;
+                        let next_ref = &next_idx;
+                        let done_ref = &done_count;
+                        let pack_title_ref = &pack_title;
+                        let job_id_ref = job_id_owned.as_str();
+                        scope.spawn(move || {
+                            loop {
+                                let i = next_ref.fetch_add(1, AtomicOrdering::Relaxed);
+                                if i >= chunk.len() {
+                                    break;
+                                }
+                                let rel = &chunk[i];
+                                let raw_cache_fname = raw_bgi_cache_filename(rel);
+                                let val_res = if !req.refresh
+                                    && let Some(cached) = read_disk_cache(
+                                        cache_dir,
+                                        &raw_cache_fname,
+                                        CACHE_TTL_SECS,
+                                    ) {
+                                    Ok(cached)
+                                } else {
+                                    let raw_url =
+                                        format!("{raw_base}/{}", encode_repo_url_path(rel));
+                                    match http_get_json(
+                                        &cli,
+                                        &raw_url,
+                                        hdrs.clone(),
+                                        MAX_JSON_BYTES,
+                                        allow_lb,
+                                    ) {
+                                        Ok(v) => {
+                                            write_disk_cache(cache_dir, &raw_cache_fname, &v);
+                                            Ok(v)
+                                        }
+                                        Err(e) => Err(map_github_error(e)),
+                                    }
+                                };
+                                if let Ok(mut g) = slots_ref[i].lock() {
+                                    *g = Some(val_res);
+                                }
+                                let cur_done = done_ref.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+                                update_download_progress(
+                                    progress,
+                                    CommunityDownloadProgress {
+                                        job_id: job_id_ref.to_owned(),
+                                        title: pack_title_ref.clone(),
+                                        done: cur_done,
+                                        total: total_files,
+                                        phase: "downloading".to_owned(),
+                                        finished: false,
+                                        error: None,
+                                    },
+                                );
+                            }
                         });
-                    approx_stops += seg_stop_count;
-                    *map_counts.entry(d.map_id).or_insert(0) += 1;
-                    let sub_count = d.sections.len();
-                    for sub_i in 0..sub_count {
-                        if sub_count == 1 {
-                            per_section_labels.push(base_seg_lbl.clone());
-                        } else {
-                            per_section_labels.push(format!("{base_seg_lbl} ({}/{sub_count})", sub_i + 1));
-                        }
                     }
-                    parsed_docs.push(d);
+                });
+
+                finish_guard.done = done_count.load(AtomicOrdering::Relaxed);
+                for (local_i, rel) in chunk.iter().enumerate() {
+                    let idx = chunk_base + local_i;
+                    let slot_res = chunk_slots[local_i].lock().ok().and_then(|mut g| g.take());
+                    let val = match slot_res {
+                        Some(Ok(v)) => v,
+                        Some(Err(e)) => {
+                            if first_rate_err.is_none() && is_github_rate_limit_err(&e) {
+                                first_rate_err = Some(e);
+                            }
+                            continue;
+                        }
+                        None => continue,
+                    };
+                    let parsed = BetterGiRouteAdapter.parse(&val, db);
+                    drop(val);
+                    if let Ok(d) = parsed {
+                        let seg_stop_count: usize = d.sections.iter().map(|s| s.stops.len()).sum();
+                        if approx_stops + seg_stop_count > MAX_ROUTE_NODES {
+                            stop_chunking = true;
+                            break;
+                        }
+                        let base_seg_lbl = segment_label_map
+                            .get(rel)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                let stem = rel
+                                    .rsplit('/')
+                                    .next()
+                                    .and_then(|f| f.strip_suffix(".json"))
+                                    .unwrap_or("segment");
+                                localize_segment_label(stem, idx + 1, short, None)
+                            });
+                        approx_stops += seg_stop_count;
+                        *map_counts.entry(d.map_id).or_insert(0) += 1;
+                        let sub_count = d.sections.len();
+                        for sub_i in 0..sub_count {
+                            if sub_count == 1 {
+                                per_section_labels.push(base_seg_lbl.clone());
+                            } else {
+                                per_section_labels
+                                    .push(format!("{base_seg_lbl} ({}/{sub_count})", sub_i + 1));
+                            }
+                        }
+                        parsed_docs.push(d);
+                    }
+                }
+                if stop_chunking {
+                    break;
                 }
             }
 
@@ -3163,18 +3247,8 @@ fn download_community_route_with_endpoints(
     let mut doc = match doc_res {
         Ok(d) => d,
         Err(e) => {
-            update_download_progress(
-                progress,
-                CommunityDownloadProgress {
-                    job_id: job_id.unwrap_or_default().to_owned(),
-                    title: initial_title.to_owned(),
-                    done: 0,
-                    total: total_selected_files,
-                    phase: "error".to_owned(),
-                    finished: true,
-                    error: Some(e.to_string()),
-                },
-            );
+            finish_guard.total = total_selected_files;
+            finish_guard.error = Some(e.to_string());
             return Err(e);
         }
     };
@@ -3187,10 +3261,11 @@ fn download_community_route_with_endpoints(
         doc.title = title.to_owned();
     }
     doc.normalize_and_enrich(db);
+    finish_guard.finished = true;
     update_download_progress(
         progress,
         CommunityDownloadProgress {
-            job_id: job_id.unwrap_or_default().to_owned(),
+            job_id: job_id_owned,
             title: doc.title.clone(),
             done: downloaded_files,
             total: total_selected_files,
@@ -3806,6 +3881,117 @@ mod tests {
         assert!(prog.finished);
         assert_eq!(prog.phase, "done");
 
+        stop_mock(&base, handle);
+    }
+
+    #[test]
+    fn wave3_community_routes_raii_finish_registry_cap_and_stop_chunk_break() {
+        let tmp = TempTestDir::new("wave3_bounds");
+        let reg: DownloadProgressRegistry = Arc::new(Mutex::new(HashMap::new()));
+
+        // 1. Registry hard-caps at <= 64 and truncates long job_id / title
+        for i in 0..80 {
+            update_download_progress(
+                Some(&reg),
+                CommunityDownloadProgress {
+                    job_id: format!("job_{i}_{}", "x".repeat(160)),
+                    title: format!("title_{}", "y".repeat(300)),
+                    done: 0,
+                    total: 1,
+                    phase: "downloading".to_owned(),
+                    finished: i % 2 == 0,
+                    error: None,
+                },
+            );
+        }
+        {
+            let guard = reg.lock().unwrap();
+            assert!(guard.len() <= MAX_PROGRESS_REGISTRY_ENTRIES);
+            for (k, v) in guard.iter() {
+                assert!(k.len() <= MAX_JOB_ID_BYTES);
+                assert!(v.title.len() <= MAX_JOB_TITLE_BYTES);
+            }
+        }
+
+        // 2. Early error inside download marks finished=true via RAII Drop
+        let err = download_community_route_with_endpoints(
+            tmp.path(),
+            &CommunityDownloadRequest {
+                source: "hoyolab".to_owned(),
+                pack_id: "../bad".to_owned(),
+                job_id: Some("early_err_job".to_owned()),
+                ..Default::default()
+            },
+            None,
+            &CommunityEndpoints {
+                allow_loopback: true,
+                ..Default::default()
+            },
+            Some(&reg),
+        )
+        .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidArgument(_)));
+        let p = reg.lock().unwrap().get("early_err_job").cloned().unwrap();
+        assert!(p.finished);
+        assert_eq!(p.phase, "error");
+        assert!(p.error.is_some());
+
+        // 3. BetterGI chunked download stops fetching remaining chunks once MAX_ROUTE_NODES is reached
+        let mut tree_entries = Vec::new();
+        let mut big_positions = Vec::with_capacity(1_500);
+        for k in 0..1_500 {
+            big_positions.push(json!({
+                "x": (k as f64) * 2.0,
+                "y": 0.0,
+                "type": "path",
+                "move_mode": "walk"
+            }));
+        }
+        let prefix = CURATED_BGI_PACKS[0].repo_prefix;
+        let mut selected = Vec::new();
+        for f_idx in 0..10 {
+            let p = format!("{prefix}seg_{f_idx:02}.json");
+            tree_entries.push(json!({ "type": "blob", "path": p }));
+            selected.push(p);
+        }
+        let tree_body = json!({ "truncated": false, "tree": tree_entries });
+        let big_script_val = json!({
+            "info": { "name": "chunk_seg", "type": "collect", "author": "tester" },
+            "positions": big_positions
+        });
+        let (base, req_count, handle) = spawn_mock_http(move |path, _body| {
+            if path.contains("/git/trees/") {
+                (200, tree_body.clone())
+            } else {
+                (200, big_script_val.clone())
+            }
+        });
+        let ep = CommunityEndpoints {
+            github_api_base: format!("{base}/ghapi"),
+            github_raw_base: format!("{base}/raw"),
+            github_web_base: format!("{base}/web"),
+            allow_loopback: true,
+            ..Default::default()
+        };
+        let dl = download_community_route_with_endpoints(
+            tmp.path(),
+            &CommunityDownloadRequest {
+                source: "bettergi".to_owned(),
+                pack_id: "bgi_artifacts_a".to_owned(),
+                map_id: Some(2),
+                selected_paths: selected,
+                job_id: Some("chunk_cap_job".to_owned()),
+                ..Default::default()
+            },
+            None,
+            &ep,
+            Some(&reg),
+        )
+        .unwrap();
+        let total_stops: usize = dl.doc.sections.iter().map(|s| s.stops.len()).sum();
+        assert!(total_stops <= MAX_ROUTE_NODES);
+        // Chunk 1 fetched 6 files (9,000 stops), chunk 2 (6 more) stopped early vs 10; total HTTP requests <= 1 tree + 12 (never exceeded 13)
+        assert!(req_count.load(Ordering::Relaxed) <= 13);
         stop_mock(&base, handle);
     }
 }

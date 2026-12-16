@@ -157,6 +157,114 @@ def package_firefox_bundle(
     return target_zip, digest, version
 
 
+MAX_XPI_ENTRY_BYTES = 32 * 1024 * 1024
+MAX_XPI_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+REQUIRED_SIGNATURE_META_ENTRIES = (
+    "META-INF/mozilla.rsa",
+    "META-INF/mozilla.sf",
+    "META-INF/manifest.mf",
+)
+
+
+def verify_xpi_source_parity(
+    xpi_source: bytes | Path,
+    ext_dir: Path,
+    *,
+    include_update_url: bool = True,
+    update_url: str = DEFAULT_UPDATE_URL,
+    require_signature_meta: bool = True,
+) -> str:
+    """Fail-closed check that a signed `.xpi` matches expected `ext_dir` files & manifest."""
+    manifest_path = ext_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing manifest: {manifest_path}")
+    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected_manifest = build_firefox_manifest(
+        raw_manifest,
+        include_update_url=include_update_url,
+        update_url=update_url,
+    )
+    expected_files: dict[str, bytes] = {}
+    for src in iter_extension_files(ext_dir):
+        rel = src.relative_to(ext_dir).as_posix()
+        expected_files[rel] = b"" if rel == "manifest.json" else src.read_bytes()
+
+    if isinstance(xpi_source, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(xpi_source)
+        opener_src: io.BytesIO | Path = io.BytesIO(raw_bytes)
+    else:
+        raw_path = Path(xpi_source)
+        raw_bytes = raw_path.read_bytes()
+        opener_src = raw_path
+
+    if not raw_bytes:
+        raise RuntimeError("XPI archive is empty")
+
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest().lower()
+    seen_non_meta: set[str] = set()
+    seen_all: set[str] = set()
+    meta_sizes: dict[str, int] = {}
+    total_uncompressed = 0
+
+    with zipfile.ZipFile(opener_src, "r") as zf:
+        bad = zf.testzip()
+        if bad is not None:
+            raise RuntimeError(f"XPI has corrupt entry: {bad}")
+
+        for info in zf.infolist():
+            name = info.filename
+            if "\\" in name or name.startswith("/") or "\x00" in name:
+                raise RuntimeError(f"Unsafe ZIP entry path in XPI: {name!r}")
+            parts = name.split("/")
+            if ".." in parts:
+                raise RuntimeError(f"Path traversal entry in XPI: {name!r}")
+            if info.is_dir():
+                continue
+            if name in seen_all:
+                raise RuntimeError(f"Duplicate ZIP entry in XPI: {name}")
+            seen_all.add(name)
+
+            if info.file_size < 0 or info.file_size > MAX_XPI_ENTRY_BYTES:
+                raise RuntimeError(f"XPI entry exceeds per-file limit: {name} ({info.file_size})")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_XPI_TOTAL_UNCOMPRESSED_BYTES:
+                raise RuntimeError("XPI total uncompressed size exceeds 64 MiB limit")
+
+            if name.startswith("META-INF/"):
+                meta_sizes[name] = len(zf.read(info))
+                continue
+
+            if name not in expected_files:
+                raise RuntimeError(f"XPI contains unexpected entry outside META-INF/: {name}")
+
+            seen_non_meta.add(name)
+            entry_bytes = zf.read(info)
+            if name == "manifest.json":
+                try:
+                    actual_manifest = json.loads(entry_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise RuntimeError("XPI manifest.json is not valid UTF-8 JSON") from exc
+                if actual_manifest != expected_manifest:
+                    raise RuntimeError("XPI manifest.json does not match expected Firefox manifest")
+            elif entry_bytes != expected_files[name]:
+                raise RuntimeError(f"XPI entry content mismatch: {name}")
+
+    missing = sorted(set(expected_files) - seen_non_meta)
+    if missing:
+        raise RuntimeError(f"XPI missing expected extension file(s): {', '.join(missing[:8])}")
+
+    if require_signature_meta:
+        missing_sig = [
+            req_name for req_name in REQUIRED_SIGNATURE_META_ENTRIES if meta_sizes.get(req_name, 0) <= 0
+        ]
+        if missing_sig:
+            raise RuntimeError(
+                f"XPI missing non-empty AMO signature metadata: {', '.join(missing_sig)}"
+            )
+
+    return actual_sha
+
+
 def run_addons_linter(target: Path, *, self_hosted: bool) -> dict:
     npx_bin = shutil.which("npx.cmd") or shutil.which("npx") or shutil.which("npx.ps1")
     if not npx_bin:
@@ -164,7 +272,8 @@ def run_addons_linter(target: Path, *, self_hosted: bool) -> dict:
     cmd = [npx_bin, "--yes", "addons-linter@10.17.0", str(target), "--output", "json"]
     if self_hosted:
         cmd.append("--self-hosted")
-    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
+    env = {**os.environ, "npm_config_ignore_scripts": "true"}
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", check=False)
     try:
         report = json.loads(res.stdout)
     except json.JSONDecodeError as exc:
@@ -244,6 +353,9 @@ def fetch_amo_signed_xpi(
     secret: str,
     *,
     api_base: str = DEFAULT_AMO_API_BASE,
+    ext_dir: Path = DEFAULT_EXT_DIR,
+    include_update_url: bool = True,
+    update_url: str = DEFAULT_UPDATE_URL,
     timeout: int = 30,
 ) -> tuple[str, str | None]:
     """Query AMO API v5 for an already-submitted unlisted version and download if approved.
@@ -318,15 +430,15 @@ def fetch_amo_signed_xpi(
     download_url = str(file_obj.get("url", "")).strip()
     if not download_url:
         raise RuntimeError(f"AMO version {version} is public but missing file.url")
-    _validate_amo_url(download_url, allow_local_http=allow_local_http)
+    parsed_dl = _validate_amo_url(download_url, allow_local_http=allow_local_http)
 
-    dl_req = urllib.request.Request(
-        download_url,
-        headers={
-            "Authorization": f"JWT {make_amo_jwt(issuer, secret)}",
-            "Accept": "*/*",
-        },
-    )
+    dl_headers = {"Accept": "*/*"}
+    if (
+        parsed_dl.scheme.lower() == parsed_base.scheme.lower()
+        and parsed_dl.netloc.lower() == parsed_base.netloc.lower()
+    ):
+        dl_headers["Authorization"] = f"JWT {make_amo_jwt(issuer, secret)}"
+    dl_req = urllib.request.Request(download_url, headers=dl_headers)
     try:
         with opener.open(dl_req, timeout=max(timeout, 60)) as resp:
             xpi_bytes = resp.read()
@@ -337,22 +449,25 @@ def fetch_amo_signed_xpi(
 
     if not xpi_bytes:
         raise RuntimeError("Downloaded AMO XPI is empty")
-    try:
-        with zipfile.ZipFile(io.BytesIO(xpi_bytes), "r") as zf:
-            bad = zf.testzip()
-            if bad is not None:
-                raise RuntimeError(f"Downloaded AMO XPI corrupt entry: {bad}")
-    except zipfile.BadZipFile as exc:
-        raise RuntimeError("Downloaded AMO XPI is not a valid ZIP/XPI archive") from exc
 
     actual_sha = hashlib.sha256(xpi_bytes).hexdigest().lower()
     expected_hash = str(file_obj.get("hash", "")).strip().lower()
-    if expected_hash.startswith("sha256:"):
+    if expected_hash:
+        if not expected_hash.startswith("sha256:"):
+            raise RuntimeError(f"Unsupported AMO XPI hash format: {expected_hash!r}")
         want_sha = expected_hash.split(":", 1)[1]
         if actual_sha != want_sha:
             raise RuntimeError(
                 f"AMO XPI SHA-256 mismatch: expected {want_sha}, got {actual_sha}"
             )
+
+    verify_xpi_source_parity(
+        xpi_bytes,
+        ext_dir,
+        include_update_url=include_update_url,
+        update_url=update_url,
+        require_signature_meta=True,
+    )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(
@@ -383,8 +498,30 @@ def main() -> int:
         default=None,
         help="Check AMO API v5 for current version and download signed .xpi if already approved",
     )
+    parser.add_argument(
+        "--verify-xpi",
+        type=Path,
+        default=None,
+        help="Verify a signed .xpi archive matches --ext-dir and contains AMO META-INF signature files",
+    )
     parser.add_argument("--amo-api-base", default=DEFAULT_AMO_API_BASE)
     args = parser.parse_args()
+
+    if args.verify_xpi is not None:
+        try:
+            sha = verify_xpi_source_parity(
+                args.verify_xpi,
+                args.ext_dir,
+                include_update_url=not args.no_update_url,
+                update_url=args.update_url,
+                require_signature_meta=True,
+            )
+        except (ValueError, RuntimeError, FileNotFoundError, zipfile.BadZipFile) as exc:
+            print(f"XPI verification failed: {exc}")
+            return 1
+        print(f"Verified Firefox .xpi source parity: {args.verify_xpi}")
+        print(f"SHA-256: {sha}")
+        return 0
 
     if args.fetch_amo_signed is not None:
         raw_manifest = json.loads((args.ext_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -407,6 +544,9 @@ def main() -> int:
             issuer,
             secret,
             api_base=args.amo_api_base,
+            ext_dir=args.ext_dir,
+            include_update_url=not args.no_update_url,
+            update_url=args.update_url,
         )
         if state == "downloaded":
             print(f"Downloaded signed Firefox .xpi v{version}: {args.fetch_amo_signed}")

@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ pub const MAX_COMMENT_LIST_JSON_BYTES: usize = 512 * 1024;
 pub const MAX_LABEL_TREE_JSON_BYTES: usize = 2 * 1024 * 1024;
 pub const IMAGE_RESIZE_QS: &str = "x-oss-process=image/resize,w_960";
 pub const LABEL_RETRY_BACKOFF_SECS: f64 = 60.0;
+const MAX_LABEL_CATALOG_MAPS: usize = 32;
+const MAX_LABEL_PREFETCH_THREADS: usize = 4;
 const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GenshinHelper";
 
@@ -422,10 +424,19 @@ struct PinGuideState {
     cache_image_bytes: usize,
     pending: Option<PendingJob>,
     inflight: Option<(String, String)>,
+    sync_inflight: HashSet<(String, String)>,
     thread_alive: bool,
     stopped: bool,
     community_sources: HashMap<String, CommunitySource>,
     community_threads: HashMap<(String, String), CommunityThread>,
+}
+
+fn pop_promote_cache(st: &mut PinGuideState, key: &(String, String)) -> Option<PinGuide> {
+    let pos = st.cache.iter().position(|(k, _)| k == key)?;
+    let entry = st.cache.remove(pos)?;
+    let out = entry.1.clone();
+    st.cache.push_back(entry);
+    Some(out)
 }
 
 #[inline]
@@ -524,17 +535,14 @@ impl PinGuideFetcher {
     pub fn get_cached(&self, pin_id: &str, lang: Option<&str>) -> Option<PinGuide> {
         let key = (self.active_lang_tag(lang).to_owned(), pin_id.to_owned());
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let pos = st.cache.iter().position(|(k, _)| k == &key)?;
-        let entry = st.cache.remove(pos)?;
-        let out = entry.1.clone();
-        st.cache.push_back(entry);
-        Some(out)
+        pop_promote_cache(&mut st, &key)
     }
 
     pub fn is_loading(&self, pin_id: &str, lang: Option<&str>) -> bool {
         let key = (self.active_lang_tag(lang).to_owned(), pin_id.to_owned());
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.inflight.as_ref() == Some(&key)
+            || st.sync_inflight.contains(&key)
             || st
                 .pending
                 .as_ref()
@@ -866,10 +874,11 @@ impl PinGuideFetcher {
     }
 
     pub fn fetch_sync(&self, pin_id: &str, map_id: i32, lang: Option<&str>) -> PinGuide {
+        let pid = pin_id.trim().to_owned();
         let lang_tag = self.active_lang_tag(lang).to_owned();
         // Same rule as `request`: only bare HoYoLAB numeric ids reach the HoYoLAB API,
         // so namespaced third-party ids (`appsample:`, `kongying:`) never leak there.
-        if self.inner.offline || !Self::is_fetchable_id(pin_id) {
+        if self.inner.offline || !Self::is_fetchable_id(&pid) {
             return PinGuide {
                 pin_id: pin_id.to_owned(),
                 description: String::new(),
@@ -880,7 +889,76 @@ impl PinGuideFetcher {
                 suggestion: None,
             };
         }
-        fetch_sync_inner(&self.inner, pin_id, map_id, &lang_tag)
+
+        let cache_key = (lang_tag.clone(), pid.clone());
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = pop_promote_cache(&mut st, &cache_key) {
+                return hit;
+            }
+            let wait_deadline = Instant::now() + self.inner.timeout.saturating_mul(2);
+            while (st.inflight.as_ref() == Some(&cache_key)
+                || st.sync_inflight.contains(&cache_key))
+                && !st.stopped
+            {
+                let rem = wait_deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                let (next_st, wait_res) = self
+                    .inner
+                    .cv
+                    .wait_timeout(st, rem)
+                    .unwrap_or_else(|e| e.into_inner());
+                st = next_st;
+                if wait_res.timed_out() {
+                    break;
+                }
+            }
+            if let Some(hit) = pop_promote_cache(&mut st, &cache_key) {
+                return hit;
+            }
+            if st.stopped {
+                return PinGuide {
+                    pin_id: pin_id.to_owned(),
+                    description: String::new(),
+                    image_url: String::new(),
+                    image_bytes: None,
+                    ok: false,
+                    lang: lang_tag,
+                    suggestion: None,
+                };
+            }
+            st.sync_inflight.insert(cache_key.clone());
+        }
+
+        struct SyncInflightGuard<'a> {
+            inner: &'a PinGuideInner,
+            key: (String, String),
+        }
+        impl Drop for SyncInflightGuard<'_> {
+            fn drop(&mut self) {
+                {
+                    let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.sync_inflight.remove(&self.key);
+                }
+                self.inner.cv.notify_all();
+            }
+        }
+        let _guard = SyncInflightGuard {
+            inner: &self.inner,
+            key: cache_key.clone(),
+        };
+
+        let guide = fetch_sync_inner(&self.inner, &pid, map_id, &lang_tag);
+        let should_cache = guide.ok
+            && (guide.image_url.is_empty()
+                || guide.image_bytes.as_ref().is_some_and(|b| !b.is_empty()));
+        if should_cache {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            insert_guide_into_cache(&mut st, cache_key, guide.clone());
+        }
+        guide
     }
 }
 
@@ -1370,6 +1448,7 @@ fn worker_loop(inner: Arc<PinGuideInner>) {
                 insert_guide_into_cache(&mut st, cache_key, guide.clone());
             }
         }
+        inner.cv.notify_all();
 
         cb(guide);
     }
@@ -1440,6 +1519,70 @@ struct LabelCatalogInner {
     offline: bool,
     cache_dir: Option<PathBuf>,
     state: Mutex<LabelCatalogState>,
+    prefetch_threads: AtomicUsize,
+}
+
+struct PrefetchThreadGuard(Arc<LabelCatalogInner>);
+impl Drop for PrefetchThreadGuard {
+    fn drop(&mut self) {
+        self.0
+            .prefetch_threads
+            .fetch_sub(1, AtomicOrdering::AcqRel);
+    }
+}
+
+fn try_acquire_prefetch_thread_slot(inner: &Arc<LabelCatalogInner>) -> Option<PrefetchThreadGuard> {
+    let mut cur = inner.prefetch_threads.load(AtomicOrdering::Acquire);
+    loop {
+        if cur >= MAX_LABEL_PREFETCH_THREADS {
+            return None;
+        }
+        match inner.prefetch_threads.compare_exchange_weak(
+            cur,
+            cur + 1,
+            AtomicOrdering::AcqRel,
+            AtomicOrdering::Acquire,
+        ) {
+            Ok(_) => return Some(PrefetchThreadGuard(Arc::clone(inner))),
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+fn prune_label_catalog_maps(st: &mut LabelCatalogState, keep_mid: i32) {
+    let mut mids: Vec<i32> = st
+        .labels
+        .keys()
+        .map(|(m, _)| *m)
+        .chain(st.icons.keys().copied())
+        .chain(st.floor_names.keys().map(|(m, _)| *m))
+        .chain(st.area_names.keys().map(|(m, _)| *m))
+        .collect();
+    mids.sort_unstable();
+    mids.dedup();
+    if mids.len() <= MAX_LABEL_CATALOG_MAPS {
+        return;
+    }
+    let mut to_evict = Vec::new();
+    for &m in &mids {
+        if m != keep_mid {
+            to_evict.push(m);
+            if mids.len() - to_evict.len() <= MAX_LABEL_CATALOG_MAPS {
+                break;
+            }
+        }
+    }
+    for m in to_evict {
+        st.labels.retain(|(mid, _), _| *mid != m);
+        st.icons.remove(&m);
+        st.floor_names.retain(|(mid, _), _| *mid != m);
+        st.area_names.retain(|(mid, _), _| *mid != m);
+        st.inflight.retain(|(mid, _)| *mid != m);
+        st.retry_after.retain(|(mid, _), _| *mid != m);
+        st.map_locale_network_fetched.retain(|(mid, _)| *mid != m);
+        st.map_locale_inflight.retain(|(mid, _)| *mid != m);
+        st.map_locale_retry_after.retain(|(mid, _), _| *mid != m);
+    }
 }
 
 impl LabelCatalogInner {
@@ -1558,6 +1701,7 @@ impl HoYoLABLabelCatalog {
                 offline: cfg.offline,
                 cache_dir: cfg.cache_dir,
                 state: Mutex::new(LabelCatalogState::default()),
+                prefetch_threads: AtomicUsize::new(0),
             }),
         }
     }
@@ -1646,6 +1790,9 @@ impl HoYoLABLabelCatalog {
     }
 
     pub fn fetch_sync(&self, map_id: i32, lang: Option<&str>) -> CoreResult<BTreeMap<i32, String>> {
+        if map_id <= 0 {
+            return Err(CoreError::InvalidArgument(format!("Invalid map_id: {map_id}")));
+        }
         if self.inner.offline {
             return Err(CoreError::Sync("label catalog is offline".to_owned()));
         }
@@ -1688,11 +1835,12 @@ impl HoYoLABLabelCatalog {
             icon_entry.insert(lid, icon_url);
         }
         st.retry_after.remove(&key);
+        prune_label_catalog_maps(&mut st, map_id);
         Ok(parsed)
     }
 
     pub fn prefetch(&self, map_id: i32, lang: Option<&str>) {
-        if self.inner.offline {
+        if self.inner.offline || map_id <= 0 {
             return;
         }
         let short = short_lang(lang).to_owned();
@@ -1709,17 +1857,24 @@ impl HoYoLABLabelCatalog {
             }
             st.inflight.insert(key.clone());
         }
+        let Some(slot_guard) = try_acquire_prefetch_thread_slot(&self.inner) else {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.inflight.remove(&key);
+            return;
+        };
 
         let catalog = self.clone();
-        let _ = std::thread::Builder::new()
+        let key_worker = key.clone();
+        if std::thread::Builder::new()
             .name(format!("GH_Labels_{map_id}_{short}"))
             .spawn(move || {
+                let _slot_guard = slot_guard;
                 let ok = match catalog.fetch_sync(map_id, Some(&short)) {
                     Ok(_) => true,
                     Err(_) => {
                         let mut st = catalog.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                         st.retry_after.insert(
-                            key.clone(),
+                            key_worker.clone(),
                             Instant::now() + Duration::from_secs_f64(LABEL_RETRY_BACKOFF_SECS),
                         );
                         false
@@ -1727,12 +1882,17 @@ impl HoYoLABLabelCatalog {
                 };
                 {
                     let mut st = catalog.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.inflight.remove(&key);
+                    st.inflight.remove(&key_worker);
                 }
                 if ok && let Some(cb) = &catalog.inner.on_loaded {
                     cb(map_id, &short);
                 }
-            });
+            })
+            .is_err()
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.inflight.remove(&key);
+        }
     }
 
     pub fn get_label(
@@ -1741,6 +1901,9 @@ impl HoYoLABLabelCatalog {
         label_id: Option<i32>,
         lang: Option<&str>,
     ) -> Option<String> {
+        if map_id <= 0 {
+            return None;
+        }
         let lid = label_id?;
         let short = short_lang(lang);
         let cached = {
@@ -1767,6 +1930,9 @@ impl HoYoLABLabelCatalog {
         map_id: i32,
         lang: Option<&str>,
     ) -> CoreResult<BTreeMap<i32, String>> {
+        if map_id <= 0 {
+            return Err(CoreError::InvalidArgument(format!("Invalid map_id: {map_id}")));
+        }
         if self.inner.offline {
             return Err(CoreError::Sync("label catalog is offline".to_owned()));
         }
@@ -1854,13 +2020,14 @@ impl HoYoLABLabelCatalog {
             }
             st.map_locale_network_fetched.insert(key.clone());
             st.map_locale_retry_after.remove(&key);
+            prune_label_catalog_maps(&mut st, map_id);
         }
         self.inner.persist_disk_cache(&short);
         Ok(parsed_floors)
     }
 
     pub fn prefetch_map_locale(&self, map_id: i32, lang: Option<&str>) {
-        if self.inner.offline {
+        if self.inner.offline || map_id <= 0 {
             return;
         }
         let short = short_lang(lang).to_owned();
@@ -1880,17 +2047,24 @@ impl HoYoLABLabelCatalog {
             }
             st.map_locale_inflight.insert(key.clone());
         }
+        let Some(slot_guard) = try_acquire_prefetch_thread_slot(&self.inner) else {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.map_locale_inflight.remove(&key);
+            return;
+        };
 
         let catalog = self.clone();
-        let _ = std::thread::Builder::new()
+        let key_worker = key.clone();
+        if std::thread::Builder::new()
             .name(format!("GH_MapLocale_{map_id}_{short}"))
             .spawn(move || {
+                let _slot_guard = slot_guard;
                 let ok = match catalog.fetch_map_locale_sync(map_id, Some(&short)) {
                     Ok(_) => true,
                     Err(_) => {
                         let mut st = catalog.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                         st.map_locale_retry_after.insert(
-                            key.clone(),
+                            key_worker.clone(),
                             Instant::now() + Duration::from_secs_f64(LABEL_RETRY_BACKOFF_SECS),
                         );
                         false
@@ -1898,16 +2072,21 @@ impl HoYoLABLabelCatalog {
                 };
                 {
                     let mut st = catalog.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.map_locale_inflight.remove(&key);
+                    st.map_locale_inflight.remove(&key_worker);
                 }
                 if ok && let Some(cb) = &catalog.inner.on_loaded {
                     cb(map_id, &short);
                 }
-            });
+            })
+            .is_err()
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.map_locale_inflight.remove(&key);
+        }
     }
 
     pub fn get_floor_name(&self, map_id: i32, floor_id: i32, lang: Option<&str>) -> Option<String> {
-        if floor_id <= 0 {
+        if map_id <= 0 || floor_id <= 0 {
             return None;
         }
         let short = short_lang(lang);
@@ -1989,6 +2168,9 @@ impl HoYoLABLabelCatalog {
     }
 
     pub fn get_icon_url(&self, map_id: i32, label_id: i32) -> Option<String> {
+        if map_id <= 0 || label_id <= 0 {
+            return None;
+        }
         let cached = {
             let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             st.icons
@@ -2197,6 +2379,8 @@ struct PinIconState {
 }
 
 const URL_MISSING_MAX_ENTRIES: usize = 1024;
+const ICON_MISSING_MAX_ENTRIES: usize = 4_096;
+const ICON_WORKER_QUEUE_CAP: usize = 512;
 const MAX_URL_ICON_CACHE_FILES: usize = 512;
 const MAX_URL_ICON_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ICON_DECODE_DIM: u32 = 4096;
@@ -2205,6 +2389,13 @@ const MAX_ICON_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 fn url_icon_cache_key(url: &str) -> String {
     let hex = sha256_hex(url.trim().as_bytes());
     hex[..32].to_owned()
+}
+
+fn insert_icon_missing(st: &mut PinIconState, key: (i32, i32)) {
+    if st.missing.len() >= ICON_MISSING_MAX_ENTRIES && !st.missing.contains(&key) {
+        st.missing.clear();
+    }
+    st.missing.insert(key);
 }
 
 fn insert_url_missing(st: &mut PinIconState, key: &str) {
@@ -2222,7 +2413,7 @@ struct PinIconInner {
     generation: AtomicU64,
     state: Mutex<PinIconState>,
     url_cv: Condvar,
-    worker_tx: Mutex<Option<mpsc::Sender<IconWorkerJob>>>,
+    worker_tx: Mutex<Option<mpsc::SyncSender<IconWorkerJob>>>,
 }
 
 /// Lazy, zero-overhead-when-unused disk cache for HoYoLAB category pin icons
@@ -2309,7 +2500,7 @@ impl PinIconCache {
 
     /// Reads cached icon bytes from disk (`>= 8` bytes, valid image header). Never blocks on network.
     pub fn get_cached_bytes(&self, map_id: i32, label_id: i32) -> Option<Vec<u8>> {
-        if label_id <= 0 {
+        if map_id <= 0 || label_id <= 0 {
             return None;
         }
         let path = self.icon_path(map_id, label_id);
@@ -2351,7 +2542,7 @@ impl PinIconCache {
     /// single shared disk cache (`{disk_dir}/{map_id}_{label_id}.img`), bumping `generation` so
     /// Native Live Radar and LAN Companion share one unified asset pool.
     pub fn get_or_fetch_icon_bytes_sync(&self, map_id: i32, label_id: i32) -> Option<Vec<u8>> {
-        if label_id <= 0 {
+        if map_id <= 0 || label_id <= 0 {
             return None;
         }
         if let Some(cached) = self.get_cached_bytes(map_id, label_id) {
@@ -2400,7 +2591,7 @@ impl PinIconCache {
     fn ensure_worker_and_send(&self, job: IconWorkerJob) -> bool {
         let mut tx_guard = self.inner.worker_tx.lock().unwrap_or_else(|e| e.into_inner());
         if tx_guard.is_none() {
-            let (tx, rx) = mpsc::channel::<IconWorkerJob>();
+            let (tx, rx) = mpsc::sync_channel::<IconWorkerJob>(ICON_WORKER_QUEUE_CAP);
             let inner = Arc::clone(&self.inner);
             let spawned = std::thread::Builder::new()
                 .name("gh-pin-icon-worker".to_owned())
@@ -2446,12 +2637,12 @@ impl PinIconCache {
         }
         tx_guard
             .as_ref()
-            .is_some_and(|tx| tx.send(job).is_ok())
+            .is_some_and(|tx| tx.try_send(job).is_ok())
     }
 
     /// Enqueues an async background download for `(map_id, label_id)` if not cached/inflight/missing.
     pub fn request_icon_async(&self, map_id: i32, label_id: i32) {
-        if self.inner.offline || label_id <= 0 {
+        if self.inner.offline || map_id <= 0 || label_id <= 0 {
             return;
         }
         if self.icon_path(map_id, label_id).is_file() {
@@ -2681,6 +2872,47 @@ fn fetch_icon_bytes_with_fallbacks(url: &str, timeout: Duration) -> Result<Vec<u
 
 impl PinIconInner {
     fn fetch_and_save_one_sync(&self, map_id: i32, label_id: i32) -> Option<Vec<u8>> {
+        if map_id <= 0 || label_id <= 0 {
+            return None;
+        }
+        let key = (map_id, label_id);
+        let disk_path = self.disk_dir.join(format!("{map_id}_{label_id}.img"));
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let wait_deadline = Instant::now() + self.timeout;
+            while st.inflight.contains(&key) && !st.closed {
+                let rem = wait_deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return None;
+                }
+                let (next_st, wait_res) = self
+                    .url_cv
+                    .wait_timeout(st, rem)
+                    .unwrap_or_else(|e| e.into_inner());
+                st = next_st;
+                if wait_res.timed_out() && st.inflight.contains(&key) {
+                    return None;
+                }
+            }
+            if st.closed || st.missing.contains(&key) {
+                return None;
+            }
+            if let Ok(existing) = std::fs::read(&disk_path)
+                && is_valid_icon_bytes(&existing)
+            {
+                return Some(existing);
+            }
+            st.inflight.insert(key);
+        }
+
+        let _guard = IconLabelGuard { inner: self, key };
+        self.fetch_and_save_one_sync_leader(map_id, label_id)
+    }
+
+    fn fetch_and_save_one_sync_leader(&self, map_id: i32, label_id: i32) -> Option<Vec<u8>> {
+        if map_id <= 0 || label_id <= 0 {
+            return None;
+        }
         // Ensure label/tree is hydrated synchronously before deciding an icon is missing;
         // otherwise cold startup races permanently poison `missing`.
         let mut url_opt = self.catalog.get_icon_url(map_id, label_id);
@@ -2692,13 +2924,13 @@ impl PinIconInner {
             // Only mark permanently missing if the map's catalog actually loaded.
             if self.catalog.has_icons_for_map(map_id) {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.missing.insert((map_id, label_id));
+                insert_icon_missing(&mut st, (map_id, label_id));
             }
             return None;
         };
         if !is_allowed_image_url(&url) {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.missing.insert((map_id, label_id));
+            insert_icon_missing(&mut st, (map_id, label_id));
             return None;
         }
         let bytes = match fetch_icon_bytes_with_fallbacks(&url, self.timeout) {
@@ -2706,12 +2938,12 @@ impl PinIconInner {
             Err(perm) => {
                 if perm {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.missing.insert((map_id, label_id));
+                    insert_icon_missing(&mut st, (map_id, label_id));
                 }
                 return None;
             }
         };
-        let _ = std::fs::create_dir_all(&self.disk_dir);
+        let _ = atomic_io::create_dir_all_no_reparse(&self.disk_dir);
         let path = self.disk_dir.join(format!("{map_id}_{label_id}.img"));
         if atomic_io::write_bytes_atomic(&path, &bytes).is_ok() {
             self.generation.fetch_add(1, AtomicOrdering::AcqRel);
@@ -2720,21 +2952,11 @@ impl PinIconInner {
     }
 
     fn fetch_and_save_one(&self, map_id: i32, label_id: i32) {
-        struct Guard<'a> {
-            state: &'a Mutex<PinIconState>,
-            key: (i32, i32),
-        }
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.inflight.remove(&self.key);
-            }
-        }
-        let _guard = Guard {
-            state: &self.state,
+        let _guard = IconLabelGuard {
+            inner: self,
             key: (map_id, label_id),
         };
-        let _ = self.fetch_and_save_one_sync(map_id, label_id);
+        let _ = self.fetch_and_save_one_sync_leader(map_id, label_id);
     }
 
     fn fetch_and_save_url_sync(&self, url: &str) -> Option<Vec<u8>> {
@@ -2844,6 +3066,40 @@ impl PinIconInner {
     }
 
     fn fetch_and_save_ui_asset_sync(&self, asset: MarkerUiAsset) -> Option<Vec<u8>> {
+        let disk_path = self.disk_dir.join(format!("ui_{}.img", asset.key()));
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let wait_deadline = Instant::now() + self.timeout;
+            while st.ui_inflight.contains(&asset) && !st.closed {
+                let rem = wait_deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return None;
+                }
+                let (next_st, wait_res) = self
+                    .url_cv
+                    .wait_timeout(st, rem)
+                    .unwrap_or_else(|e| e.into_inner());
+                st = next_st;
+                if wait_res.timed_out() && st.ui_inflight.contains(&asset) {
+                    return None;
+                }
+            }
+            if st.closed {
+                return None;
+            }
+            if let Ok(existing) = std::fs::read(&disk_path)
+                && is_valid_icon_bytes(&existing)
+            {
+                return Some(existing);
+            }
+            st.ui_inflight.insert(asset);
+        }
+
+        let _guard = UiAssetGuard { inner: self, asset };
+        self.fetch_and_save_ui_asset_sync_leader(asset)
+    }
+
+    fn fetch_and_save_ui_asset_sync_leader(&self, asset: MarkerUiAsset) -> Option<Vec<u8>> {
         let url = asset.url();
         if !is_allowed_image_url(url) {
             return None;
@@ -2854,7 +3110,7 @@ impl PinIconInner {
         if !is_valid_icon_bytes(&bytes) {
             return None;
         }
-        let _ = std::fs::create_dir_all(&self.disk_dir);
+        let _ = atomic_io::create_dir_all_no_reparse(&self.disk_dir);
         let path = self.disk_dir.join(format!("ui_{}.img", asset.key()));
         if atomic_io::write_bytes_atomic(&path, &bytes).is_ok() {
             self.generation.fetch_add(1, AtomicOrdering::AcqRel);
@@ -2863,21 +3119,38 @@ impl PinIconInner {
     }
 
     fn fetch_and_save_ui_asset(&self, asset: MarkerUiAsset) {
-        struct UiGuard<'a> {
-            state: &'a Mutex<PinIconState>,
-            asset: MarkerUiAsset,
+        let _guard = UiAssetGuard { inner: self, asset };
+        let _ = self.fetch_and_save_ui_asset_sync_leader(asset);
+    }
+}
+
+struct IconLabelGuard<'a> {
+    inner: &'a PinIconInner,
+    key: (i32, i32),
+}
+
+impl Drop for IconLabelGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.inflight.remove(&self.key);
         }
-        impl Drop for UiGuard<'_> {
-            fn drop(&mut self) {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.ui_inflight.remove(&self.asset);
-            }
+        self.inner.url_cv.notify_all();
+    }
+}
+
+struct UiAssetGuard<'a> {
+    inner: &'a PinIconInner,
+    asset: MarkerUiAsset,
+}
+
+impl Drop for UiAssetGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.ui_inflight.remove(&self.asset);
         }
-        let _guard = UiGuard {
-            state: &self.state,
-            asset,
-        };
-        let _ = self.fetch_and_save_ui_asset_sync(asset);
+        self.inner.url_cv.notify_all();
     }
 }
 
@@ -3932,10 +4205,12 @@ mod tests {
         assert!(sync_guide.ok);
         assert_eq!(sync_guide.description, "Provider tip");
         assert_eq!(sync_guide.lang, "en-us");
+        assert!(provider.get_cached("4001", Some("vi")).is_some());
 
+        assert!(provider.get_cached("4002", Some("vi")).is_none());
         let (tx, rx) = std::sync::mpsc::channel();
         assert!(provider.request_guide(
-            "4001",
+            "4002",
             2,
             Box::new(move |g| {
                 let _ = tx.send(g);
@@ -3945,8 +4220,8 @@ mod tests {
         let async_guide = rx.recv_timeout(Duration::from_secs(3)).expect("async guide");
         assert!(async_guide.ok);
         assert_eq!(async_guide.description, "Provider tip");
-        assert!(provider.get_cached("4001", Some("vi")).is_some());
-        assert!(!provider.is_loading("4001", Some("vi")));
+        assert!(provider.get_cached("4002", Some("vi")).is_some());
+        assert!(!provider.is_loading("4002", Some("vi")));
     }
 
     #[test]
@@ -4603,5 +4878,97 @@ mod tests {
             dec.width(),
             dec.height()
         );
+    }
+
+    #[test]
+    fn wave3_pin_guide_caps_invalid_maps_and_missing_set() {
+        let cat = HoYoLABLabelCatalog::new_offline();
+        assert!(cat.fetch_sync(0, None).is_err());
+        assert!(cat.fetch_map_locale_sync(-5, None).is_err());
+        assert!(cat.get_label(0, Some(2), None).is_none());
+        assert!(cat.get_floor_name(-1, 10, None).is_none());
+        assert!(cat.get_icon_url(0, 2).is_none());
+
+        let tmp = std::env::temp_dir().join("gh_wave3_pin_icon_missing_cap");
+        let icons = PinIconCache::new_offline(tmp.clone(), Arc::new(cat), Duration::from_secs(1));
+        assert!(icons.get_cached_bytes(0, 2).is_none());
+        {
+            let mut st = icons.inner.state.lock().unwrap();
+            for i in 1..=(ICON_MISSING_MAX_ENTRIES as i32 + 250) {
+                insert_icon_missing(&mut st, (2, i));
+            }
+            assert!(st.missing.len() <= ICON_MISSING_MAX_ENTRIES);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wave4_pin_guide_fetch_sync_caches_and_coalesces_requests() {
+        let json_calls = Arc::new(AtomicU64::new(0));
+        let jc = Arc::clone(&json_calls);
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let ent_hook = Arc::clone(&entered);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let rel_hook = Arc::clone(&release);
+
+        let fetcher = PinGuideFetcher::with_config(PinGuideConfig {
+            fetch_json: Some(Arc::new(move |_url| {
+                jc.fetch_add(1, AtomicOrdering::SeqCst);
+                {
+                    let (lk, cv) = &*ent_hook;
+                    *lk.lock().unwrap() = true;
+                    cv.notify_all();
+                }
+                {
+                    let (lk, cv) = &*rel_hook;
+                    let g = lk.lock().unwrap();
+                    let _ = cv.wait_timeout_while(g, Duration::from_secs(2), |go| !*go);
+                }
+                Ok(json!({
+                    "retcode": 0,
+                    "data": {
+                        "info": {
+                            "content": "Under the waterfall",
+                            "img": "https://upload-bbs.hoyolab.com/example.png"
+                        }
+                    }
+                }))
+            })),
+            fetch_bytes: Some(Arc::new(|_| Ok(b"\x89PNG\r\n\x1a\nFAKEPNG".to_vec()))),
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        });
+
+        // Concurrent fetch_sync callers for same (pin_id, lang) coalesce onto one upstream fetch
+        let f1 = fetcher.clone();
+        let f2 = fetcher.clone();
+        let t1 = std::thread::spawn(move || f1.fetch_sync("9001", 2, Some("en")));
+        {
+            let (lk, cv) = &*entered;
+            let g = lk.lock().unwrap();
+            let (g, _) = cv
+                .wait_timeout_while(g, Duration::from_secs(2), |e| !*e)
+                .unwrap();
+            assert!(*g, "first fetch_sync did not invoke hook");
+        }
+        let t2 = std::thread::spawn(move || f2.fetch_sync("9001", 2, Some("en")));
+        std::thread::sleep(Duration::from_millis(40));
+        {
+            let (lk, cv) = &*release;
+            *lk.lock().unwrap() = true;
+            cv.notify_all();
+        }
+
+        let g1 = t1.join().unwrap();
+        let g2 = t2.join().unwrap();
+        assert!(g1.ok);
+        assert_eq!(g1.description, "Under the waterfall");
+        assert_eq!(g1, g2);
+
+        // Third sync call hits cache directly; total upstream JSON fetches stays 1
+        let g3 = fetcher.fetch_sync("9001", 2, Some("en"));
+        assert_eq!(g3, g1);
+        assert!(fetcher.get_cached("9001", Some("en")).is_some());
+        assert_eq!(json_calls.load(AtomicOrdering::SeqCst), 1);
     }
 }

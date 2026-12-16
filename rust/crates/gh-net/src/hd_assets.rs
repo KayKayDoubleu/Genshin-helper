@@ -232,8 +232,7 @@ impl HoyolabHdTileProvider {
         }
 
         let webp_path = self.inner.color_tile_path(map_id, zoom, tx, ty);
-        if webp_path.is_file()
-            && let Ok(raw) = std::fs::read(&webp_path)
+        if let Ok(raw) = atomic_io::read_bytes_no_follow_bounded(&webp_path, MAX_HD_TILE_HTTP_BYTES)
             && let Some(frame) = decode_tile_gray256(&raw)
         {
             self.inner.disk_hits.fetch_add(1, Ordering::Relaxed);
@@ -242,8 +241,7 @@ impl HoyolabHdTileProvider {
 
         // Legacy grayscale PNG fallback for pre-v5.7 caches already on disk.
         let (png_path, miss_path) = self.inner.tile_paths(map_id, zoom, tx, ty);
-        if png_path.is_file()
-            && let Ok(raw) = std::fs::read(&png_path)
+        if let Ok(raw) = atomic_io::read_bytes_no_follow_bounded(&png_path, MAX_HD_TILE_HTTP_BYTES)
             && let Some(frame) = decode_tile_gray256(&raw)
         {
             self.inner.disk_hits.fetch_add(1, Ordering::Relaxed);
@@ -323,8 +321,7 @@ impl HoyolabHdTileProvider {
         }
 
         let webp_path = self.inner.color_tile_path(map_id, zoom, tx, ty);
-        if webp_path.is_file()
-            && let Ok(raw) = std::fs::read(&webp_path)
+        if let Ok(raw) = atomic_io::read_bytes_no_follow_bounded(&webp_path, MAX_HD_TILE_HTTP_BYTES)
             && raw.len() >= 12
         {
             self.inner.disk_hits.fetch_add(1, Ordering::Relaxed);
@@ -371,7 +368,11 @@ impl HoyolabHdTileProvider {
         run_blocking_http(move || {
             let http = build_blocking_client(inner.timeout);
             let _ = inner.fetch_and_cache(http.as_ref(), map_id, zoom, tx, ty);
-            std::fs::read(inner.color_tile_path(map_id, zoom, tx, ty)).ok()
+            atomic_io::read_bytes_no_follow_bounded(
+                &inner.color_tile_path(map_id, zoom, tx, ty),
+                MAX_HD_TILE_HTTP_BYTES,
+            )
+            .ok()
         })
     }
 
@@ -699,7 +700,7 @@ impl HdTileInner {
         let status = resp.status();
         if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
             if let Some(parent) = miss_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                let _ = atomic_io::create_dir_all_no_reparse(parent);
             }
             let _ = atomic_io::write_bytes_atomic(&miss_path, b"");
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -843,7 +844,7 @@ impl std::fmt::Debug for UndergroundOverlayProvider {
 
 impl UndergroundOverlayProvider {
     pub fn from_config(cfg: UndergroundOverlayConfig) -> CoreResult<Self> {
-        std::fs::create_dir_all(&cfg.disk_dir)?;
+        atomic_io::create_dir_all_no_reparse(&cfg.disk_dir)?;
 
         let mut floors_by_map = HashMap::new();
         let mut by_floor_id = HashMap::new();
@@ -959,8 +960,8 @@ impl UndergroundOverlayProvider {
             .inner
             .disk_dir
             .join(format!("{map_id}_g{gid}_f{floor_id}.png"));
-        if local_png.is_file()
-            && let Ok(raw) = std::fs::read(&local_png)
+        if let Ok(raw) =
+            atomic_io::read_bytes_no_follow_bounded(&local_png, MAX_UG_OVERLAY_HTTP_BYTES)
             && has_valid_image_dimensions(&raw)
         {
             let entry = CachedOverlayBytes {

@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, VARY,
+    CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
@@ -55,7 +55,11 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 pub const EVENT_LOG_MAXLEN: usize = 128;
 pub const EVENT_QUEUE_MAXLEN: usize = 64;
 pub const POLL_TIMEOUT_SECS: u64 = 15;
+pub const DEFAULT_HTTP_BODY_BYTES: usize = 1024 * 1024;
+pub const MEDIUM_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const LARGE_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_HTTP_BODY_BYTES: usize = 32 * 1024 * 1024;
+const HEAVY_JOB_CONCURRENCY: usize = 2;
 pub const FEEDBACK_DEDUP_WINDOW_SECS: f64 = 3.0;
 pub const FEEDBACK_SEEN_MAXLEN: usize = 24;
 /// A `visible: true` report from a HoYoLAB tab counts only while fresh: tabs re-report every
@@ -85,13 +89,33 @@ const HEADER_ALLOW_PRIVATE_NETWORK: HeaderName =
     HeaderName::from_static("access-control-allow-private-network");
 const HEADER_SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 const HEADER_SEC_FETCH_MODE: HeaderName = HeaderName::from_static("sec-fetch-mode");
+const HEADER_SEC_FETCH_DEST: HeaderName = HeaderName::from_static("sec-fetch-dest");
 const HEADER_ACRM: HeaderName = HeaderName::from_static("access-control-request-method");
 const HEADER_FIREFOX_TOKEN: HeaderName = HeaderName::from_static("x-gh-firefox-token");
 const HEADER_CALLER_TIER: HeaderName = HeaderName::from_static("x-gh-caller-tier");
 const DOCS_ALLOWED_ORIGIN: &str = "https://tuanminh26596.github.io";
 const FORBIDDEN_JSON_BODY: &str = r#"{"ok":false,"error":"Forbidden"}"#;
+const DIAG_TOKEN_TTL_SECS: u64 = 15 * 60;
+const DIAG_TOKEN_MAX_ENTRIES: usize = 16;
+const DIAG_OPEN_COOLDOWN_SECS: u64 = 3;
 
-fn generate_firefox_auth_token() -> String {
+/// Security verdict for a loopback TCP client process (supplied by desktop binary via Win32 peer inspection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopbackPeerVerdict {
+    pub pid: u32,
+    pub same_pid: bool,
+    pub same_user_sid: bool,
+    pub is_app_container: bool,
+    pub is_low_integrity: bool,
+    pub peer_is_elevated: bool,
+    pub server_is_elevated: bool,
+    pub peer_is_sibling_host_exe: bool,
+}
+
+pub type LoopbackPeerInspector =
+    Arc<dyn Fn(u32) -> Option<LoopbackPeerVerdict> + Send + Sync>;
+
+fn generate_hex_token_32() -> String {
     let mut raw = [0u8; 32];
     rand::rng().fill(&mut raw);
     let mut out = String::with_capacity(64);
@@ -101,10 +125,21 @@ fn generate_firefox_auth_token() -> String {
     out
 }
 
+fn generate_firefox_auth_token() -> String {
+    generate_hex_token_32()
+}
+
 fn is_map_tab_caller(headers: &HeaderMap) -> bool {
-    headers
-        .get(&HEADER_CALLER_TIER)
-        .and_then(|v| v.to_str().ok())
+    let mut all = headers.get_all(&HEADER_CALLER_TIER).iter();
+    let Some(first) = all.next() else {
+        return false;
+    };
+    if all.next().is_some() {
+        return false;
+    }
+    first
+        .to_str()
+        .ok()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("map-tab"))
 }
 
@@ -124,6 +159,7 @@ pub struct SyncServerConfig {
     pub conflict_advisor: Option<Arc<dyn ConflictAdvisor>>,
     pub diagnostic_service: Option<Arc<dyn DiagnosticService>>,
     pub lan_companion: Option<Arc<LanCompanionServer>>,
+    pub peer_inspector: Option<LoopbackPeerInspector>,
 }
 
 impl Default for SyncServerConfig {
@@ -139,6 +175,7 @@ impl Default for SyncServerConfig {
             conflict_advisor: None,
             diagnostic_service: None,
             lan_companion: None,
+            peer_inspector: None,
         }
     }
 }
@@ -212,6 +249,12 @@ struct ServerLifecycle {
     bg_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+struct DiagTokenEntry {
+    token: String,
+    minted_at: Instant,
+    last_opened: Option<Instant>,
+}
+
 struct SyncInner {
     host: String,
     port: AtomicU16,
@@ -229,6 +272,9 @@ struct SyncInner {
     conflict_advisor: RwLock<Option<Arc<dyn ConflictAdvisor>>>,
     diagnostic_service: RwLock<Option<Arc<dyn DiagnosticService>>>,
     lan_companion: Arc<LanCompanionServer>,
+    peer_inspector: Option<LoopbackPeerInspector>,
+    diag_tokens: Mutex<HashMap<String, DiagTokenEntry>>,
+    heavy_job_sem: Arc<tokio::sync::Semaphore>,
 
     poll_state: Mutex<PollState>,
     poll_notify: Notify,
@@ -239,6 +285,77 @@ struct SyncInner {
     active_provider: Mutex<String>,
     nav_state: Mutex<StandaloneNavState>,
     lifecycle: Mutex<ServerLifecycle>,
+}
+
+impl SyncInner {
+    fn mint_diag_token(&self, folder_name: &str) -> String {
+        let now = Instant::now();
+        let token = generate_hex_token_32();
+        let mut guard = self.diag_tokens.lock().expect("diag_tokens lock poisoned");
+        guard.retain(|_, v| {
+            now.saturating_duration_since(v.minted_at) <= Duration::from_secs(DIAG_TOKEN_TTL_SECS)
+        });
+        while guard.len() >= DIAG_TOKEN_MAX_ENTRIES {
+            let oldest_key = guard
+                .iter()
+                .min_by_key(|(_, v)| v.minted_at)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest_key {
+                guard.remove(&k);
+            } else {
+                break;
+            }
+        }
+        guard.insert(
+            folder_name.to_owned(),
+            DiagTokenEntry {
+                token: token.clone(),
+                minted_at: now,
+                last_opened: None,
+            },
+        );
+        token
+    }
+
+    fn verify_diag_token(
+        &self,
+        folder_name: &str,
+        provided_token: &str,
+        record_open_cooldown: bool,
+    ) -> Result<(), (StatusCode, &'static str)> {
+        let now = Instant::now();
+        let mut guard = self.diag_tokens.lock().expect("diag_tokens lock poisoned");
+        guard.retain(|_, v| {
+            now.saturating_duration_since(v.minted_at) <= Duration::from_secs(DIAG_TOKEN_TTL_SECS)
+        });
+        let Some(entry) = guard.get_mut(folder_name) else {
+            return Err((StatusCode::FORBIDDEN, "Invalid or expired diagnostic token"));
+        };
+        let expected = entry.token.as_bytes();
+        let provided = provided_token.trim().as_bytes();
+        if expected.is_empty()
+            || provided.len() != expected.len()
+            || !bool::from(provided.ct_eq(expected))
+        {
+            return Err((StatusCode::FORBIDDEN, "Invalid or expired diagnostic token"));
+        }
+        if record_open_cooldown {
+            if entry
+                .last_opened
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(DIAG_OPEN_COOLDOWN_SECS))
+            {
+                return Err((StatusCode::TOO_MANY_REQUESTS, "Diagnostic open cooldown active"));
+            }
+            entry.last_opened = Some(now);
+        }
+        Ok(())
+    }
+
+    fn resolve_peer_verdict(&self, peer_addr: SocketAddr, expected_port: u16) -> Option<LoopbackPeerVerdict> {
+        let inspector = self.peer_inspector.as_ref()?;
+        let pid = resolve_loopback_peer_pid(peer_addr, expected_port)?;
+        inspector(pid)
+    }
 }
 
 const PIN_OWNER_TTL_SECS: f64 = 22.0;
@@ -543,6 +660,9 @@ impl SyncServer {
                 conflict_advisor: RwLock::new(cfg.conflict_advisor),
                 diagnostic_service: RwLock::new(cfg.diagnostic_service),
                 lan_companion: lan,
+                peer_inspector: cfg.peer_inspector,
+                diag_tokens: Mutex::new(HashMap::new()),
+                heavy_job_sem: Arc::new(tokio::sync::Semaphore::new(HEAVY_JOB_CONCURRENCY)),
                 poll_state: Mutex::new(PollState::new()),
                 poll_notify: Notify::new(),
                 browser_state: Mutex::new(Map::new()),
@@ -751,7 +871,8 @@ impl SyncServer {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let app = build_router(Arc::clone(&self.inner));
         let make_svc = app.into_make_service_with_connect_info::<PeerAddr>();
-        let wrapped_listener = OptionsPreListener::new(listener, shutdown_rx.clone());
+        let wrapped_listener =
+            OptionsPreListener::new(listener, shutdown_rx.clone(), Arc::clone(&self.inner));
         let server = axum::serve(wrapped_listener, make_svc).with_graceful_shutdown(async move {
             while !*shutdown_rx.borrow() {
                 if shutdown_rx.changed().await.is_err() {
@@ -975,7 +1096,11 @@ struct OptionsPreListener {
 }
 
 impl OptionsPreListener {
-    fn new(listener: TcpListener, mut shutdown_rx: watch::Receiver<bool>) -> Self {
+    fn new(
+        listener: TcpListener,
+        mut shutdown_rx: watch::Receiver<bool>,
+        inner: Arc<SyncInner>,
+    ) -> Self {
         let local_addr = listener
             .local_addr()
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 0)));
@@ -997,6 +1122,7 @@ impl OptionsPreListener {
                             continue;
                         };
                         let tx_conn = tx.clone();
+                        let inner_conn = Arc::clone(&inner);
                         tokio::spawn(async move {
                             let mut prefix = [0u8; 8];
                             let mut len = 0usize;
@@ -1034,7 +1160,7 @@ impl OptionsPreListener {
                             }
 
                             if is_options {
-                                handle_raw_options(stream, addr, &prefix[..len], expected_port).await;
+                                handle_raw_options(stream, addr, &prefix[..len], expected_port, inner_conn).await;
                             } else {
                                 let prefixed = PrefixedStream {
                                     prefix,
@@ -1076,6 +1202,7 @@ async fn handle_raw_options(
     peer_addr: SocketAddr,
     prefix: &[u8],
     expected_port: u16,
+    inner: Arc<SyncInner>,
 ) {
     let mut buf = Vec::with_capacity(1024);
     buf.extend_from_slice(prefix);
@@ -1153,8 +1280,13 @@ async fn handle_raw_options(
     let mut sec_fetch_site_count = 0usize;
     let mut sec_fetch_mode: Option<&str> = None;
     let mut sec_fetch_mode_count = 0usize;
+    let mut sec_fetch_dest: Option<&str> = None;
+    let mut sec_fetch_dest_count = 0usize;
     let mut acrm: Option<&str> = None;
     let mut acrm_count = 0usize;
+    let mut firefox_token_count = 0usize;
+    let mut caller_tier: Option<&str> = None;
+    let mut caller_tier_count = 0usize;
 
     for line in lines {
         if line.is_empty() {
@@ -1177,11 +1309,26 @@ async fn handle_raw_options(
         } else if name_trimmed.eq_ignore_ascii_case("sec-fetch-mode") {
             sec_fetch_mode_count += 1;
             sec_fetch_mode = Some(val_trimmed);
+        } else if name_trimmed.eq_ignore_ascii_case("sec-fetch-dest") {
+            sec_fetch_dest_count += 1;
+            sec_fetch_dest = Some(val_trimmed);
         } else if name_trimmed.eq_ignore_ascii_case("access-control-request-method") {
             acrm_count += 1;
             acrm = Some(val_trimmed);
+        } else if name_trimmed.eq_ignore_ascii_case("x-gh-firefox-token") {
+            firefox_token_count += 1;
+        } else if name_trimmed.eq_ignore_ascii_case("x-gh-caller-tier") {
+            caller_tier_count += 1;
+            caller_tier = Some(val_trimmed);
         }
     }
+
+    let has_peer_inspector = inner.peer_inspector.is_some();
+    let peer_verdict = if origin_val.is_none() && has_peer_inspector {
+        inner.resolve_peer_verdict(peer_addr, expected_port)
+    } else {
+        None
+    };
 
     let decision = evaluate_request_access(RequestAccessInput {
         host: host_val,
@@ -1192,14 +1339,21 @@ async fn handle_raw_options(
         sec_fetch_site_count,
         sec_fetch_mode,
         sec_fetch_mode_count,
+        sec_fetch_dest,
+        sec_fetch_dest_count,
         acrm,
         acrm_count,
         firefox_token: None,
+        firefox_token_count,
         expected_firefox_token: "",
+        caller_tier,
+        caller_tier_count,
         method: &Method::OPTIONS,
         path,
         is_options: true,
         expected_port,
+        peer_verdict,
+        has_peer_inspector,
     });
 
     let resp = match decision {
@@ -1454,6 +1608,18 @@ fn broadcast_inner(
             }
         }
 
+        if msg_type == "DIAGNOSTIC_CAPTURED"
+            && let Some(folder_name) = stamped
+                .get("folder_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| is_valid_diag_folder_name(s))
+                .map(str::to_owned)
+        {
+            let tok = inner.mint_diag_token(&folder_name);
+            stamped.insert("diag_token".to_owned(), Value::String(tok));
+        }
+
         let stamped_val = Value::Object(stamped);
 
         if ephemeral {
@@ -1571,9 +1737,16 @@ fn build_router(inner: Arc<SyncInner>) -> Router {
         .route("/check_gamepad_conflicts", any(handle_check_gamepad_conflicts))
         .route("/report_state", any(handle_report_state))
         .route("/browser_state", any(handle_browser_state))
-        .route("/trigger_diagnostic", any(handle_trigger_diagnostic))
+        .route(
+            "/trigger_diagnostic",
+            any(handle_trigger_diagnostic).layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES)),
+        )
         .route("/save_diagnostic_note", any(handle_save_diagnostic_note))
-        .route("/attach_diagnostic_browser", any(handle_attach_diagnostic_browser))
+        .route(
+            "/attach_diagnostic_browser",
+            any(handle_attach_diagnostic_browser)
+                .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES)),
+        )
         .route("/open_diagnostics", any(handle_open_diagnostics))
         .route("/trigger_sync", any(handle_trigger_sync))
         .route("/set_language", any(handle_set_language))
@@ -1581,21 +1754,47 @@ fn build_router(inner: Arc<SyncInner>) -> Router {
         .route("/set_nav_hud", any(handle_set_nav_hud))
         .route("/set_radar", any(handle_set_radar))
         .route("/set_audio", any(handle_set_audio))
-        .route("/nearby_pins", any(handle_nearby_pins))
+        .route(
+            "/nearby_pins",
+            any(handle_nearby_pins).layer(DefaultBodyLimit::max(MEDIUM_HTTP_BODY_BYTES)),
+        )
         .route("/nav_command", any(handle_nav_command))
-        .route("/route", any(handle_route))
-        .route("/plan_tsp_route", any(handle_plan_tsp_route))
+        .route(
+            "/route",
+            any(handle_route).layer(DefaultBodyLimit::max(LARGE_HTTP_BODY_BYTES)),
+        )
+        .route(
+            "/plan_tsp_route",
+            any(handle_plan_tsp_route).layer(DefaultBodyLimit::max(MEDIUM_HTTP_BODY_BYTES)),
+        )
         .route("/lan_companion", any(handle_lan_companion))
-        .route("/lan_pins", any(handle_lan_pins))
+        .route(
+            "/lan_pins",
+            any(handle_lan_pins).layer(DefaultBodyLimit::max(LARGE_HTTP_BODY_BYTES)),
+        )
         .route("/launch_borderless", any(handle_launch_borderless))
-        .route("/cross_map_export", any(handle_cross_map_export))
-        .route("/calibrate_provider", any(handle_calibrate_provider))
-        .route("/cross_map_import_preview", any(handle_cross_map_import_preview))
-        .route("/cross_map_import_history", any(handle_cross_map_import_history))
+        .route(
+            "/cross_map_export",
+            any(handle_cross_map_export).layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES)),
+        )
+        .route(
+            "/calibrate_provider",
+            any(handle_calibrate_provider).layer(DefaultBodyLimit::max(MEDIUM_HTTP_BODY_BYTES)),
+        )
+        .route(
+            "/cross_map_import_preview",
+            any(handle_cross_map_import_preview).layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES)),
+        )
+        .route(
+            "/cross_map_import_history",
+            any(handle_cross_map_import_history)
+                .layer(DefaultBodyLimit::max(MEDIUM_HTTP_BODY_BYTES)),
+        )
         .route("/app_update", any(handle_app_update))
+        .route("/wish_url", any(handle_wish_url))
         .route("/poll", any(handle_poll))
         .fallback(handle_not_found)
-        .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(DEFAULT_HTTP_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&inner),
             cors_pna_middleware,
@@ -1628,14 +1827,216 @@ struct RequestAccessInput<'a> {
     sec_fetch_site_count: usize,
     sec_fetch_mode: Option<&'a str>,
     sec_fetch_mode_count: usize,
+    sec_fetch_dest: Option<&'a str>,
+    sec_fetch_dest_count: usize,
     acrm: Option<&'a str>,
     acrm_count: usize,
     firefox_token: Option<&'a str>,
+    firefox_token_count: usize,
     expected_firefox_token: &'a str,
+    caller_tier: Option<&'a str>,
+    caller_tier_count: usize,
     method: &'a Method,
     path: &'a str,
     is_options: bool,
     expected_port: u16,
+    peer_verdict: Option<LoopbackPeerVerdict>,
+    has_peer_inspector: bool,
+}
+
+#[cfg(windows)]
+fn resolve_loopback_peer_pid(peer_addr: SocketAddr, expected_server_port: u16) -> Option<u32> {
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID,
+        MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+    };
+
+    const AF_INET_V4: u32 = 2;
+    const AF_INET_V6: u32 = 23;
+    let client_port = peer_addr.port();
+
+    match peer_addr {
+        SocketAddr::V4(v4) => {
+            let client_ip_ne = u32::from_ne_bytes(v4.ip().octets());
+            let mut size = 0u32;
+            // SAFETY: Queries byte length needed for IPv4 TCP owner table.
+            unsafe {
+                let _ = GetExtendedTcpTable(None, &mut size, false, AF_INET_V4, TCP_TABLE_OWNER_PID_ALL, 0);
+            }
+            if size < 4 {
+                return None;
+            }
+            for _ in 0..3 {
+                let words = (size as usize).div_ceil(4).max(2);
+                let mut buf = vec![0u32; words];
+                let ptr = buf.as_mut_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+                // SAFETY: `buf` is 4-byte aligned and large enough for `size` bytes.
+                let ret = unsafe {
+                    GetExtendedTcpTable(
+                        Some(buf.as_mut_ptr().cast()),
+                        &mut size,
+                        false,
+                        AF_INET_V4,
+                        TCP_TABLE_OWNER_PID_ALL,
+                        0,
+                    )
+                };
+                if ret == ERROR_INSUFFICIENT_BUFFER.0 {
+                    continue;
+                }
+                if ret != NO_ERROR.0 {
+                    return None;
+                }
+                // SAFETY: `GetExtendedTcpTable` initialized `dwNumEntries`.
+                let num = unsafe { (*ptr).dwNumEntries as usize };
+                let header = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+                let needed = num
+                    .checked_mul(std::mem::size_of::<MIB_TCPROW_OWNER_PID>())
+                    .and_then(|a| header.checked_add(a))?;
+                if needed > buf.len() * 4 || num == 0 {
+                    return None;
+                }
+                // SAFETY: `needed <= buf.len() * 4`.
+                let rows = unsafe { std::slice::from_raw_parts((*ptr).table.as_ptr(), num) };
+                for row in rows {
+                    if row.dwState != MIB_TCP_STATE_ESTAB.0 as u32 {
+                        continue;
+                    }
+                    let lport = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
+                    let rport = u16::from_be((row.dwRemotePort & 0xFFFF) as u16);
+                    if row.dwLocalAddr == client_ip_ne
+                        && lport == client_port
+                        && (expected_server_port == 0 || rport == expected_server_port)
+                        && row.dwOwningPid != 0
+                    {
+                        return Some(row.dwOwningPid);
+                    }
+                }
+                return None;
+            }
+            None
+        }
+        SocketAddr::V6(v6) => {
+            let client_octets = v6.ip().octets();
+            let mut size = 0u32;
+            // SAFETY: Queries byte length needed for IPv6 TCP owner table.
+            unsafe {
+                let _ = GetExtendedTcpTable(None, &mut size, false, AF_INET_V6, TCP_TABLE_OWNER_PID_ALL, 0);
+            }
+            if size < 4 {
+                return None;
+            }
+            for _ in 0..3 {
+                let words = (size as usize).div_ceil(4).max(2);
+                let mut buf = vec![0u32; words];
+                let ptr = buf.as_mut_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
+                // SAFETY: `buf` is 4-byte aligned and sized for `size` bytes.
+                let ret = unsafe {
+                    GetExtendedTcpTable(
+                        Some(buf.as_mut_ptr().cast()),
+                        &mut size,
+                        false,
+                        AF_INET_V6,
+                        TCP_TABLE_OWNER_PID_ALL,
+                        0,
+                    )
+                };
+                if ret == ERROR_INSUFFICIENT_BUFFER.0 {
+                    continue;
+                }
+                if ret != NO_ERROR.0 {
+                    return None;
+                }
+                // SAFETY: `GetExtendedTcpTable` initialized `dwNumEntries`.
+                let num = unsafe { (*ptr).dwNumEntries as usize };
+                let header = std::mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+                let needed = num
+                    .checked_mul(std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>())
+                    .and_then(|a| header.checked_add(a))?;
+                if needed > buf.len() * 4 || num == 0 {
+                    return None;
+                }
+                // SAFETY: `needed <= buf.len() * 4`.
+                let rows = unsafe { std::slice::from_raw_parts((*ptr).table.as_ptr(), num) };
+                for row in rows {
+                    if row.dwState != MIB_TCP_STATE_ESTAB.0 as u32 {
+                        continue;
+                    }
+                    let lport = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
+                    let rport = u16::from_be((row.dwRemotePort & 0xFFFF) as u16);
+                    if row.ucLocalAddr == client_octets
+                        && lport == client_port
+                        && (expected_server_port == 0 || rport == expected_server_port)
+                        && row.dwOwningPid != 0
+                    {
+                        return Some(row.dwOwningPid);
+                    }
+                }
+                return None;
+            }
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn resolve_loopback_peer_pid(_peer_addr: SocketAddr, _expected_server_port: u16) -> Option<u32> {
+    None
+}
+
+fn is_map_tab_route_allowed(path: &str, method: &Method, is_options: bool, acrm: Option<&str>) -> bool {
+    let check_method = |allowed_get: bool, allowed_post: bool| -> bool {
+        if is_options {
+            match acrm.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
+                Some("GET") => allowed_get,
+                Some("POST") => allowed_post,
+                None => allowed_get || allowed_post,
+                Some(_) => false,
+            }
+        } else {
+            (*method == Method::GET && allowed_get) || (*method == Method::POST && allowed_post)
+        }
+    };
+    match path {
+        "/status" | "/poll" => check_method(true, false),
+        "/route" => check_method(true, true),
+        "/report_state"
+        | "/tab_visibility"
+        | "/nearby_pins"
+        | "/lan_pins"
+        | "/nav_command"
+        | "/action_feedback"
+        | "/plan_tsp_route"
+        | "/cross_map_export"
+        | "/calibrate_provider"
+        | "/save_diagnostic_note"
+        | "/open_diagnostics" => check_method(false, true),
+        _ => false,
+    }
+}
+
+fn is_privileged_no_origin_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/wish_url"
+            | "/launch_borderless"
+            | "/app_update"
+            | "/lan_companion"
+            | "/remap_external_hotkey"
+            | "/restore_external_hotkey"
+            | "/check_hotkey_conflicts"
+            | "/cross_map_import_preview"
+            | "/cross_map_import_history"
+            | "/trigger_diagnostic"
+            | "/attach_diagnostic_browser"
+            | "/open_diagnostics"
+            | "/save_diagnostic_note"
+            | "/set_hotkey"
+            | "/set_hotkeys"
+            | "/set_gamepad"
+            | "/shutdown"
+    )
 }
 
 fn is_valid_uuid(s: &str) -> bool {
@@ -1745,18 +2146,37 @@ fn is_allowed_loopback_host(host_raw: Option<&str>, expected_port: u16) -> bool 
     true
 }
 
-fn is_rejected_fetch_metadata(sec_fetch_site: Option<&str>, sec_fetch_mode: Option<&str>) -> bool {
-    let Some(site) = sec_fetch_site.map(|s| s.trim().to_ascii_lowercase()) else {
+fn is_rejected_fetch_metadata(
+    method: &Method,
+    path: &str,
+    is_options: bool,
+    sec_fetch_site: Option<&str>,
+    sec_fetch_mode: Option<&str>,
+    sec_fetch_dest: Option<&str>,
+) -> bool {
+    if sec_fetch_site.is_none() && sec_fetch_mode.is_none() && sec_fetch_dest.is_none() {
         return false;
-    };
-    let Some(mode) = sec_fetch_mode.map(|s| s.trim().to_ascii_lowercase()) else {
-        return false;
-    };
-    matches!(site.as_str(), "cross-site" | "same-site")
-        && matches!(
-            mode.as_str(),
-            "no-cors" | "navigate" | "nested-navigate" | "websocket"
-        )
+    }
+    if !is_options && (*method != Method::GET || path == "/internal/firefox_token") {
+        return true;
+    }
+    let mode_ok = sec_fetch_mode
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|m| m == "cors");
+    if !mode_ok {
+        return true;
+    }
+    if let Some(dest) = sec_fetch_dest.map(|s| s.trim().to_ascii_lowercase())
+        && dest != "empty"
+    {
+        return true;
+    }
+    if let Some(site) = sec_fetch_site.map(|s| s.trim().to_ascii_lowercase())
+        && matches!(site.as_str(), "same-origin" | "none")
+    {
+        return true;
+    }
+    false
 }
 
 fn is_mutating_route(path: &str) -> bool {
@@ -1798,6 +2218,7 @@ fn is_mutating_route(path: &str) -> bool {
             | "/cross_map_export"
             | "/calibrate_provider"
             | "/cross_map_import_preview"
+            | "/wish_url"
     )
 }
 
@@ -1824,11 +2245,22 @@ fn evaluate_request_access(input: RequestAccessInput<'_>) -> Result<CorsGrant, (
         || input.origin_count > 1
         || input.sec_fetch_site_count > 1
         || input.sec_fetch_mode_count > 1
+        || input.sec_fetch_dest_count > 1
         || input.acrm_count > 1
+        || input.firefox_token_count > 1
+        || input.caller_tier_count > 1
     {
         return Err(());
     }
     if !is_allowed_loopback_host(input.host, input.expected_port) {
+        return Err(());
+    }
+    let caller_is_map_tab = input
+        .caller_tier
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("map-tab"));
+    if caller_is_map_tab
+        && !is_map_tab_route_allowed(input.path, input.method, input.is_options, input.acrm)
+    {
         return Err(());
     }
     match classify_origin(input.origin) {
@@ -1872,16 +2304,45 @@ fn evaluate_request_access(input: RequestAccessInput<'_>) -> Result<CorsGrant, (
             }
         }
         OriginPolicy::NoOrigin => {
-            if input.path == "/internal/firefox_token"
-                && (input.sec_fetch_site.is_some() || input.sec_fetch_mode.is_some())
-            {
+            if is_rejected_fetch_metadata(
+                input.method,
+                input.path,
+                input.is_options,
+                input.sec_fetch_site,
+                input.sec_fetch_mode,
+                input.sec_fetch_dest,
+            ) {
                 return Err(());
             }
-            if is_rejected_fetch_metadata(input.sec_fetch_site, input.sec_fetch_mode) {
-                Err(())
-            } else {
-                Ok(CorsGrant::None)
+            if input.has_peer_inspector {
+                let Some(v) = input.peer_verdict else {
+                    return Err(());
+                };
+                if !v.same_user_sid || v.is_app_container || v.is_low_integrity {
+                    return Err(());
+                }
+                if v.server_is_elevated {
+                    let full_privilege = v.same_pid || v.peer_is_elevated;
+                    if input.path == "/internal/firefox_token" {
+                        if !(full_privilege || v.peer_is_sibling_host_exe) {
+                            return Err(());
+                        }
+                    } else if is_privileged_no_origin_route(input.path)
+                        && !(full_privilege
+                            || (v.peer_is_sibling_host_exe
+                                && matches!(
+                                    input.path,
+                                    "/status"
+                                        | "/internal/firefox_token"
+                                        | "/set_engine_state"
+                                        | "/shutdown"
+                                )))
+                    {
+                        return Err(());
+                    }
+                }
             }
+            Ok(CorsGrant::None)
         }
     }
 }
@@ -1949,7 +2410,11 @@ async fn cors_pna_middleware(
     req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    if let Some(ConnectInfo(PeerAddr(addr))) = req.extensions().get::<ConnectInfo<PeerAddr>>()
+    let peer_addr = req
+        .extensions()
+        .get::<ConnectInfo<PeerAddr>>()
+        .map(|ConnectInfo(PeerAddr(addr))| *addr);
+    if let Some(addr) = peer_addr
         && !addr.ip().is_loopback()
     {
         return forbidden_no_cors_response();
@@ -1960,7 +2425,10 @@ async fn cors_pna_middleware(
     let origin_count = headers.get_all(ORIGIN).iter().count();
     let sec_fetch_site_count = headers.get_all(&HEADER_SEC_FETCH_SITE).iter().count();
     let sec_fetch_mode_count = headers.get_all(&HEADER_SEC_FETCH_MODE).iter().count();
+    let sec_fetch_dest_count = headers.get_all(&HEADER_SEC_FETCH_DEST).iter().count();
     let acrm_count = headers.get_all(&HEADER_ACRM).iter().count();
+    let firefox_token_count = headers.get_all(&HEADER_FIREFOX_TOKEN).iter().count();
+    let caller_tier_count = headers.get_all(&HEADER_CALLER_TIER).iter().count();
     let Ok(host) = header_str_checked(headers, &HOST) else {
         return forbidden_no_cors_response();
     };
@@ -1973,10 +2441,16 @@ async fn cors_pna_middleware(
     let Ok(sec_fetch_mode) = header_str_checked(headers, &HEADER_SEC_FETCH_MODE) else {
         return forbidden_no_cors_response();
     };
+    let Ok(sec_fetch_dest) = header_str_checked(headers, &HEADER_SEC_FETCH_DEST) else {
+        return forbidden_no_cors_response();
+    };
     let Ok(acrm) = header_str_checked(headers, &HEADER_ACRM) else {
         return forbidden_no_cors_response();
     };
     let Ok(firefox_token) = header_str_checked(headers, &HEADER_FIREFOX_TOKEN) else {
+        return forbidden_no_cors_response();
+    };
+    let Ok(caller_tier) = header_str_checked(headers, &HEADER_CALLER_TIER) else {
         return forbidden_no_cors_response();
     };
 
@@ -1984,6 +2458,17 @@ async fn cors_pna_middleware(
     let path = req.uri().path().to_owned();
     let expected_port = inner.port.load(Ordering::Acquire);
     let is_options = method == Method::OPTIONS;
+    let is_sensitive_no_store = matches!(
+        path.as_str(),
+        "/wish_url" | "/internal/firefox_token" | "/lan_companion" | "/cross_map_import_history"
+    );
+
+    let has_peer_inspector = inner.peer_inspector.is_some();
+    let peer_verdict = if origin.is_none() && has_peer_inspector {
+        peer_addr.and_then(|addr| inner.resolve_peer_verdict(addr, expected_port))
+    } else {
+        None
+    };
 
     let Ok(grant) = evaluate_request_access(RequestAccessInput {
         host,
@@ -1994,16 +2479,27 @@ async fn cors_pna_middleware(
         sec_fetch_site_count,
         sec_fetch_mode,
         sec_fetch_mode_count,
+        sec_fetch_dest,
+        sec_fetch_dest_count,
         acrm,
         acrm_count,
         firefox_token,
+        firefox_token_count,
         expected_firefox_token: &inner.firefox_auth_token,
+        caller_tier,
+        caller_tier_count,
         method: &method,
         path: &path,
         is_options,
         expected_port,
+        peer_verdict,
+        has_peer_inspector,
     }) else {
-        return forbidden_no_cors_response();
+        let mut resp = forbidden_no_cors_response();
+        if is_sensitive_no_store {
+            attach_no_store_headers(&mut resp);
+        }
+        return resp;
     };
 
     if is_options {
@@ -2011,6 +2507,9 @@ async fn cors_pna_middleware(
         resp.headers_mut()
             .insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
         attach_cors_pna_headers(&mut resp, &grant);
+        if is_sensitive_no_store {
+            attach_no_store_headers(&mut resp);
+        }
         return resp;
     }
 
@@ -2023,16 +2522,95 @@ async fn cors_pna_middleware(
             &json!({"ok": false, "error": "Forbidden"}),
         );
         attach_cors_pna_headers(&mut resp, &grant);
+        if is_sensitive_no_store {
+            attach_no_store_headers(&mut resp);
+        }
         return resp;
     }
 
     let mut resp = next.run(req).await;
     attach_cors_pna_headers(&mut resp, &grant);
+    if is_sensitive_no_store {
+        attach_no_store_headers(&mut resp);
+    }
     resp
 }
 
+fn sanitize_http_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Request failed".to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("refusing symlink or ntfs reparse point")
+        || lower.contains("reparse/junction")
+    {
+        return "Refusing unsafe reparse/symlink path".to_owned();
+    }
+    if lower.contains("non-directory component at") {
+        return "Invalid non-directory path component".to_owned();
+    }
+
+    let mut out = String::with_capacity(trimmed.len());
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        // UNC / extended Windows prefix (`\\?\...`, `\\.\...`, `\\server\...`)
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+            out.push_str("<local-path>");
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], '"' | '\'' | ',' | ';' | ')' | ']')
+            {
+                i += 1;
+            }
+            continue;
+        }
+        // Drive-letter Windows path (`C:\...` or `C:/...`), leaving `https://` untouched
+        let prev_is_boundary = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+        if prev_is_boundary
+            && chars[i].is_ascii_alphabetic()
+            && i + 2 < chars.len()
+            && chars[i + 1] == ':'
+            && matches!(chars[i + 2], '\\' | '/')
+        {
+            out.push_str("<local-path>");
+            while i < chars.len()
+                && !matches!(chars[i], '\r' | '\n' | '"' | '\'' | ',' | ';' | ')' | ']')
+                && !chars[i].is_whitespace()
+            {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 fn json_response(status: StatusCode, payload: &Value) -> Response {
-    let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+    let maybe_scrubbed: Value;
+    let payload_ref = match payload {
+        Value::Object(obj)
+            if obj.contains_key("error")
+                && (status != StatusCode::OK
+                    || obj.get("ok") == Some(&Value::Bool(false))
+                    || obj.get("success") == Some(&Value::Bool(false))) =>
+        {
+            let mut copy = obj.clone();
+            if let Some(Value::String(err_msg)) = copy.get("error") {
+                copy.insert(
+                    "error".to_owned(),
+                    Value::String(sanitize_http_error_message(err_msg)),
+                );
+            }
+            maybe_scrubbed = Value::Object(copy);
+            &maybe_scrubbed
+        }
+        _ => payload,
+    };
+    let body = serde_json::to_vec(payload_ref).unwrap_or_else(|_| b"{}".to_vec());
     let mut resp = (status, body).into_response();
     resp.headers_mut().insert(
         CONTENT_TYPE,
@@ -2541,6 +3119,24 @@ async fn handle_shutdown(
             .as_ref()
             .and_then(|v| v.get("skip_exit_update").and_then(Value::as_bool))
             .unwrap_or(false);
+
+    if request_skip_exit_update && inner.peer_inspector.is_some() {
+        let port = inner.port.load(Ordering::Acquire);
+        let allowed = inner
+            .resolve_peer_verdict(addr, port)
+            .is_some_and(|v| {
+                v.same_user_sid
+                    && !v.is_app_container
+                    && !v.is_low_integrity
+                    && (!v.server_is_elevated || v.same_pid || v.peer_is_elevated)
+            });
+        if !allowed {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                &json!({"ok": false, "error": "Forbidden"}),
+            );
+        }
+    }
 
     if request_skip_exit_update {
         inner.skip_exit_update.store(true, Ordering::Release);
@@ -3349,6 +3945,7 @@ async fn handle_attach_diagnostic_browser(
 async fn handle_open_diagnostics(
     State(inner): State<Arc<SyncInner>>,
     ConnectInfo(PeerAddr(addr)): ConnectInfo<PeerAddr>,
+    headers: HeaderMap,
     method: Method,
     body: Bytes,
 ) -> Response {
@@ -3366,6 +3963,25 @@ async fn handle_open_diagnostics(
         .or_else(|| req.get("create_zip"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let caller_is_map_tab = is_map_tab_caller(&headers);
+    if caller_is_map_tab {
+        if folder_name.is_empty() {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                &json!({"ok": false, "error": "Diagnostic folder_name is required"}),
+            );
+        }
+        if !is_valid_diag_folder_name(&folder_name) {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"ok": false, "error": "Invalid diagnostic folder name"}),
+            );
+        }
+        let diag_token = json_str_trimmed(req.get("diag_token"));
+        if let Err((status, msg)) = inner.verify_diag_token(&folder_name, &diag_token, true) {
+            return json_response(status, &json!({"ok": false, "error": msg}));
+        }
+    }
     let folder_opt = if folder_name.is_empty() {
         None
     } else {
@@ -3490,7 +4106,7 @@ fn save_diagnostic_note_standalone(
         format!("{note_clean}\n")
     };
     if let Err(e) = write_str_atomic(&note_path, &content) {
-        return json!({"ok": false, "error": format!("Failed to write user note: {e}")});
+        return json!({"ok": false, "error": sanitize_http_error_message(&format!("Failed to write user note: {e}"))});
     }
 
     let report_path = bundle_dir.join("03_report.json");
@@ -3513,6 +4129,7 @@ fn save_diagnostic_note_standalone(
 async fn handle_save_diagnostic_note(
     State(inner): State<Arc<SyncInner>>,
     ConnectInfo(PeerAddr(addr)): ConnectInfo<PeerAddr>,
+    headers: HeaderMap,
     method: Method,
     body: Bytes,
 ) -> Response {
@@ -3540,6 +4157,12 @@ async fn handle_save_diagnostic_note(
             StatusCode::BAD_REQUEST,
             &json!({"ok": false, "error": "Invalid diagnostic folder name"}),
         );
+    }
+    if is_map_tab_caller(&headers) {
+        let diag_token = json_str_trimmed(req.get("diag_token"));
+        if let Err((status, msg)) = inner.verify_diag_token(&folder_name, &diag_token, false) {
+            return json_response(status, &json!({"ok": false, "error": msg}));
+        }
     }
 
     let svc_opt = inner
@@ -4217,7 +4840,7 @@ async fn handle_nav_command(
     body: Bytes,
 ) -> Response {
     mark_client_poll(&inner);
-    let req = parse_lenient_json_map(&body);
+    let mut req = parse_lenient_json_map(&body);
     let caller_is_map_tab = is_map_tab_caller(&headers);
     let inferred_pin_prov = req
         .get("pin")
@@ -4233,19 +4856,22 @@ async fn handle_nav_command(
         .map(str::to_owned)
         .or(inferred_pin_prov);
     if caller_is_map_tab || req.contains_key("tab_id") {
-        let tab_id_opt = if req.get("tab_id").is_some_and(|v| !v.is_string()) {
-            Some("")
+        let tab_id_opt: Option<String> = if req.get("tab_id").is_some_and(|v| !v.is_string()) {
+            Some(String::new())
         } else {
-            req.get("tab_id").and_then(Value::as_str)
+            req.get("tab_id").and_then(Value::as_str).map(str::to_owned)
         };
-        let visible = req.get("tab_visible").and_then(Value::as_bool).or(Some(true));
-        let focused = req.get("tab_focused").and_then(Value::as_bool).or(Some(true));
+        let visible = req.get("tab_visible").and_then(Value::as_bool);
+        let focused = req.get("tab_focused").and_then(Value::as_bool);
         let user_initiated = req
             .get("user_initiated")
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
+        if caller_is_map_tab && (focused == Some(false) || visible == Some(false)) {
+            req.insert("auto_switch".to_owned(), Value::Bool(false));
+        }
         if !inner.claim_or_check_pin_owner_with_tier(
-            tab_id_opt,
+            tab_id_opt.as_deref(),
             req_prov.as_deref(),
             visible,
             focused,
@@ -4476,11 +5102,26 @@ async fn handle_nav_command(
     json_response(StatusCode::OK, &res_payload)
 }
 
+fn try_acquire_heavy_job(
+    inner: &SyncInner,
+) -> Result<tokio::sync::OwnedSemaphorePermit, Box<Response>> {
+    inner.heavy_job_sem.clone().try_acquire_owned().map_err(|_| {
+        Box::new(json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({ "ok": false, "error": "Server busy with another heavy compute job" }),
+        ))
+    })
+}
+
 async fn handle_plan_tsp_route(
     State(inner): State<Arc<SyncInner>>,
     body: Bytes,
 ) -> Response {
     mark_client_poll(&inner);
+    let _heavy_permit = match try_acquire_heavy_job(&inner) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
     let req = parse_lenient_json_map(&body);
     if let Some(arr) = req.get("pins").and_then(Value::as_array)
         && arr.len() > gh_core::tsp_route::MAX_TSP_PINS
@@ -4493,6 +5134,21 @@ async fn handle_plan_tsp_route(
                     "Too many pins for TSP planning ({} > max {})",
                     arr.len(),
                     gh_core::tsp_route::MAX_TSP_PINS
+                ),
+            }),
+        );
+    }
+    if let Some(arr) = req.get("waypoints").and_then(Value::as_array)
+        && arr.len() > gh_core::tsp_route::MAX_TSP_TELEPORTS
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({
+                "ok": false,
+                "error": format!(
+                    "Too many waypoints for TSP planning ({} > max {})",
+                    arr.len(),
+                    gh_core::tsp_route::MAX_TSP_TELEPORTS
                 ),
             }),
         );
@@ -4758,31 +5414,38 @@ async fn handle_route(
     } else {
         parse_lenient_json_map(&body)
     };
-    let action = req
+    let caller_is_map_tab = is_map_tab_caller(&headers);
+    let explicit_action = req
         .get("action")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if method == Method::GET {
-                "status".to_owned()
-            } else if req.contains_key("sections")
-                || req.contains_key("data")
-                || req.contains_key("format")
-                || req.contains_key("raw")
-                || req.contains_key("document")
-            {
-                "load".to_owned()
-            } else {
-                "status".to_owned()
-            }
-        });
+        .filter(|s| !s.is_empty());
+    if caller_is_map_tab && method != Method::GET && explicit_action.is_none() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "Explicit route action is required"}),
+        );
+    }
+    let action = explicit_action.unwrap_or_else(|| {
+        if method == Method::GET {
+            "status".to_owned()
+        } else if req.contains_key("sections")
+            || req.contains_key("data")
+            || req.contains_key("format")
+            || req.contains_key("raw")
+            || req.contains_key("document")
+        {
+            "load".to_owned()
+        } else {
+            "status".to_owned()
+        }
+    });
     let export_has_filename = action == "export"
         && req
             .get("filename")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
-    if is_map_tab_caller(&headers)
+    if caller_is_map_tab
         && (export_has_filename
             || matches!(
                 action.as_str(),
@@ -4806,6 +5469,56 @@ async fn handle_route(
             StatusCode::FORBIDDEN,
             &json!({"ok": false, "error": "Route library mutation is forbidden from map tabs"}),
         );
+    }
+    let is_mutating_route_action = matches!(
+        action.as_str(),
+        "load"
+            | "clear"
+            | "reset"
+            | "section"
+            | "set_section"
+            | "sync_marked"
+            | "mark_stop"
+            | "unmark_stop"
+    );
+    if caller_is_map_tab && is_mutating_route_action {
+        let tab_id_opt = if req.get("tab_id").is_some_and(|v| !v.is_string()) {
+            Some("")
+        } else {
+            req.get("tab_id").and_then(Value::as_str)
+        };
+        let req_prov = req
+            .get("provider_id")
+            .or_else(|| req.get("provider"))
+            .and_then(Value::as_str);
+        let visible = req.get("tab_visible").and_then(Value::as_bool);
+        let focused = req.get("tab_focused").and_then(Value::as_bool);
+        let user_initiated = req
+            .get("user_initiated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !inner.claim_or_check_pin_owner_with_tier(
+            tab_id_opt,
+            req_prov,
+            visible,
+            focused,
+            user_initiated,
+            Instant::now(),
+            true,
+        ) {
+            return json_response(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "ignored_secondary_client": true,
+                    "is_owner": false,
+                    "active_provider": inner.current_provider(),
+                }),
+            );
+        }
+    }
+    if caller_is_map_tab {
+        req.insert("_caller_is_map_tab".to_owned(), Value::Bool(true));
     }
     req.insert("action".to_owned(), Value::String(action.clone()));
     let req_val = Value::Object(req.clone());
@@ -5290,6 +6003,10 @@ async fn handle_cross_map_export(
     body: Bytes,
 ) -> Response {
     mark_client_poll(&inner);
+    let _heavy_permit = match try_acquire_heavy_job(&inner) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
     let req = parse_lenient_json_map(&body);
     let target_format = {
         let raw = req
@@ -5384,6 +6101,10 @@ async fn handle_calibrate_provider(
     body: Bytes,
 ) -> Response {
     mark_client_poll(&inner);
+    let _heavy_permit = match try_acquire_heavy_job(&inner) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
     let req = parse_lenient_json_map(&body);
     let req_val = Value::Object(req);
     let cb_opt = inner
@@ -5424,6 +6145,10 @@ async fn handle_cross_map_import_preview(
     body: Bytes,
 ) -> Response {
     mark_client_poll(&inner);
+    let _heavy_permit = match try_acquire_heavy_job(&inner) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
     let req = parse_lenient_json_map(&body);
     let cache_dir = gh_core::paths::AppPaths::resolve().cache_dir;
     match crate::cross_map_service::execute_cross_map_import_preview(&req, &cache_dir).await {
@@ -5447,10 +6172,18 @@ async fn handle_cross_map_import_history(
     mark_client_poll(&inner);
     let cache_dir = gh_core::paths::AppPaths::resolve().cache_dir;
     let res = if method == Method::GET {
-        crate::cross_map_service::handle_import_history_command(None, &cache_dir)
+        tokio::task::spawn_blocking(move || {
+            crate::cross_map_service::handle_import_history_command(None, &cache_dir)
+        })
+        .await
+        .unwrap_or_else(|e| Err(CoreError::Sync(e.to_string())))
     } else {
         let req = parse_lenient_json_map(&body);
-        crate::cross_map_service::handle_import_history_command(Some(&req), &cache_dir)
+        tokio::task::spawn_blocking(move || {
+            crate::cross_map_service::handle_import_history_command(Some(&req), &cache_dir)
+        })
+        .await
+        .unwrap_or_else(|e| Err(CoreError::Sync(e.to_string())))
     };
     match res {
         Ok(val) => json_response(StatusCode::OK, &val),
@@ -5463,6 +6196,62 @@ async fn handle_cross_map_import_history(
             &json!({ "ok": false, "error": err.to_string() }),
         ),
     }
+}
+
+fn attach_no_store_headers(resp: &mut Response) {
+    let headers = resp.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store, private"));
+    headers.insert(
+        HeaderName::from_static("pragma"),
+        HeaderValue::from_static("no-cache"),
+    );
+}
+
+async fn handle_wish_url(
+    State(inner): State<Arc<SyncInner>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if is_map_tab_caller(&headers) {
+        let mut resp = forbidden_no_cors_response();
+        attach_no_store_headers(&mut resp);
+        return resp;
+    }
+
+    mark_client_poll(&inner);
+    let req = parse_lenient_json_map(&body);
+    let req_val = Value::Object(req);
+
+    let cb_opt = inner
+        .callbacks
+        .read()
+        .expect("callbacks lock poisoned")
+        .clone();
+
+    let mut resp = if let Some(cb) = cb_opt {
+        match tokio::task::spawn_blocking(move || cb.on_wish_url(&req_val)).await {
+            Ok(Ok(val)) => json_response(StatusCode::OK, &val),
+            Ok(Err(CoreError::InvalidArgument(msg))) => json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"ok": false, "error": msg}),
+            ),
+            Ok(Err(err)) => json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"ok": false, "error": err.to_string()}),
+            ),
+            Err(err) => json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"ok": false, "error": err.to_string()}),
+            ),
+        }
+    } else {
+        json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"ok": false, "error_code": "unconfigured"}),
+        )
+    };
+    attach_no_store_headers(&mut resp);
+    resp
 }
 
 struct WaiterGuard {
@@ -8897,6 +9686,453 @@ mod tests {
         assert_eq!(updated["map_name"], "Teyvat Interactive Map");
         assert_eq!(updated["area_name"], "The Chasm: Underground Mines");
         assert_eq!(updated["floor"], "Palace of Glacial Reflections");
+        srv.stop().await;
+    }
+
+    struct MockWishCb;
+
+    impl ServerCallbacks for MockWishCb {
+        fn get_status_overrides(&self) -> Value {
+            json!({})
+        }
+        fn on_engine_state_change(&self, active: bool) -> CoreResult<bool> {
+            Ok(active)
+        }
+        fn on_auto_sync_change(&self, enabled: bool) -> CoreResult<bool> {
+            Ok(enabled)
+        }
+        fn on_single_monitor_change(&self, enabled: bool) -> CoreResult<bool> {
+            Ok(enabled)
+        }
+        fn on_action_feedback(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_quick_switch(&self) -> CoreResult<String> {
+            Ok("ok".to_owned())
+        }
+        fn on_shutdown(&self) {}
+        fn on_set_hotkeys(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_set_language(&self, _lang: &str) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_set_minimap_tracking(&self, enabled: bool) -> CoreResult<bool> {
+            Ok(enabled)
+        }
+        fn on_set_nav_hud(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_set_audio(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_nearby_pins(&self, _payload: &Value) -> CoreResult<usize> {
+            Ok(0)
+        }
+        fn on_nav_command(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_plan_tsp_route(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_lan_companion(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_launch_borderless(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_cross_map_export(&self, _payload: &Value) -> CoreResult<Value> {
+            Ok(json!({}))
+        }
+        fn on_wish_url(&self, payload: &Value) -> CoreResult<Value> {
+            let action = payload
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("status");
+            Ok(json!({
+                "ok": true,
+                "action": action,
+                "cache_found": true,
+                "paimon_server": "Asia"
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn wish_url_enforces_post_only_blocks_map_tabs_and_sets_no_store() {
+        let srv = SyncServer::new(SyncServerConfig {
+            port: 0,
+            callbacks: Some(Arc::new(MockWishCb)),
+            ..Default::default()
+        });
+        let port = srv.start().await.expect("start sync server");
+        let base = format!("http://127.0.0.1:{port}");
+        let cli = reqwest::Client::new();
+
+        // 1. GET /wish_url must fail with 403 (mutating/sensitive route is POST-only).
+        assert_eq!(
+            cli.get(format!("{base}/wish_url")).send().await.unwrap().status(),
+            403
+        );
+
+        // 2. X-GH-Caller-Tier: map-tab must be rejected with 403 + no-store.
+        let map_tab_resp = cli
+            .post(format!("{base}/wish_url"))
+            .header("X-GH-Caller-Tier", "map-tab")
+            .json(&json!({"action": "extract"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(map_tab_resp.status(), 403);
+        assert_eq!(
+            map_tab_resp
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store, private")
+        );
+
+        // 3. Untrusted origin and Docs origin must be rejected with 403.
+        assert_eq!(
+            cli.post(format!("{base}/wish_url"))
+                .header("Origin", "https://evil.example.com")
+                .json(&json!({"action": "extract"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.post(format!("{base}/wish_url"))
+                .header("Origin", DOCS_ALLOWED_ORIGIN)
+                .json(&json!({"action": "status"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+
+        // 4. Pinned Chrome extension Origin succeeds with Cache-Control: no-store, private.
+        let ok_resp = cli
+            .post(format!("{base}/wish_url"))
+            .header(
+                "Origin",
+                format!("chrome-extension://{}", gh_core::PINNED_EXTENSION_ID),
+            )
+            .json(&json!({"action": "extract"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), 200);
+        assert_eq!(
+            ok_resp
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store, private")
+        );
+        assert_eq!(
+            ok_resp.headers().get("pragma").and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        let body: Value = ok_resp.json().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["paimon_server"], "Asia");
+
+        srv.stop().await;
+    }
+
+    #[tokio::test]
+    async fn wave2_security_cross_il_map_tab_diag_token_and_path_scrub() {
+        // 1. LoopbackPeerVerdict matrix in `evaluate_request_access`
+        let make_verdict = |same_pid: bool,
+                            same_user_sid: bool,
+                            is_app_container: bool,
+                            is_low_integrity: bool,
+                            peer_is_elevated: bool,
+                            server_is_elevated: bool,
+                            peer_is_sibling_host_exe: bool| LoopbackPeerVerdict {
+            pid: 4242,
+            same_pid,
+            same_user_sid,
+            is_app_container,
+            is_low_integrity,
+            peer_is_elevated,
+            server_is_elevated,
+            peer_is_sibling_host_exe,
+        };
+        let eval_peer = |path: &str, method: &Method, verdict: Option<LoopbackPeerVerdict>| {
+            evaluate_request_access(RequestAccessInput {
+                host: Some("127.0.0.1:8765"),
+                host_count: 1,
+                origin: None,
+                origin_count: 0,
+                sec_fetch_site: None,
+                sec_fetch_site_count: 0,
+                sec_fetch_mode: None,
+                sec_fetch_mode_count: 0,
+                sec_fetch_dest: None,
+                sec_fetch_dest_count: 0,
+                acrm: None,
+                acrm_count: 0,
+                firefox_token: None,
+                firefox_token_count: 0,
+                expected_firefox_token: "tok",
+                caller_tier: None,
+                caller_tier_count: 0,
+                method,
+                path,
+                is_options: false,
+                expected_port: 8765,
+                peer_verdict: verdict,
+                has_peer_inspector: true,
+            })
+        };
+
+        assert!(eval_peer("/status", &Method::GET, None).is_err(), "missing peer verdict must fail closed");
+        assert!(eval_peer("/status", &Method::GET, Some(make_verdict(false, false, false, false, false, true, false))).is_err(), "cross-user SID rejected");
+        assert!(eval_peer("/status", &Method::GET, Some(make_verdict(false, true, true, false, false, true, false))).is_err(), "AppContainer rejected");
+        assert!(eval_peer("/status", &Method::GET, Some(make_verdict(false, true, false, true, false, true, false))).is_err(), "Low-IL rejected");
+
+        let med_non_host = Some(make_verdict(false, true, false, false, false, true, false));
+        assert!(eval_peer("/status", &Method::GET, med_non_host).is_ok());
+        assert!(eval_peer("/internal/firefox_token", &Method::GET, med_non_host).is_err());
+        assert!(eval_peer("/wish_url", &Method::POST, med_non_host).is_err());
+        assert!(eval_peer("/shutdown", &Method::POST, med_non_host).is_err());
+
+        let med_host = Some(make_verdict(false, true, false, false, false, true, true));
+        assert!(eval_peer("/internal/firefox_token", &Method::GET, med_host).is_ok());
+        assert!(eval_peer("/set_engine_state", &Method::POST, med_host).is_ok());
+        assert!(eval_peer("/wish_url", &Method::POST, med_host).is_err());
+
+        let high_peer = Some(make_verdict(false, true, false, false, true, true, false));
+        assert!(eval_peer("/wish_url", &Method::POST, high_peer).is_ok());
+        assert!(eval_peer("/shutdown", &Method::POST, high_peer).is_ok());
+
+        // 2. Sanitize Windows local paths & reparse diagnostics
+        let sample_win_path = format!(
+            r#"Refusing symlink or NTFS reparse point at C:\{}\alice\AppData\Local\bundle\05_user_note.txt"#,
+            "Users"
+        );
+        let scrubbed = sanitize_http_error_message(&sample_win_path);
+        assert!(!scrubbed.contains(r"C:\") && !scrubbed.contains("AppData") && !scrubbed.contains("alice"), "got {scrubbed}");
+        let scrubbed2 = sanitize_http_error_message(r#"Failed to open \\?\D:\Secret\file.txt: denied"#);
+        assert!(!scrubbed2.contains(r"D:\") && !scrubbed2.contains("Secret"), "got {scrubbed2}");
+        assert_eq!(
+            sanitize_http_error_message("upstream https://sg-public-api.hoyolab.com/test timed out"),
+            "upstream https://sg-public-api.hoyolab.com/test timed out"
+        );
+
+        // 3. Live server checks: map-tab tiering, duplicate X-GH-Caller-Tier, Fetch Metadata, diag_token & cooldown, route owner/action, error path scrub
+        let tmp = std::env::temp_dir().join(format!("gh_w2_sec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("diag_20261216_010203")).unwrap();
+
+        let verdict_slot = Arc::new(Mutex::new(make_verdict(false, true, false, false, false, true, false)));
+        let v_ref = Arc::clone(&verdict_slot);
+        let srv = SyncServer::new(SyncServerConfig {
+            port: 0,
+            diagnostics_dir: Some(tmp.clone()),
+            peer_inspector: Some(Arc::new(move |_| Some(*v_ref.lock().unwrap()))),
+            ..Default::default()
+        });
+        let port = srv.start().await.expect("start sync server");
+        let base = format!("http://127.0.0.1:{port}");
+        let cli = reqwest::Client::new();
+
+        // Medium-IL non-host caller against elevated server cannot uninstall extension or skip exit update
+        assert_eq!(
+            cli.post(format!("{base}/shutdown"))
+                .json(&json!({"uninstall_extension": true}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // Fetch Metadata: POST with Sec-Fetch-Site/Mode rejected, GET single-header Sec-Fetch-Site rejected, GET cors ok
+        *verdict_slot.lock().unwrap() = make_verdict(false, true, false, false, true, false, false);
+        assert_eq!(
+            cli.post(format!("{base}/trigger_sync"))
+                .header("Sec-Fetch-Site", "same-origin")
+                .header("Sec-Fetch-Mode", "cors")
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.get(format!("{base}/status"))
+                .header("Sec-Fetch-Site", "cross-site")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+
+        // Duplicate X-GH-Caller-Tier or map-tab attempting privileged route -> 403
+        assert_eq!(
+            cli.post(format!("{base}/launch_borderless"))
+                .header("X-GH-Caller-Tier", "map-tab")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let mut dup_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let raw_dup = format!(
+            "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-GH-Caller-Tier: map-tab\r\nX-GH-Caller-Tier: trusted\r\nConnection: close\r\n\r\n"
+        );
+        dup_stream.write_all(raw_dup.as_bytes()).await.unwrap();
+        dup_stream.flush().await.unwrap();
+        let mut dup_resp = Vec::new();
+        dup_stream.read_to_end(&mut dup_resp).await.unwrap();
+        assert_eq!(parse_raw_http_response(&dup_resp).0, 403);
+
+        // map-tab requires diag_token on /open_diagnostics & /save_diagnostic_note + rate limit
+        assert_eq!(
+            cli.post(format!("{base}/open_diagnostics"))
+                .header("X-GH-Caller-Tier", "map-tab")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.post(format!("{base}/save_diagnostic_note"))
+                .header("X-GH-Caller-Tier", "map-tab")
+                .json(&json!({"folder_name": "diag_20261216_010203", "note": "hi", "diag_token": "wrong"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let seq_d = srv.latest_seq();
+        broadcast_inner(
+            &srv.inner,
+            json!({"type": "DIAGNOSTIC_CAPTURED", "folder_name": "diag_20261216_010203"}),
+            false,
+            false,
+        );
+        let ev_d: Value = cli.get(format!("{base}/poll?since={seq_d}")).send().await.unwrap().json().await.unwrap();
+        let diag_tok = ev_d["diag_token"].as_str().expect("minted diag_token").to_owned();
+        assert_eq!(
+            cli.post(format!("{base}/save_diagnostic_note"))
+                .header("X-GH-Caller-Tier", "map-tab")
+                .json(&json!({"folder_name": "diag_20261216_010203", "note": "valid token note", "create_zip": false, "diag_token": diag_tok}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+
+        // map-tab /route requires explicit action and honors PinOwnerState
+        assert_eq!(
+            cli.post(format!("{base}/route"))
+                .header("X-GH-Caller-Tier", "map-tab")
+                .json(&json!({"raw": {}}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        let _ = cli
+            .post(format!("{base}/tab_visibility"))
+            .json(&json!({"tab_id": "owner_tab", "provider_id": "hoyolab", "visible": true, "focused": true, "interacted": true}))
+            .send()
+            .await
+            .unwrap();
+        let bg_route: Value = cli
+            .post(format!("{base}/route"))
+            .header("X-GH-Caller-Tier", "map-tab")
+            .json(&json!({"action": "clear", "tab_id": "bg_tab", "tab_visible": true, "tab_focused": false, "user_initiated": false}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bg_route["ignored_secondary_client"], true);
+
+        srv.stop().await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn wave3_body_limits_heavy_job_sem_and_tsp_waypoint_cap() {
+        let srv = SyncServer::new(SyncServerConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            ..Default::default()
+        });
+        let port = srv.start().await.expect("start");
+        let base = format!("http://127.0.0.1:{port}");
+        let cli = reqwest::Client::new();
+
+        // Default routes enforce 1 MiB limit -> >1 MiB rejected with 413
+        let over_1m = vec![b'a'; DEFAULT_HTTP_BODY_BYTES + 1024];
+        assert_eq!(
+            cli.post(format!("{base}/report_state"))
+                .header("Content-Type", "application/json")
+                .body(over_1m)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+
+        // TSP waypoints > MAX_TSP_TELEPORTS (2000) rejected upfront with 400
+        let too_many_wps = vec![json!({"id": 1, "x": 0.0, "y": 0.0}); gh_core::tsp_route::MAX_TSP_TELEPORTS + 1];
+        assert_eq!(
+            cli.post(format!("{base}/plan_tsp_route"))
+                .json(&json!({"map_id": 2, "pins": [], "waypoints": too_many_wps}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Exhausting heavy_job_sem returns 429 Too Many Requests on all 4 heavy endpoints
+        let held = srv
+            .inner
+            .heavy_job_sem
+            .clone()
+            .acquire_many_owned(HEAVY_JOB_CONCURRENCY as u32)
+            .await
+            .unwrap();
+        for (ep, payload) in [
+            ("/plan_tsp_route", json!({"map_id": 2, "pins": []})),
+            ("/cross_map_export", json!({"target_format": "canonical"})),
+            ("/calibrate_provider", json!({"provider": "appsample", "map_id": 2})),
+            ("/cross_map_import_preview", json!({"source": "appsample", "target": "hoyolab"})),
+        ] {
+            assert_eq!(
+                cli.post(format!("{base}{ep}"))
+                    .json(&payload)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "expected 429 on {ep} when heavy_job_sem exhausted"
+            );
+        }
+        drop(held);
+
         srv.stop().await;
     }
 }

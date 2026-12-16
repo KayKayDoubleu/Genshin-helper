@@ -13,6 +13,7 @@
 // Exit code: 0 iff fail === 0, 1 on fail/error, 2 if Chromium not found.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -57,7 +58,7 @@ function findChrome() {
  * from JS source using a lexer-aware balanced-brace scanner. Fails loudly if missing/unterminated.
  */
 function extractFunctionSource(src, name) {
-  const re = new RegExp(`\\bfunction\\s+${name}\\s*\\(`);
+  const re = new RegExp(`(?:async\\s+)?\\bfunction\\s+${name}\\s*\\(`);
   const match = re.exec(src);
   if (!match) {
     throw new Error(`Required function "${name}" not found in ${PAGE_MAIN_PATH}`);
@@ -485,6 +486,16 @@ async function main() {
                 }
                 return reply({ ok: true, status: 200, data: { ok: true } });
               }
+              if (msg && msg.kind === 'PAIMON_CACHE_STATUS') {
+                return reply({
+                  ok: true,
+                  engineOffline: false,
+                  game_found: true,
+                  cache_found: true,
+                  cache_age_secs: 45,
+                  game_running: true
+                });
+              }
               reply({ ok: true });
             }
           },
@@ -654,6 +665,236 @@ async function main() {
       })()`);
       if (!res || res.section_index !== 2) {
         throw new Error('Expected negative wrap-around section_index=2, got ' + JSON.stringify(res));
+      }
+    });
+
+    await runExtraCheck('popup_wish_tab_520x580_zero_scroll', async () => {
+      const localeBundles = {
+        vi: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'vi.json'), 'utf8')),
+        en: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'en.json'), 'utf8')),
+        ja: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'ja.json'), 'utf8'))
+      };
+      await hubPage.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 580, deviceScaleFactor: 1, mobile: false });
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: pathToFileURL(join(ROOT, 'extension', 'popup.html')).href });
+      await lp;
+      await sleep(250);
+      const res = await hubPage.eval(`(async () => {
+        const bundles = ${JSON.stringify(localeBundles)};
+        if (window.GHI18n && typeof window.GHI18n.setBundles === 'function') {
+          window.GHI18n.setBundles(bundles);
+        }
+        const wishBtn = document.getElementById('tab-btn-wish');
+        wishBtn.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const perLang = {};
+        for (const lang of ['vi', 'en', 'ja']) {
+          if (window.GHI18n && typeof window.GHI18n.setLang === 'function') {
+            await window.GHI18n.setLang(lang, { persist: false });
+          }
+          if (window.GHI18n && typeof window.GHI18n.applyDom === 'function') {
+            window.GHI18n.applyDom(document);
+          }
+          await new Promise((r) => setTimeout(r, 40));
+          const ids = [
+            'tab-btn-wish',
+            'btn-wish-import',
+            'btn-wish-copy-url',
+            'btn-wish-open-paimon',
+            'select-wish-server',
+            'toggle-wish-auto-save',
+            'toggle-wish-inpage-btn',
+            'btn-paimon-wish',
+            'btn-paimon-timeline',
+            'btn-paimon-achievement'
+          ];
+          const vis = {};
+          for (const id of ids) {
+            const el = document.getElementById(id);
+            const r = el ? el.getBoundingClientRect() : null;
+            vis[id] = Boolean(el && r && r.width > 0 && r.height > 0);
+          }
+          const tabBtns = Array.from(document.querySelectorAll('.tab-btn'));
+          const tabOverflow = tabBtns.some((b) => {
+            const br = b.getBoundingClientRect();
+            return br.height > 34 || b.scrollWidth > b.clientWidth + 1;
+          });
+          perLang[lang] = {
+            vis,
+            tabCount: tabBtns.length,
+            tabOverflow,
+            scrollWidth: document.documentElement.scrollWidth,
+            scrollHeight: document.documentElement.scrollHeight
+          };
+        }
+        return {
+          perLang,
+          errors: window.__ghMockErrors
+        };
+      })()`);
+      if (res.errors.length > 0) throw new Error('Uncaught popup wish errors: ' + res.errors.join('; '));
+      for (const lang of ['vi', 'en', 'ja']) {
+        const cur = res.perLang[lang];
+        if (!cur || cur.tabCount !== 4 || cur.tabOverflow) {
+          throw new Error(`4-tab bar check failed [${lang}]: ` + JSON.stringify(cur));
+        }
+        for (const [id, ok] of Object.entries(cur.vis)) {
+          if (!ok) throw new Error(`Missing/hidden wish control ${id} on popup [${lang}]`);
+        }
+        if (cur.scrollHeight > 580 || cur.scrollWidth > 520) {
+          throw new Error(`Popup Wish tab overflowed 520x580 in [${lang}]: ${cur.scrollWidth}x${cur.scrollHeight}`);
+        }
+      }
+    });
+
+    await runExtraCheck('paimon_import_automator_safety', async () => {
+      const bgSrc = readFileSync(join(ROOT, 'extension', 'background.js'), 'utf8');
+      const fnSrc = extractFunctionSource(bgSrc, 'automatePaimonImportOnPage');
+      const syntheticPageHtml = `<!DOCTYPE html>
+      <html><body>
+        <div class="pt-20 lg:ml-64 lg:pt-8 px-4 md:px-8 max-w-screen-lg">
+          <div class="content pb-4 pt-1">
+            <div class="select-none relative w-64">
+              <button id="srv-btn" class="flex w-full relative items-center px-4 bg-background rounded-2xl h-14"><span>America</span></button>
+              <div id="srv-menu" style="display:none">
+                <span class="p-3 rounded-xl cursor-pointer flex"><span class="flex-1">Asia/TW/HK/MO</span></span>
+                <span class="p-3 rounded-xl cursor-pointer flex"><span class="flex-1">America</span></span>
+                <span class="p-3 rounded-xl cursor-pointer flex"><span class="flex-1">Europe</span></span>
+                <span class="p-3 rounded-xl cursor-pointer flex"><span class="flex-1">China</span></span>
+              </div>
+            </div>
+          </div>
+          <div class="content"><button class="pill active">PC</button><button class="pill">Android</button></div>
+          <div class="content"><button class="pill active">Auto Importer</button><button class="pill">Script</button></div>
+          <div class="content" id="import-box">
+            <input id="wish-inp" placeholder="Paste the link here... https://webstatic..." type="text" value="" />
+            <button id="imp-btn" class="text-green-400 rounded-l-xl">Import</button>
+            <div id="err-slot"></div>
+          </div>
+          <div id="save-slot"></div>
+        </div>
+        <script>
+          window.__events = { inputFired: false, imported: false, saved: 0, phases: [] };
+          const srvBtn = document.getElementById('srv-btn');
+          const srvMenu = document.getElementById('srv-menu');
+          srvBtn.addEventListener('click', () => { srvMenu.style.display = 'block'; });
+          for (const opt of srvMenu.querySelectorAll('span.cursor-pointer')) {
+            opt.addEventListener('click', () => {
+              srvBtn.querySelector('span').textContent = opt.textContent.trim();
+              srvMenu.style.display = 'none';
+            });
+          }
+          const inp = document.getElementById('wish-inp');
+          inp.addEventListener('input', () => { window.__events.inputFired = true; });
+          document.getElementById('imp-btn').addEventListener('click', () => {
+            window.__events.imported = true;
+          });
+        </script>
+      </body></html>`;
+
+      const srv = createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(syntheticPageHtml);
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const srvPort = srv.address().port;
+      try {
+        // Case 1: autoSave=false updates server, fills URL, clicks Import, stops BEFORE Save.
+        let lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+        await hubPage.send('Page.navigate', { url: `http://127.0.0.1:${srvPort}/wish/import` });
+        await lp;
+        await sleep(100);
+        const res1 = await hubPage.eval(`(async () => {
+          window.__ghPaimonUpdateStatus = (p) => window.__events.phases.push(p.phase);
+          ${fnSrc}
+          const out = await automatePaimonImportOnPage('https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog?authkey=TEST%2B1', 'Asia', false, window.location.origin);
+          const saveBtn = document.createElement('button');
+          saveBtn.className = 'text-green-400 rounded-xl';
+          saveBtn.textContent = 'Save';
+          saveBtn.addEventListener('click', () => { window.__events.saved += 1; });
+          document.getElementById('save-slot').appendChild(saveBtn);
+          await new Promise((r) => setTimeout(r, 520));
+          return {
+            out,
+            serverLabel: document.getElementById('srv-btn').textContent.trim(),
+            inputVal: document.getElementById('wish-inp').value,
+            events: window.__events
+          };
+        })()`);
+        if (!res1.out || !res1.out.ok || res1.serverLabel !== 'Asia/TW/HK/MO' || !res1.events.inputFired || !res1.events.imported) {
+          throw new Error('Automator case 1 failed: ' + JSON.stringify(res1));
+        }
+        if (res1.events.saved !== 0 || !res1.events.phases.includes('ready_to_save')) {
+          throw new Error('autoSave=false must NOT click Save: ' + JSON.stringify(res1));
+        }
+
+        // Case 2: autoSave=true clicks Save when clean.
+        lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+        await hubPage.send('Page.navigate', { url: `http://127.0.0.1:${srvPort}/wish/import` });
+        await lp;
+        await sleep(100);
+        const res2 = await hubPage.eval(`(async () => {
+          window.__ghPaimonUpdateStatus = (p) => window.__events.phases.push(p.phase);
+          ${fnSrc}
+          await automatePaimonImportOnPage('https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog?authkey=TEST%2B2', 'Europe', true, window.location.origin);
+          const saveBtn = document.createElement('button');
+          saveBtn.className = 'text-green-400 rounded-xl';
+          saveBtn.textContent = 'Save';
+          saveBtn.addEventListener('click', () => { window.__events.saved += 1; });
+          document.getElementById('save-slot').appendChild(saveBtn);
+          await new Promise((r) => setTimeout(r, 520));
+          return {
+            serverLabel: document.getElementById('srv-btn').textContent.trim(),
+            events: window.__events
+          };
+        })()`);
+        if (res2.serverLabel !== 'Europe' || res2.events.saved !== 1 || !res2.events.phases.includes('saved')) {
+          throw new Error('autoSave=true clean Save failed: ' + JSON.stringify(res2));
+        }
+
+        // Case 3: autoSave=true NEVER clicks Save if error div.bg-red-400 appears.
+        lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+        await hubPage.send('Page.navigate', { url: `http://127.0.0.1:${srvPort}/wish/import` });
+        await lp;
+        await sleep(100);
+        const res3 = await hubPage.eval(`(async () => {
+          window.__ghPaimonUpdateStatus = (p) => window.__events.phases.push(p.phase);
+          ${fnSrc}
+          await automatePaimonImportOnPage('https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog?authkey=TEST%2B3', 'China', true, window.location.origin);
+          const errDiv = document.createElement('div');
+          errDiv.className = 'bg-red-400';
+          errDiv.textContent = 'Authkey expired';
+          document.getElementById('err-slot').appendChild(errDiv);
+          const saveBtn = document.createElement('button');
+          saveBtn.className = 'text-green-400 rounded-xl';
+          saveBtn.textContent = 'Save';
+          saveBtn.addEventListener('click', () => { window.__events.saved += 1; });
+          document.getElementById('save-slot').appendChild(saveBtn);
+          await new Promise((r) => setTimeout(r, 520));
+          return { events: window.__events };
+        })()`);
+        if (res3.events.saved !== 0 || !res3.events.phases.includes('error')) {
+          throw new Error('autoSave=true must abort Save on page error: ' + JSON.stringify(res3));
+        }
+
+        // Case 4: TOCTOU origin guard refuses to fill URL when origin != default https://paimon.moe.
+        lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+        await hubPage.send('Page.navigate', { url: `http://127.0.0.1:${srvPort}/wish/import` });
+        await lp;
+        await sleep(100);
+        const res4 = await hubPage.eval(`(async () => {
+          ${fnSrc}
+          const out = await automatePaimonImportOnPage('https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog?authkey=TEST%2B4', 'Asia', false);
+          return {
+            out,
+            inputVal: document.getElementById('wish-inp').value
+          };
+        })()`);
+        if (!res4.out || res4.out.ok !== false || res4.out.error_code !== 'unexpected_tab_url' || res4.inputVal !== '') {
+          throw new Error('Origin guard must block mismatched origin before filling URL: ' + JSON.stringify(res4));
+        }
+      } finally {
+        await new Promise((r) => srv.close(r));
       }
     });
   } finally {

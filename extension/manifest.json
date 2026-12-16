@@ -28,6 +28,7 @@
     "https://v3.yuanshen.site/*",
     "https://yuanshen.site/*",
     "https://genshin-impact-map.appsample.com/*",
+    "https://paimon.moe/*",
     "http://127.0.0.1:8765/*",
     "http://localhost:8765/*"
   ],
@@ -90,6 +91,15 @@
         "page_main.js"
       ],
       "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://paimon.moe/*"
+      ],
+      "js": [
+        "paimon_bridge.js"
+      ],
       "run_at": "document_idle"
     }
   ],
