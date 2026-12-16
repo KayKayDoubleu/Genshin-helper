@@ -262,6 +262,7 @@ document.addEventListener('DOMContentLoaded', () => {
     radar_toggle: ['alt+`', 'Alt + `'],
     route_prev: ['alt+f5', 'Alt + F5'],
     route_next: ['alt+f6', 'Alt + F6'],
+    route_stop: ['alt+f7', 'Alt + F7'],
     nav_unlock: ['alt+f2', 'Alt + F2'],
     nav_detour: ['alt+v', 'Alt + V']
   };
@@ -1037,7 +1038,7 @@ document.addEventListener('DOMContentLoaded', () => {
     applyLanguageToPopup();
 
     const bgState = await refreshFromBg();
-    const res = await apiRequest('/status', 'GET');
+    let res = await apiRequest('/status', 'GET');
     if (res && res.ok && res.data) {
       if (window.GHI18n) {
         if (!window.GHI18n.hasExplicitPreference()) {
@@ -1051,7 +1052,13 @@ document.addEventListener('DOMContentLoaded', () => {
             ? res.data.language_setting.toLowerCase()
             : 'auto';
           if (desktopSetting === 'auto' && res.data.language && res.data.language !== extLang) {
-            apiRequest('/set_language', 'POST', { language: extLang }).catch(() => {});
+            const setRes = await apiRequest('/set_language', 'POST', { language: extLang }).catch(() => null);
+            if (setRes && setRes.ok) {
+              const refreshed = await apiRequest('/status', 'GET').catch(() => null);
+              if (refreshed && refreshed.ok && refreshed.data) {
+                res = refreshed;
+              }
+            }
           }
         }
       }
@@ -2102,7 +2109,21 @@ document.addEventListener('DOMContentLoaded', () => {
       applyLanguageToPopup();
       notifyMapTabs({ kind: 'GH_SET_LANG', lang: targetLang });
       if (currentConnected) {
-        apiRequest('/set_language', 'POST', { language: targetLang }).catch(() => {});
+        await apiRequest('/set_language', 'POST', { language: targetLang }).catch(() => null);
+        const st = await apiRequest('/status', 'GET').catch(() => null);
+        if (st && st.ok && st.data) {
+          const nextSync = Object.prototype.hasOwnProperty.call(st.data, 'last_sync')
+            ? st.data.last_sync
+            : currentLastSync;
+          applyState({
+            connected: true,
+            engineActive: typeof st.data.engine_active === 'boolean' ? st.data.engine_active : currentEngineActive,
+            statusData: st.data,
+            lastSync: nextSync,
+            tabCount: cachedTabCount
+          });
+          refreshRouteStatus();
+        }
         checkHotkeyConflicts();
       } else {
         renderConflictAnalysis(buildLocalDuplicateResults(collectCurrentBindings()));
@@ -3320,7 +3341,7 @@ document.addEventListener('DOMContentLoaded', () => {
       renderUpdateDrawerUI();
       return null;
     }
-    const res = await apiRequest('/app_update', 'GET');
+    const res = await apiRequest('/app_update', 'POST', { action: 'status' });
     if (res && res.ok && res.data && typeof res.data === 'object') {
       currentUpdateState = res.data;
       renderUpdateDrawerUI();

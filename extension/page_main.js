@@ -575,6 +575,31 @@
             }
             if (typeof renderManualLocDock === 'function') renderManualLocDock();
             if (typeof renderManualLocBanner === 'function') renderManualLocBanner();
+            lastLanPinsFp = '';
+            const curCtx = typeof findMapContext === 'function' ? findMapContext() : null;
+            if (typeof _isHoyolabRouteDetailActive === 'function' && !_isHoyolabRouteDetailActive(curCtx)) {
+                preRoutePinSnapshotByMap.clear();
+            }
+            if (activeLockedPin && typeof renderTargetLockPill === 'function') {
+                renderTargetLockPill();
+            }
+            const curMid = typeof getCurrentWebMapId === 'function' ? getCurrentWebMapId() : 2;
+            const key = typeof _labelCacheKey === 'function' ? _labelCacheKey(curMid) : '';
+            if (key && labelNamesByKey.has(key)) {
+                if (playerLastState && typeof playerLastState.lat === 'number' && typeof playerLastState.lng === 'number') {
+                    pushNearbyPinsToServer(
+                        playerLastState.lat,
+                        playerLastState.lng,
+                        curMid,
+                        playerLastState.floor_id !== undefined ? playerLastState.floor_id : (playerLastState.floor_short || null),
+                        { force: true }
+                    );
+                } else {
+                    pushLanPinsSnapshot(curCtx, curMid, true, false);
+                }
+            } else if (typeof _ensureLabelNames === 'function') {
+                _ensureLabelNames(curMid);
+            }
         });
     }
 
@@ -5050,11 +5075,20 @@
             : ((vueConfigObj && vueConfigObj.parent_id !== undefined && vueConfigObj.parent_id !== null && Number.isFinite(Number(vueConfigObj.parent_id)))
                 ? Number(vueConfigObj.parent_id)
                 : null);
-        const name = (meta && meta.name) ? meta.name : (getPopupTitle() || cfgName || tr('page.sync.default_pin_title'));
+        const locLabel = _labelNameFor(labelId, resolvedMid);
+        const pageCat = (meta && meta.labelName) ? meta.labelName : cfgName;
+        const popupTitle = String(getPopupTitle() || '').trim();
+        const metaName = (meta && meta.name) ? String(meta.name).trim() : '';
+        let name = metaName || popupTitle || cfgName || tr('page.sync.default_pin_title');
+        if (locLabel && (!popupTitle || (cfgName && popupTitle.toLowerCase() === cfgName.toLowerCase()))) {
+            if (!metaName || (pageCat && metaName.toLowerCase() === pageCat.toLowerCase()) || (cfgName && metaName.toLowerCase() === cfgName.toLowerCase())) {
+                name = locLabel;
+            }
+        }
         return {
             id: pinId,
             name,
-            category: (meta && meta.labelName) ? meta.labelName : cfgName,
+            category: locLabel || pageCat,
             lat: Number(latlng.lat),
             lng: Number(latlng.lng),
             map_id: resolvedMid,
@@ -5123,7 +5157,20 @@
 
             const nameEl = document.createElement('span');
             nameEl.className = 'gh-lock-pill-name';
-            const displayName = String(activeLockedPin.name || `Pin #${activeLockedPin.id}`);
+            const rawName = String(activeLockedPin.name || '').trim();
+            const rawCat = String(activeLockedPin.category || '').trim();
+            const pinIdStr = String(activeLockedPin.id || '').trim();
+            const locPillLabel = (activeLockedPin.label_id !== null && activeLockedPin.label_id !== undefined)
+                ? _labelNameFor(activeLockedPin.label_id, activeLockedPin.map_id || null)
+                : '';
+            const shouldUseLoc = Boolean(
+                locPillLabel && (
+                    !rawName ||
+                    (rawCat && rawName.toLowerCase() === rawCat.toLowerCase()) ||
+                    (/^\d+$/.test(pinIdStr) && activeLockedPin.is_route_stop !== true)
+                )
+            );
+            const displayName = shouldUseLoc ? locPillLabel : (rawName || `Pin #${activeLockedPin.id}`);
             nameEl.textContent = `🧭 ${displayName}`;
             nameEl.title = displayName;
             nameEl.addEventListener('click', () => {
@@ -6611,7 +6658,8 @@
                     labelNamesByKey.set(key, names);
                     labelParentByKey.set(key, parents);
                     labelIconsByKey.set(key, icons);
-                    // Re-push so the in-game HUD swaps generic titles for real category names
+                    if (activeLockedPin) renderTargetLockPill();
+                    // Re-push so the in-game HUD swaps generic/page-language titles for localized category names
                     if (playerLastState && typeof playerLastState.lat === 'number' && typeof playerLastState.lng === 'number') {
                         pushNearbyPinsToServer(
                             playerLastState.lat,
@@ -6620,6 +6668,8 @@
                             playerLastState.floor_id !== undefined ? playerLastState.floor_id : (playerLastState.floor_short || null),
                             { force: true }
                         );
+                    } else {
+                        pushLanPinsSnapshot(null, mid, true, false);
                     }
                 }
                 return names;
@@ -6716,8 +6766,16 @@
         const parentLabelId = (rawParentLid !== null && rawParentLid !== undefined && rawParentLid !== '' && Number.isFinite(Number(rawParentLid)))
             ? Number(rawParentLid)
             : null;
-        const labelName = String(raw.label_name || raw.labelName || (cfg && cfg.name) || _labelNameFor(labelId) || '').trim();
-        const name = String(raw.name || raw.title || opts.title || opts.name || labelName || tr('page.sync.default_pin_title')).trim();
+        const pageLabel = String(raw.label_name || raw.labelName || (cfg && cfg.name) || '').trim();
+        const localizedLabel = _labelNameFor(labelId);
+        const labelName = localizedLabel || pageLabel;
+        const rawName = String(raw.name || raw.title || opts.title || opts.name || '').trim();
+        const isGenericOrPageCategory = !rawName
+            || (pageLabel && rawName.toLowerCase() === pageLabel.toLowerCase())
+            || (labelId !== null && labelId !== undefined && rawName === String(labelId));
+        const name = (localizedLabel && isGenericOrPageCategory)
+            ? localizedLabel
+            : (rawName || labelName || tr('page.sync.default_pin_title'));
         const rawIconUrl = String(
             raw.icon_url || raw.icon || (cfg && (cfg.icon_url || cfg.icon)) ||
             (opts.icon && opts.icon.options && opts.icon.options.iconUrl) ||
@@ -6857,7 +6915,13 @@
             seenIds.add(pid);
 
             const lid = Number(meta.labelId || 0);
-            const lname = String(meta.labelName || _labelNameFor(lid) || meta.name || lid || '').trim();
+            const locLabel = _labelNameFor(lid);
+            const pageLabel = String(meta.labelName || '').trim();
+            const lname = String(locLabel || pageLabel || meta.name || lid || '').trim();
+            const rawMetaName = String(meta.name || '').trim();
+            const entryName = (locLabel && (!rawMetaName || (pageLabel && rawMetaName.toLowerCase() === pageLabel.toLowerCase()) || rawMetaName === String(lid)))
+                ? locLabel
+                : String(rawMetaName || lname || '');
             const fid = (meta.floorId !== null && meta.floorId !== undefined && String(meta.floorId).trim() !== '' && String(meta.floorId) !== '0')
                 ? String(meta.floorId)
                 : null;
@@ -6879,7 +6943,7 @@
                 isUg: meta.isUnderground ? 1 : 0,
                 iconSign: Number(meta.iconSign || 0) || 0,
                 zLevel: Number(meta.zLevel || 0) || 0,
-                name: String(meta.name || lname || ''),
+                name: entryName,
                 imageUrl: meta.imageUrl || '',
                 description: meta.description || '',
                 marked
@@ -7017,14 +7081,21 @@
                         seenKeys.add(dedupKey);
                         const bearingRad = Math.atan2(dLng, -dLat);
                         const bearingDeg = ((bearingRad * 180 / Math.PI) + 360) % 360;
+                        const locLabel = _labelNameFor(rec.labelId, curMapId);
+                        const recLabel = String(rec.labelName || '').trim();
+                        const recName = String(rec.name || '').trim();
+                        const effLabelName = locLabel || recLabel;
+                        const effName = (locLabel && (!recName || (recLabel && recName.toLowerCase() === recLabel.toLowerCase()) || (rec.labelId !== null && rec.labelId !== undefined && recName === String(rec.labelId))))
+                            ? locLabel
+                            : (recName || effLabelName);
                         results.push({
                             id: rec.id,
                             labelId: rec.labelId,
                             label_id: rec.labelId,
                             parentLabelId: rec.parentLabelId,
                             parent_label_id: rec.parentLabelId,
-                            name: rec.name,
-                            label_name: rec.labelName || '',
+                            name: effName,
+                            label_name: effLabelName,
                             lat: rec.lat,
                             lng: rec.lng,
                             distance: Number(dist.toFixed(2)),
@@ -7262,7 +7333,14 @@
                     entries = snap.map((rec) => {
                         const ov = _getLocalMarkOverride(resolvedMapId, rec.id);
                         const marked = (ov !== null ? ov : markedSet.has(String(rec.id))) ? 1 : 0;
-                        return { ...rec, marked };
+                        const locLabel = _labelNameFor(rec.labelId, resolvedMapId);
+                        const recLabel = String(rec.labelName || '').trim();
+                        const recName = String(rec.name || '').trim();
+                        const effLabelName = locLabel || recLabel;
+                        const effName = (locLabel && (!recName || (recLabel && recName.toLowerCase() === recLabel.toLowerCase()) || (rec.labelId !== null && rec.labelId !== undefined && recName === String(rec.labelId))))
+                            ? locLabel
+                            : (recName || effLabelName);
+                        return { ...rec, marked, labelName: effLabelName, name: effName };
                     });
                 }
             }
@@ -7326,7 +7404,8 @@
 
             const firstId = entries.length > 0 ? entries[0].id : '';
             const lastId = entries.length > 0 ? entries[entries.length - 1].id : '';
-            const fp = `${resolvedMapId}:${entries.length}:${markedCount}:${firstId}:${lastId}`;
+            const langTag = typeof _ghHoyolabApiLang === 'function' ? _ghHoyolabApiLang() : '';
+            const fp = `${langTag}:${resolvedMapId}:${entries.length}:${markedCount}:${firstId}:${lastId}`;
             if (!force && fp === lastLanPinsFp) {
                 lastLanPinsTs = now;
                 return false;

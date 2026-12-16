@@ -449,11 +449,11 @@ async function main() {
             sendMessage: (msg, cb) => {
               const reply = (val) => setTimeout(() => cb && cb(val), 0);
               if (msg && msg.kind === 'API_REQUEST') {
-                if (msg.path === '/status') return reply({ ok: true, status: 200, data: { ok: true, version: ${JSON.stringify(extVersion)}, route_auto_pass_farm: true, route_auto_detour_nearby: false } });
+                if (msg.path === '/status') return reply({ ok: true, status: 200, data: { ok: true, version: ${JSON.stringify(extVersion)}, route_auto_pass_farm: false, route_auto_detour_nearby: false } });
                 if (msg.path === '/route') {
                   window.__ghRouteCalls.push({ method: msg.method || 'GET', body: msg.body || null });
                   if ((msg.method || 'GET') === 'GET') {
-                    return reply({ ok: true, status: 200, data: { active: true, title: 'Demo Route', active_section: 0, section_count: 2, route_done: 1, route_total: 4, collectibles_done: 1, collectibles_total: 4, section_done: 1, section_total: 2, auto_pass_farm: true, auto_detour_nearby: false, is_repeatable_farm: true } });
+                    return reply({ ok: true, status: 200, data: { active: true, title: 'Demo Route', active_section: 0, section_count: 2, route_done: 1, route_total: 4, collectibles_done: 1, collectibles_total: 4, section_done: 1, section_total: 2, auto_pass_farm: false, auto_detour_nearby: false, is_repeatable_farm: true } });
                   }
                   const act = msg.body && msg.body.action;
                   if (act === 'list_saved') {
@@ -475,6 +475,9 @@ async function main() {
                     return reply({ ok: true, status: 200, data: { opened: true } });
                   }
                   if (act === 'community_catalog') {
+                    if (msg.body && msg.body.category === 'hoyolab') {
+                      return reply({ ok: true, status: 200, data: { packs: [{ pack_id: 'hl_1|sid1', source: 'hoyolab', category: 'hoyolab', title: 'HoYoLAB Sample', subtitle: 'Sample', author: 'HoYoLAB Official', map_id: 2, section_hint: 5, web_url: 'https://act.hoyolab.com/ys/app/interactive-map/index.html?utm_source=hoyolab&lang=zh-cn#/map/2?share_id=abc&lang=zh-cn', has_branches: false, cached: false }] } });
+                    }
                     return reply({ ok: true, status: 200, data: { packs: [{ pack_id: 'bgi_mora_elite400', source: 'bettergi', category: 'mora', title: 'Mora / Elite 400 Farming Pack', subtitle: 'Test pack', author: 'BetterGI Community', map_id: 2, section_hint: 4, web_url: 'https://github.com/babalae/bettergi-scripts-list/', has_branches: true, cached: false }] } });
                   }
                   if (act === 'community_preview') {
@@ -555,11 +558,23 @@ async function main() {
         const modalClosedAfter = document.getElementById('preview-modal').hidden;
         const dlCall = window.__ghRouteCalls.find((c) => c.body && c.body.action === 'community_download');
 
+        const chkAutoPass = document.getElementById('chk-route-auto-pass');
+        const autoPassInit = chkAutoPass ? chkAutoPass.checked : null;
+        if (chkAutoPass) chkAutoPass.click();
+        await sleepMs(120);
+        const autoPassCall = window.__ghRouteCalls.filter((c) => c.body && c.body.action === 'set_auto_pass').pop();
+
         const chkDetour = document.getElementById('chk-route-auto-detour');
         const detourInit = chkDetour ? chkDetour.checked : null;
         if (chkDetour) chkDetour.click();
         await sleepMs(120);
         const detourCall = window.__ghRouteCalls.filter((c) => c.body && c.body.action === 'set_auto_detour').pop();
+
+        const hlChip = document.querySelector('#comm-quick-chips .quick-chip[data-quick-cat="hoyolab"]');
+        if (hlChip) hlChip.click();
+        await sleepMs(150);
+        const hlLink = document.querySelector('#comm-list .source-ext-link');
+        const hlHref = hlLink ? (hlLink.getAttribute('href') || hlLink.href || '') : '';
 
         return {
           errors: window.__ghMockErrors,
@@ -577,8 +592,11 @@ async function main() {
           branchGroups,
           modalClosedAfter,
           selectedPaths: dlCall && dlCall.body ? dlCall.body.selected_paths : null,
+          autoPassInit,
+          autoPassEnabledSent: autoPassCall && autoPassCall.body ? autoPassCall.body.enabled : null,
           detourInit,
-          detourEnabledSent: detourCall && detourCall.body ? detourCall.body.enabled : null
+          detourEnabledSent: detourCall && detourCall.body ? detourCall.body.enabled : null,
+          hlHref
         };
       })()`);
       if (res.errors.length > 0) throw new Error('Uncaught routes.html errors: ' + res.errors.join('; '));
@@ -598,8 +616,14 @@ async function main() {
       if (!Array.isArray(res.selectedPaths) || res.selectedPaths.length !== 1 || res.selectedPaths[0] !== '0-legend/a.json') {
         throw new Error('Expected selected_paths=["0-legend/a.json"], got ' + JSON.stringify(res.selectedPaths));
       }
+      if (res.autoPassInit !== false || res.autoPassEnabledSent !== true) {
+        throw new Error(`Expected chk-route-auto-pass false -> POST set_auto_pass(true), got init=${res.autoPassInit} sent=${res.autoPassEnabledSent}`);
+      }
       if (res.detourInit !== false || res.detourEnabledSent !== true) {
         throw new Error(`Expected chk-route-auto-detour false -> POST set_auto_detour(true), got init=${res.detourInit} sent=${res.detourEnabledSent}`);
+      }
+      if (!res.hlHref.includes('share_id=abc') || res.hlHref.toLowerCase().includes('lang=')) {
+        throw new Error(`Expected sanitized HoYoLAB href preserving share_id without lang=, got ${res.hlHref}`);
       }
     });
 
@@ -633,18 +657,24 @@ async function main() {
           await new Promise((r) => setTimeout(r, 40));
           const kbBox = document.getElementById('rec-box-nav_detour');
           const kbRect = kbBox ? kbBox.getBoundingClientRect() : null;
+          const kbStopBox = document.getElementById('rec-box-route_stop');
+          const kbStopRect = kbStopBox ? kbStopBox.getBoundingClientRect() : null;
           const kbScrollH = document.documentElement.scrollHeight;
 
           document.getElementById('hk-mode-gp').click();
           await new Promise((r) => setTimeout(r, 40));
           const gpBox = document.getElementById('gp-box-nav_detour');
           const gpRect = gpBox ? gpBox.getBoundingClientRect() : null;
+          const gpStopBox = document.getElementById('gp-box-route_stop');
+          const gpStopRect = gpStopBox ? gpStopBox.getBoundingClientRect() : null;
           const gpScrollH = document.documentElement.scrollHeight;
 
           perLang[lang] = {
             hasKbDetour: Boolean(kbBox && kbRect && kbRect.width > 0 && kbRect.height > 0),
+            hasKbRouteStop: Boolean(kbStopBox && kbStopRect && kbStopRect.width > 0 && kbStopRect.height > 0),
             kbScrollH,
             hasGpDetour: Boolean(gpBox && gpRect && gpRect.width > 0 && gpRect.height > 0),
+            hasGpRouteStop: Boolean(gpStopBox && gpStopRect && gpStopRect.width > 0 && gpStopRect.height > 0),
             gpScrollH,
           };
         }
@@ -653,8 +683,8 @@ async function main() {
       if (res.errors.length > 0) throw new Error('Uncaught popup hotkeys errors: ' + res.errors.join('; '));
       for (const lang of ['vi', 'en', 'ja']) {
         const cur = res.perLang[lang];
-        if (!cur || !cur.hasKbDetour || !cur.hasGpDetour) {
-          throw new Error(`Missing nav_detour control in popup [${lang}]: ` + JSON.stringify(cur));
+        if (!cur || !cur.hasKbDetour || !cur.hasGpDetour || !cur.hasKbRouteStop || !cur.hasGpRouteStop) {
+          throw new Error(`Missing nav_detour or route_stop control in popup [${lang}]: ` + JSON.stringify(cur));
         }
         if (cur.kbScrollH > 580 || cur.gpScrollH > 580) {
           throw new Error(`Popup Tab 3 overflowed 580px in [${lang}]: kb=${cur.kbScrollH} gp=${cur.gpScrollH}`);
@@ -814,6 +844,112 @@ async function main() {
       }
       if (res.snapSizeAfterGenuineUncheck !== 0) {
         throw new Error('Genuine filter uncheck outside route detail must clear snapshot: ' + JSON.stringify(res));
+      }
+    });
+
+    await runExtraCheck('hoyolab_pin_names_prefer_localized_label_tree_over_page_lang', async () => {
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: 'about:blank' });
+      await lp;
+      const fnNames = [
+        '_resolveRichPinItem',
+        '_extractRichMarkerEntries',
+        'queryNearbyUncollectedPins',
+        'pushLanPinsSnapshot',
+        '_isHoyolabRouteDetailActive',
+        '_capturePreRoutePinSnapshot',
+      ];
+      const extracted = fnNames.map((fn) => extractFunctionSource(pageMainSrc, fn)).join('\n\n');
+      const res = await hubPage.eval(`(async () => {
+        const preRoutePinSnapshotByMap = new Map();
+        const reqCalls = [];
+        let lastLanPinsTs = 0;
+        let lastLanPinsFp = '';
+        let playerLastState = { lat: 100, lng: 100 };
+        const NEARBY_QUERY_RADIUS = 260;
+        const NEARBY_QUERY_LIMIT = 40;
+        const GH_TAB_ID = 'tab_ja_test';
+        let mockRouteState = null;
+        let curLabel = '精巧な宝箱';
+        const _labelNameFor = (lid) => (Number(lid) === 18 ? curLabel : '');
+        const _labelParentFor = () => null;
+        const _labelIconFor = () => '';
+        const _ensureLabelNames = () => {};
+        const _resolveFloorNameFromId = () => '';
+        const _markerLabelConfig = (m) => (m && m.attrs && m.attrs.config) || null;
+        const _isNavLandmarkPin = () => false;
+        const _isPinMarked = () => false;
+        const _getLocalMarkOverride = () => null;
+        const _collectMarkedPinIds = () => new Set();
+        const _getMarkerMetaLookup = () => null;
+        const getCurrentWebMapId = () => 2;
+        const resolveGisVm = (c) => c.vm;
+        const resolveFilterPanelVm = () => ({ flatCfg: [{ id: 18 }] });
+        const _getFilterPanelFlatConfig = (fp) => fp.flatCfg;
+        const _collectAllCandidateMarkers = () => [];
+        const tr = (k) => k;
+        const extRequest = (path, opts) => { reqCalls.push({ path, body: opts.body }); return Promise.resolve({ ok: true }); };
+        let mockMarkers = [
+          {
+            attrs: { config: { id: 18, name: 'Rương Cao Cấp' }, marker: { id: '201', label_id: 18, name: 'Rương Cao Cấp' } },
+            getLatLng: () => ({ lat: 105, lng: 100 })
+          },
+          {
+            attrs: { config: { id: 18, name: 'Rương Cao Cấp' }, marker: { id: '202', label_id: 18, name: 'Custom Mine Chest' } },
+            getLatLng: () => ({ lat: 112, lng: 100 })
+          }
+        ];
+        const findMapContext = () => ({
+          map: { getCenter: () => ({ lat: 100, lng: 100 }) },
+          vm: { $store: { state: { routeState: mockRouteState } } }
+        });
+        const _collectIndividualMarkers = () => mockMarkers;
+
+        ${extracted}
+
+        // 1. Direct extraction prefers JA labelName ('精巧な宝箱') for category-equal name, keeps bespoke custom name.
+        const richOfficial = _resolveRichPinItem(null, mockMarkers[0], null);
+        const richCustom = _resolveRichPinItem(null, mockMarkers[1], null);
+        const entries = _extractRichMarkerEntries(findMapContext(), mockMarkers, new Set());
+        const nearbyJa = queryNearbyUncollectedPins(100, 100, 260, 40);
+
+        // 2. Capture pre-route snapshot under EN label then switch curLabel -> JA while entering Route Detail.
+        curLabel = 'Exquisite Chest';
+        _capturePreRoutePinSnapshot(findMapContext(), 2);
+        mockRouteState = 'detail';
+        const detailEl = document.createElement('div');
+        detailEl.className = 'route-detail';
+        document.body.appendChild(detailEl);
+        mockMarkers = [];
+        curLabel = '精巧な宝箱';
+        const nearbyDetailJa = queryNearbyUncollectedPins(100, 100, 260, 40);
+        pushLanPinsSnapshot(findMapContext(), 2, true, false);
+        const lanDetail = reqCalls.filter((r) => r.path === '/lan_pins').pop().body;
+
+        return {
+          richOfficialName: richOfficial.name,
+          richOfficialLabel: richOfficial.labelName,
+          richCustomName: richCustom.name,
+          entriesNames: entries.map((e) => e.name),
+          nearbyJaNames: nearbyJa.map((p) => p.name),
+          nearbyDetailJaNames: nearbyDetailJa.map((p) => p.name),
+          lanDetailNames: lanDetail.names
+        };
+      })()`);
+      if (res.richOfficialName !== '精巧な宝箱' || res.richOfficialLabel !== '精巧な宝箱') {
+        throw new Error('Expected localized JA label over HoYoLAB VI page name: ' + JSON.stringify(res));
+      }
+      if (res.richCustomName !== 'Custom Mine Chest') {
+        throw new Error('Bespoke custom pin name distinct from pageLabel must be preserved: ' + JSON.stringify(res));
+      }
+      if (JSON.stringify(res.entriesNames) !== '["精巧な宝箱","Custom Mine Chest"]') {
+        throw new Error('Unexpected _extractRichMarkerEntries names: ' + JSON.stringify(res));
+      }
+      if (JSON.stringify(res.nearbyJaNames) !== '["精巧な宝箱","Custom Mine Chest"]') {
+        throw new Error('Unexpected queryNearbyUncollectedPins JA names: ' + JSON.stringify(res));
+      }
+      if (JSON.stringify(res.nearbyDetailJaNames) !== '["精巧な宝箱","Custom Mine Chest"]' || !res.lanDetailNames.includes('精巧な宝箱')) {
+        throw new Error('Route Detail snapshot must dynamically re-localize to JA: ' + JSON.stringify(res));
       }
     });
 

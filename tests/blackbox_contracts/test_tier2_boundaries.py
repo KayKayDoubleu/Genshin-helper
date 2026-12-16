@@ -271,7 +271,8 @@ class TestTier2SyncBoundaries(unittest.TestCase):
             status_code = int(head.splitlines()[0].split()[1])
             self.assertEqual(status_code, 403, f"DNS rebinding not blocked: {head!r}")
 
-        # 5. Fetch Metadata blocks cross-site no-cors/navigate without Origin
+        # 5. Fetch Metadata blocks cross-site/none no-cors/navigate/document without Origin,
+        #    while allowing Chromium MV3 extension service worker cors/empty GETs on /status & /poll.
         self.assertEqual(
             self.client.request(
                 "POST",
@@ -285,6 +286,29 @@ class TestTier2SyncBoundaries(unittest.TestCase):
             self.client.get(
                 "/status",
                 headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"},
+            ).status,
+            403,
+        )
+        mv3_sw_hdrs = {
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+        }
+        self.assertEqual(self.client.get("/status", headers=mv3_sw_hdrs).status, 200)
+        self.assertEqual(self.client.get("/poll?since=-1", headers=mv3_sw_hdrs).status, 200)
+        self.client.post_json("/set_auto_sync", {"auto_sync_m": True})
+        self.assertEqual(self.client.get("/poll?since=0", headers=mv3_sw_hdrs, timeout=3.0).status, 200)
+        self.assertEqual(
+            self.client.get(
+                "/status",
+                headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+            ).status,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/status",
+                headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "document"},
             ).status,
             403,
         )

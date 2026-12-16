@@ -2698,6 +2698,7 @@ mod tests {
             "radar_toggle": "alt+`",
             "route_prev": "alt+f5",
             "route_next": "alt+f6",
+            "route_stop": "alt+f7",
             "nav_detour": "alt+v"
         });
         let actions: Vec<String> = defaults.as_object().unwrap().keys().cloned().collect();

@@ -105,14 +105,7 @@ pub fn apply_reloaded_config(state: &Arc<AppState>, mut new_cfg: AppConfig) -> V
             .and_then(|v| v.get("map_id").and_then(Value::as_i64))
             .map(|i| i as i32)
             .unwrap_or(2);
-        if !offline {
-            state.label_catalog.prefetch(cur_map_id, Some(&resolved));
-            state.prefetch_map_locales_for_lang(&resolved);
-        }
-        state.refresh_last_sync_localization(&resolved);
-        state.nav_hud.set_language(Some(&resolved));
-
-        let cur_target = {
+        let (cur_target, route_map_id) = {
             let mut nav = state
                 .nav_controller
                 .lock()
@@ -123,8 +116,31 @@ pub fn apply_reloaded_config(state: &Arc<AppState>, mut new_cfg: AppConfig) -> V
             {
                 pin.description.clear();
             }
-            nav.current_target().cloned()
+            let r_mid = nav.active_route_doc().map(|(d, _)| d.map_id);
+            (nav.current_target().cloned(), r_mid)
         };
+        if !offline {
+            state.label_catalog.prefetch(cur_map_id, Some(&resolved));
+            if let Some(ref tgt) = cur_target
+                && tgt.map_id != cur_map_id
+            {
+                state.label_catalog.prefetch(tgt.map_id, Some(&resolved));
+            }
+            if let Some(rmid) = route_map_id
+                && rmid != cur_map_id
+            {
+                state.label_catalog.prefetch(rmid, Some(&resolved));
+            }
+            state.prefetch_map_locales_for_lang(&resolved);
+        }
+        state.refresh_last_sync_localization(&resolved);
+        state.nav_hud.set_hotkey_labels(
+            Some(&state.hotkey_mgr.get_display_name("nav_mark")),
+            Some(&state.hotkey_mgr.get_display_name("nav_guide")),
+            Some(&state.hotkey_mgr.get_display_name("nav_layout")),
+        );
+        state.nav_hud.set_language(Some(&resolved));
+
         if let Some(ref tgt) = cur_target
             && !offline
         {
@@ -140,6 +156,8 @@ pub fn apply_reloaded_config(state: &Arc<AppState>, mut new_cfg: AppConfig) -> V
             tray.set_language(Some(&resolved));
         }
         state.refresh_tray_state();
+        state.push_lan_snapshot(true);
+        state.broadcast_active_target_state(false);
         broadcasts.push(json!({
             "type": "LANGUAGE_UPDATED",
             "language": new_cfg.language,

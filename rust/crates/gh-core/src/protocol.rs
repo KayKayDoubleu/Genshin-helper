@@ -7,9 +7,9 @@ use serde_json::Value;
 
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 1_048_576;
 
-/// Formats a normalized hotkey string into a human-friendly display label
-/// (e.g. `"alt+f11"` -> `"Alt + F11"`, `"alt+mouse4"` -> `"Alt + Mouse 4 (Chuột hông)"`).
-pub fn format_hotkey_display_name(hotkey_str: &str) -> String {
+/// Formats a normalized hotkey string into a localized human-friendly display label
+/// using `lang` (`None` resolves via the active app language).
+pub fn format_hotkey_display_name_lang(hotkey_str: &str, lang: Option<&str>) -> String {
     let lower = hotkey_str.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return String::new();
@@ -64,22 +64,22 @@ pub fn format_hotkey_display_name(hotkey_str: &str) -> String {
     }
 
     if let Some(btn) = mouse_btn {
-        let mut mod_parts = Vec::new();
+        let mut mod_parts: Vec<String> = Vec::new();
         if has_ctrl {
-            mod_parts.push("Ctrl");
+            mod_parts.push("Ctrl".to_owned());
         }
         if has_alt {
-            mod_parts.push("Alt");
+            mod_parts.push("Alt".to_owned());
         }
         if has_shift {
-            mod_parts.push("Shift");
+            mod_parts.push("Shift".to_owned());
         }
         let main_name = match btn {
-            "mouse4" => "Mouse 4 (Chuột hông)",
-            "mouse5" => "Mouse 5 (Chuột hông)",
-            "middle" => "Chuột giữa (Con lăn)",
-            "right" => "Chuột phải",
-            other => other,
+            "mouse4" => crate::i18n::t_lang("hotkey.mouse.4", lang, &[]),
+            "mouse5" => crate::i18n::t_lang("hotkey.mouse.5", lang, &[]),
+            "middle" => crate::i18n::t_lang("hotkey.mouse.middle", lang, &[]),
+            "right" => crate::i18n::t_lang("hotkey.mouse.right", lang, &[]),
+            other => other.to_owned(),
         };
         mod_parts.push(main_name);
         return mod_parts.join(" + ");
@@ -90,6 +90,12 @@ pub fn format_hotkey_display_name(hotkey_str: &str) -> String {
     } else {
         keys.join(" + ")
     }
+}
+
+/// Formats a normalized hotkey string into a human-friendly display label
+/// (e.g. `"alt+f11"` -> `"Alt + F11"`, `"alt+mouse4"` -> localized `"Alt + Mouse 4 ..."`).
+pub fn format_hotkey_display_name(hotkey_str: &str) -> String {
+    format_hotkey_display_name_lang(hotkey_str, None)
 }
 
 /// Response schema for `GET /status` (`src/server.py` + `main.py` callback fields).
@@ -165,12 +171,9 @@ impl Default for StatusResponse {
 
 impl StatusResponse {
     pub fn from_config(cfg: &AppConfig) -> Self {
-        let resolved_lang = match cfg.language.as_str() {
-            "vi" => "vi",
-            "en" => "en",
-            _ => "en",
-        };
-        let sync_display = format_hotkey_display_name(&cfg.hotkey_sync);
+        let lang_hint = crate::i18n::normalize_lang_code(Some(&cfg.language));
+        let resolved_lang = lang_hint.unwrap_or("en");
+        let sync_display = format_hotkey_display_name_lang(&cfg.hotkey_sync, lang_hint);
         Self {
             status: "connected".to_owned(),
             version: crate::APP_VERSION.to_owned(),
@@ -182,31 +185,37 @@ impl StatusResponse {
             hotkey_sync: cfg.hotkey_sync.clone(),
             display_name_sync: sync_display,
             hotkey_debug: cfg.hotkey_debug.clone(),
-            display_name_debug: format_hotkey_display_name(&cfg.hotkey_debug),
+            display_name_debug: format_hotkey_display_name_lang(&cfg.hotkey_debug, lang_hint),
             hotkey_switch: cfg.hotkey_switch.clone(),
-            display_name_switch: format_hotkey_display_name(&cfg.hotkey_switch),
+            display_name_switch: format_hotkey_display_name_lang(&cfg.hotkey_switch, lang_hint),
             hotkey_nav_mark: cfg.hotkey_nav_mark.clone(),
-            display_name_nav_mark: format_hotkey_display_name(&cfg.hotkey_nav_mark),
+            display_name_nav_mark: format_hotkey_display_name_lang(&cfg.hotkey_nav_mark, lang_hint),
             hotkey_nav_undo: cfg.hotkey_nav_undo.clone(),
-            display_name_nav_undo: format_hotkey_display_name(&cfg.hotkey_nav_undo),
+            display_name_nav_undo: format_hotkey_display_name_lang(&cfg.hotkey_nav_undo, lang_hint),
             hotkey_nav_guide: cfg.hotkey_nav_guide.clone(),
-            display_name_nav_guide: format_hotkey_display_name(&cfg.hotkey_nav_guide),
+            display_name_nav_guide: format_hotkey_display_name_lang(&cfg.hotkey_nav_guide, lang_hint),
             hotkey_nav_guide_next: cfg.hotkey_nav_guide_next.clone(),
-            display_name_nav_guide_next: format_hotkey_display_name(&cfg.hotkey_nav_guide_next),
+            display_name_nav_guide_next: format_hotkey_display_name_lang(
+                &cfg.hotkey_nav_guide_next,
+                lang_hint,
+            ),
             hotkey_nav_next: cfg.hotkey_nav_next.clone(),
-            display_name_nav_next: format_hotkey_display_name(&cfg.hotkey_nav_next),
+            display_name_nav_next: format_hotkey_display_name_lang(&cfg.hotkey_nav_next, lang_hint),
             hotkey_nav_layout: cfg.hotkey_nav_layout.clone(),
-            display_name_nav_layout: format_hotkey_display_name(&cfg.hotkey_nav_layout),
+            display_name_nav_layout: format_hotkey_display_name_lang(&cfg.hotkey_nav_layout, lang_hint),
             hotkey_nav_toggle: cfg.hotkey_nav_toggle.clone(),
-            display_name_nav_toggle: format_hotkey_display_name(&cfg.hotkey_nav_toggle),
+            display_name_nav_toggle: format_hotkey_display_name_lang(&cfg.hotkey_nav_toggle, lang_hint),
             hotkey_nav_unlock: cfg.hotkey_nav_unlock.clone(),
-            display_name_nav_unlock: format_hotkey_display_name(&cfg.hotkey_nav_unlock),
+            display_name_nav_unlock: format_hotkey_display_name_lang(&cfg.hotkey_nav_unlock, lang_hint),
             hotkey_radar_toggle: cfg.hotkey_radar_toggle.clone(),
-            display_name_radar_toggle: format_hotkey_display_name(&cfg.hotkey_radar_toggle),
+            display_name_radar_toggle: format_hotkey_display_name_lang(
+                &cfg.hotkey_radar_toggle,
+                lang_hint,
+            ),
             hotkey_route_prev: cfg.hotkey_route_prev.clone(),
-            display_name_route_prev: format_hotkey_display_name(&cfg.hotkey_route_prev),
+            display_name_route_prev: format_hotkey_display_name_lang(&cfg.hotkey_route_prev, lang_hint),
             hotkey_route_next: cfg.hotkey_route_next.clone(),
-            display_name_route_next: format_hotkey_display_name(&cfg.hotkey_route_next),
+            display_name_route_next: format_hotkey_display_name_lang(&cfg.hotkey_route_next, lang_hint),
             hotkey_suppress_conflicts: cfg.hotkey_suppress_conflicts,
             auto_sync_m: cfg.auto_sync_m,
             single_monitor_mode: cfg.single_monitor_mode,
@@ -446,14 +455,24 @@ mod tests {
             "btn4",
         ] {
             assert_eq!(
-                format_hotkey_display_name(alias),
+                format_hotkey_display_name_lang(alias, Some("vi")),
                 "Mouse 4 (Chuột hông)",
                 "alias={alias}"
             );
             assert_eq!(
-                format_hotkey_display_name(&format!("alt+{alias}")),
+                format_hotkey_display_name_lang(&format!("alt+{alias}"), Some("vi")),
                 "Alt + Mouse 4 (Chuột hông)",
                 "alt+alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("en")),
+                "Mouse 4 (Side Button)",
+                "en alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ja")),
+                "マウス4 (サイドボタン)",
+                "ja alias={alias}"
             );
         }
 
@@ -466,9 +485,14 @@ mod tests {
             "btn5",
         ] {
             assert_eq!(
-                format_hotkey_display_name(alias),
+                format_hotkey_display_name_lang(alias, Some("vi")),
                 "Mouse 5 (Chuột hông)",
                 "alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ja")),
+                "マウス5 (サイドボタン)",
+                "ja alias={alias}"
             );
         }
 
@@ -481,17 +505,37 @@ mod tests {
             "btn3",
         ] {
             assert_eq!(
-                format_hotkey_display_name(alias),
+                format_hotkey_display_name_lang(alias, Some("vi")),
                 "Chuột giữa (Con lăn)",
                 "alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("en")),
+                "Middle Click (Wheel)",
+                "en alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ja")),
+                "中クリック (ホイール)",
+                "ja alias={alias}"
             );
         }
 
         for alias in ["right", "mouse_right", "rbutton"] {
             assert_eq!(
-                format_hotkey_display_name(alias),
+                format_hotkey_display_name_lang(alias, Some("vi")),
                 "Chuột phải",
                 "alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("en")),
+                "Right Click",
+                "en alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ja")),
+                "右クリック",
+                "ja alias={alias}"
             );
         }
 

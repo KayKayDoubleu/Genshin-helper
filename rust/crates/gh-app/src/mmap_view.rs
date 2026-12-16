@@ -10,7 +10,7 @@
 //!   inside the tracker, which decides whether it re-anchors, starts a candidate or is ignored.
 
 use gh_core::frame::{FrameBuf, FrameView, PixelFormat};
-use gh_cv::locator::{MapLocator, ViewHint, ViewOptions, ViewRegistration};
+use gh_cv::locator::{LocateResult, MapLocator, ViewHint, ViewOptions, ViewRegistration};
 use gh_cv::ops::color::{frame_view_as_bgr, frame_view_to_bgr};
 use gh_cv::view_tracker::{
     RegistrationVerdict, SliderScale, TrackSource, TrackerConfig, ViewTracker, ViewTransform,
@@ -493,6 +493,51 @@ impl MMapViewEngine {
     fn is_busy(&self) -> bool {
         self.shared.busy.load(Ordering::Acquire)
     }
+
+    /// Seeds the M-Map view transform from an `AutoSync` / `PendingVerify` player-arrow locate
+    /// result when direct multi-waypoint registration lacks enough inliers.
+    pub fn seed_from_locate(&self, res: &LocateResult, replace_external: bool) -> Option<ViewTransform> {
+        if !res.has_world_coords {
+            return None;
+        }
+        let (Some(map_id), Some(wx), Some(wy), Some(scale)) =
+            (res.map_id, res.world_x, res.world_y, res.scale)
+        else {
+            return None;
+        };
+        if !(scale.is_finite()
+            && scale > 0.0
+            && wx.is_finite()
+            && wy.is_finite()
+            && res.pixel_x.is_finite()
+            && res.pixel_y.is_finite())
+        {
+            return None;
+        }
+        let vt = ViewTransform {
+            map_id,
+            scale,
+            tx: wx - scale * res.pixel_x,
+            ty: wy - scale * res.pixel_y,
+        };
+        let mut tr = self.shared.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        if tr.seed_external_transform(vt, replace_external) {
+            self.shared.active.store(true, Ordering::Release);
+            let mut st = self.shared.stats.lock().unwrap_or_else(|e| e.into_inner());
+            st.anchors = st.anchors.saturating_add(1);
+        }
+        tr.output().transform
+    }
+
+    /// Returns the latest active M-Map view transform without stepping frames.
+    pub fn current_transform(&self) -> Option<ViewTransform> {
+        self.shared
+            .tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .output()
+            .transform
+    }
 }
 
 impl Drop for MMapViewEngine {
@@ -848,5 +893,62 @@ mod tests {
         assert!(v.transform.is_some());
         let seen = reg.seen_now_s.lock().unwrap().clone();
         assert_eq!(seen, vec![Some(42.5)]);
+    }
+
+    #[test]
+    fn seed_from_locate_maps_atocpan_player_to_screen_center() {
+        let reg = Arc::new(FakeRegistrar {
+            calls: AtomicUsize::new(0),
+            gate: None,
+        });
+        let e = MMapViewEngine::new_sync(reg);
+        let res = LocateResult {
+            detected: true,
+            has_world_coords: true,
+            map_id: Some(2),
+            map_name: None,
+            area_id: Some(11),
+            area_name: None,
+            world_x: Some(-11754.447333859503),
+            world_y: Some(6094.523445833099),
+            lat: Some(6094.523445833099),
+            lng: Some(-11754.447333859503),
+            pixel_x: 1279.5904106301516,
+            pixel_y: 719.4826060537303,
+            heading: 0.0,
+            scale: Some(0.9457875),
+            inliers_count: Some(0),
+            rmse: Some(0.0),
+            is_underground: false,
+            in_game_is_underground: Some(false),
+            floor_idx: 0,
+            total_floors: 1,
+            active_floor_idx: 0,
+            surface_idx: 0,
+            floor_name: "G".to_owned(),
+            floor_short: "G".to_owned(),
+            hoyolab_floor_name: Some("G".to_owned()),
+            group_id: None,
+            group_name: None,
+            floor_id: None,
+            has_layers: false,
+            zoom_ratio_t: Some(0.609375),
+            candidates: None,
+            inliers: None,
+            slider_res: None,
+            region_text: None,
+            target_map_id: None,
+            target_area_id: None,
+            slot_types: None,
+            reason: None,
+            debug_included: false,
+        };
+        let vt = e
+            .seed_from_locate(&res, false)
+            .expect("seed_from_locate should populate view transform");
+        assert_eq!(e.current_transform(), Some(vt));
+        let (sx, sy) = vt.world_to_screen(-11745.25, 6085.375);
+        assert!((sx - 1289.3).abs() < 1.0, "sx={sx}");
+        assert!((sy - 709.8).abs() < 1.0, "sy={sy}");
     }
 }

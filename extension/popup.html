@@ -913,6 +913,15 @@
               </div>
             </div>
           </div>
+          <div class="recorder-group recorder-group--compact" data-group="route_stop">
+            <div class="hk-nav-line">
+              <span class="recorder-title" data-i18n="popup.hotkeys.route_stop_title">Tắt tuyến Route</span>
+              <div id="rec-box-route_stop" class="recorder-box is-brass" tabindex="0" role="button" data-i18n-title="popup.hotkeys.box_tooltip" title="Click rồi nhấn phím trên bàn phím (Esc để hủy)">
+                <span id="rec-display-route_stop" class="recorder-value">Alt + F7</span>
+                <span id="rec-badge-route_stop" class="recorder-badge" data-i18n="popup.hotkeys.badge_change">Đổi phím</span>
+              </div>
+            </div>
+          </div>
           <div class="recorder-group recorder-group--compact" data-group="nav_unlock">
             <div class="hk-nav-line">
               <span class="recorder-title" data-i18n="popup.hotkeys.nav_unlock_title">Hủy khóa ghim</span>
@@ -1124,6 +1133,18 @@
                     <span id="gp-badge-route_next" class="recorder-badge" data-i18n="popup.gamepad.badge_set">Gán</span>
                   </div>
                   <button type="button" class="gp-unbind-btn" data-gp-unbind="route_next" data-i18n-aria-label="popup.gamepad.unbind_aria" aria-label="Gỡ phím tay cầm" hidden>×</button>
+                </div>
+              </div>
+            </div>
+            <div class="recorder-group recorder-group--compact" data-gp-group="route_stop">
+              <div class="hk-nav-line">
+                <span class="recorder-title" data-i18n="popup.hotkeys.route_stop_title">Tắt tuyến Route</span>
+                <div class="gp-slot-controls">
+                  <div id="gp-box-route_stop" class="recorder-box gp-box is-brass" tabindex="0" role="button" data-gp-action="route_stop">
+                    <span id="gp-display-route_stop" class="recorder-value">—</span>
+                    <span id="gp-badge-route_stop" class="recorder-badge" data-i18n="popup.gamepad.badge_set">Gán</span>
+                  </div>
+                  <button type="button" class="gp-unbind-btn" data-gp-unbind="route_stop" data-i18n-aria-label="popup.gamepad.unbind_aria" aria-label="Gỡ phím tay cầm" hidden>×</button>
                 </div>
               </div>
             </div>

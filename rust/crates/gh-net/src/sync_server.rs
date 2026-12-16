@@ -68,7 +68,7 @@ pub const TAB_VISIBLE_TTL_SECS: f64 = 20.0;
 /// Upper bound on tracked tab ids (oldest entries are pruned first).
 pub const TAB_VISIBILITY_MAXLEN: usize = 16;
 
-pub const HOTKEY_ACTIONS: [&str; 15] = [
+pub const HOTKEY_ACTIONS: [&str; 16] = [
     "sync",
     "debug",
     "switch",
@@ -83,6 +83,7 @@ pub const HOTKEY_ACTIONS: [&str; 15] = [
     "radar_toggle",
     "route_prev",
     "route_next",
+    "route_stop",
     "nav_detour",
 ];
 
@@ -2017,7 +2018,10 @@ fn is_map_tab_route_allowed(path: &str, method: &Method, is_options: bool, acrm:
     }
 }
 
-fn is_privileged_no_origin_route(path: &str) -> bool {
+fn is_privileged_no_origin_route(path: &str, method: &Method) -> bool {
+    if path == "/app_update" && *method == Method::GET {
+        return false;
+    }
     matches!(
         path,
         "/wish_url"
@@ -2172,8 +2176,13 @@ fn is_rejected_fetch_metadata(
     {
         return true;
     }
+    // Chromium MV3 extension service workers with host_permissions omit `Origin` on `GET`
+    // requests and send `Sec-Fetch-Site: none`, `Sec-Fetch-Mode: cors`, `Sec-Fetch-Dest: empty`.
+    // Address-bar navigations send `Sec-Fetch-Mode: navigate` / `Sec-Fetch-Dest: document`
+    // (already rejected above), and `POST` or `/internal/firefox_token` with Fetch Metadata
+    // are also rejected above. Reject `same-origin` since this loopback API serves no HTML.
     if let Some(site) = sec_fetch_site.map(|s| s.trim().to_ascii_lowercase())
-        && matches!(site.as_str(), "same-origin" | "none")
+        && site == "same-origin"
     {
         return true;
     }
@@ -2328,7 +2337,7 @@ fn evaluate_request_access(input: RequestAccessInput<'_>) -> Result<CorsGrant, (
                         if !(full_privilege || v.peer_is_sibling_host_exe) {
                             return Err(());
                         }
-                    } else if is_privileged_no_origin_route(input.path)
+                    } else if is_privileged_no_origin_route(input.path, input.method)
                         && !(full_privilege
                             || (v.peer_is_sibling_host_exe
                                 && matches!(
@@ -3220,6 +3229,7 @@ fn apply_standalone_hotkey(cfg: &mut AppConfig, action: &str, new_key: &str) -> 
         "radar_toggle" => cfg.hotkey_radar_toggle = norm.clone(),
         "route_prev" => cfg.hotkey_route_prev = norm.clone(),
         "route_next" => cfg.hotkey_route_next = norm.clone(),
+        "route_stop" => cfg.hotkey_route_stop = norm.clone(),
         "nav_detour" => cfg.hotkey_nav_detour = norm.clone(),
         _ => return (false, String::new()),
     }
@@ -9902,6 +9912,8 @@ mod tests {
 
         let med_non_host = Some(make_verdict(false, true, false, false, false, true, false));
         assert!(eval_peer("/status", &Method::GET, med_non_host).is_ok());
+        assert!(eval_peer("/app_update", &Method::GET, med_non_host).is_ok());
+        assert!(eval_peer("/app_update", &Method::POST, med_non_host).is_err());
         assert!(eval_peer("/internal/firefox_token", &Method::GET, med_non_host).is_err());
         assert!(eval_peer("/wish_url", &Method::POST, med_non_host).is_err());
         assert!(eval_peer("/shutdown", &Method::POST, med_non_host).is_err());
@@ -9972,6 +9984,91 @@ mod tests {
         assert_eq!(
             cli.get(format!("{base}/status"))
                 .header("Sec-Fetch-Site", "cross-site")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // Chromium MV3 extension service worker GETs omit Origin and send none/cors/empty -> allowed on /status & /poll.
+        assert_eq!(
+            cli.get(format!("{base}/status"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "empty")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            cli.get(format!("{base}/poll?since=-1"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "empty")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        broadcast_inner(
+            &srv.inner,
+            json!({"type": "AUTO_SYNC_UPDATED", "auto_sync_m": true}),
+            false,
+            false,
+        );
+        assert_eq!(
+            cli.get(format!("{base}/poll?since=0"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "empty")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            cli.get(format!("{base}/status"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Dest", "document")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.get(format!("{base}/status"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "document")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.post(format!("{base}/trigger_sync"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "empty")
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            cli.get(format!("{base}/internal/firefox_token"))
+                .header("Sec-Fetch-Site", "none")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Dest", "empty")
                 .send()
                 .await
                 .unwrap()

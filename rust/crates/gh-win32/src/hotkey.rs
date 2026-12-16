@@ -1498,10 +1498,24 @@ mod tests {
 
         assert_eq!(
             format_display_name("alt+mouse4"),
+            format_hotkey_display_name("alt+mouse4")
+        );
+        assert_eq!(
+            gh_core::protocol::format_hotkey_display_name_lang("alt+mouse4", Some("vi")),
             "Alt + Mouse 4 (Chuột hông)"
         );
-        assert_eq!(format_display_name("middle"), "Chuột giữa (Con lăn)");
-        assert_eq!(format_display_name("right"), "Chuột phải");
+        assert_eq!(
+            gh_core::protocol::format_hotkey_display_name_lang("middle", Some("vi")),
+            "Chuột giữa (Con lăn)"
+        );
+        assert_eq!(
+            gh_core::protocol::format_hotkey_display_name_lang("right", Some("vi")),
+            "Chuột phải"
+        );
+        assert_eq!(
+            gh_core::protocol::format_hotkey_display_name_lang("alt+mouse4", Some("ja")),
+            "Alt + マウス4 (サイドボタン)"
+        );
         assert_eq!(format_display_name(""), "");
     }
 

@@ -68,6 +68,20 @@ fn tr(key: &str, lang: &str, args: &[(&str, &str)]) -> String {
     t_lang(key, Some(lang), args)
 }
 
+fn has_route_prefix(title: &str) -> bool {
+    let t = title.trim_start();
+    if t.starts_with("ルート") {
+        return true;
+    }
+    let low = t.to_ascii_lowercase();
+    low.starts_with("tuyến ")
+        || low.starts_with("tuyến:")
+        || low.starts_with("route ")
+        || low.starts_with("route:")
+        || low.starts_with("các tuyến ")
+        || low.starts_with("lộ trình ")
+}
+
 pub fn section_label(doc: &RouteDocument, idx: usize) -> String {
     let n = doc.sections.len().max(1);
     let name = doc.sections.get(idx).map_or("", |s| s.name.trim());
@@ -280,7 +294,12 @@ pub fn compute_guide_scene(inp: &GuideInput<'_>) -> Option<MMapGuideScene> {
     scene.stage = MMapGuideStage::Route;
     let title = if doc.title.trim().is_empty() { inp.route_map_name } else { doc.title.trim() };
     let (rcx, rcy) = center(route_box);
-    scene.arrow = Some(edge_arrow(rcx, rcy, w, h, tr("mmap.route_label", lang, &[("route", title)])));
+    let label = if has_route_prefix(title) {
+        title.to_owned()
+    } else {
+        tr("mmap.route_label", lang, &[("route", title)])
+    };
+    scene.arrow = Some(edge_arrow(rcx, rcy, w, h, label));
     Some(scene)
 }
 
@@ -310,11 +329,16 @@ pub fn compute_fallback_scene(inp: &FallbackInput<'_>) -> Option<MMapGuideScene>
     let lang = inp.lang;
     let map = inp.route_map_name.trim();
     let route = if doc.title.trim().is_empty() { map } else { doc.title.trim() };
-    let title = tr(
-        "mmap.fallback_title",
-        lang,
-        &[("route", route), ("section", &section_label(doc, inp.active))],
-    );
+    let sec_lbl = section_label(doc, inp.active);
+    let title = if has_route_prefix(route) {
+        format!("{route} • {sec_lbl}")
+    } else {
+        tr(
+            "mmap.fallback_title",
+            lang,
+            &[("route", route), ("section", &sec_lbl)],
+        )
+    };
     let sub = match inp.region_name.map(str::trim).filter(|r| !r.is_empty()) {
         _ if inp.drawer_open => tr("mmap.fallback_pick_map", lang, &[("map", map)]),
         Some(region) => tr("mmap.fallback_region", lang, &[("region", region), ("map", map)]),
@@ -904,5 +928,45 @@ mod tests {
         // Bridge ends match the first section's tail point and second section's head point.
         assert_eq!(bridge.points[0], s_as.paths[0].points[1]);
         assert_eq!(bridge.points[1], s_as.paths[2].points[0]);
+    }
+
+    #[test]
+    fn fallback_and_route_label_do_not_duplicate_route_prefix() {
+        let mut d = doc();
+        d.title = "Tuyến đường Hái hoa ngọc lan Skysplit".into();
+        let fb = compute_fallback_scene(&FallbackInput {
+            doc: &d,
+            active: 0,
+            game_rect: RectI32 { x: 0, y: 0, width: W, height: H },
+            mode: MMapOverlayMode::Full,
+            lang: "vi",
+            route_map_name: "Teyvat",
+            region_name: Some("Natlan"),
+            drawer_open: false,
+        })
+        .expect("fallback");
+        let banner_title = fb.banner.expect("banner").0;
+        assert!(banner_title.starts_with("Tuyến đường Hái hoa"));
+        assert!(!banner_title.starts_with("Tuyến Tuyến"));
+
+        let far = scene_for(&d, 0, view(-5000.0, -5000.0, 0.5));
+        let lbl = far.arrow.expect("route edge arrow").label;
+        assert_eq!(lbl, "Tuyến đường Hái hoa ngọc lan Skysplit");
+
+        d.title = "ルート 聖遺物回収".into();
+        let fb_ja = compute_fallback_scene(&FallbackInput {
+            doc: &d,
+            active: 0,
+            game_rect: RectI32 { x: 0, y: 0, width: W, height: H },
+            mode: MMapOverlayMode::Full,
+            lang: "ja",
+            route_map_name: "テイワット",
+            region_name: None,
+            drawer_open: false,
+        })
+        .expect("fallback ja");
+        let ja_title = fb_ja.banner.expect("banner ja").0;
+        assert!(ja_title.starts_with("ルート 聖遺物回収"));
+        assert!(!ja_title.starts_with("ルート ルート"));
     }
 }

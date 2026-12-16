@@ -577,6 +577,88 @@ impl NavPin {
     }
 }
 
+fn split_numbered_suffix(s: &str) -> (&str, Option<&str>) {
+    let trimmed = s.trim();
+    if let Some(pos) = trimmed.rfind(" #") {
+        let digits = &trimmed[pos + 2..];
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return (&trimmed[..pos], Some(&trimmed[pos..]));
+        }
+    }
+    (trimmed, None)
+}
+
+/// Resolves the localized display name for a pin using `HoYoLABLabelCatalog` (`localized_label`)
+/// whenever the pin uses a generic/category/official-HoYoLAB/route-landmark label, while
+/// preserving bespoke custom user titles distinct from `category`.
+pub fn resolve_localized_pin_name(
+    pin: &NavPin,
+    localized_label: Option<&str>,
+    lang: &str,
+) -> String {
+    let raw_name = pin.name.trim();
+    let raw_name_l = raw_name.to_lowercase();
+    let raw_cat_l = pin.category.trim().to_lowercase();
+    let is_numeric_cat = !raw_cat_l.is_empty() && raw_cat_l.chars().all(|c| c.is_ascii_digit());
+    let (base_raw, suffix_opt) = split_numbered_suffix(raw_name);
+    let base_name_l = base_raw.trim().to_lowercase();
+    let matches_category = !raw_cat_l.is_empty()
+        && (raw_name_l == raw_cat_l || (suffix_opt.is_some() && base_name_l == raw_cat_l));
+    let is_official_hoyolab_pin =
+        pin.stop_kind.is_none() && !pin.id.is_empty() && pin.id.chars().all(|c| c.is_ascii_digit());
+    let is_generic_teleport = pin.stop_kind.as_deref() == Some("teleport")
+        && matches!(
+            raw_name_l.as_str(),
+            "" | "điểm dịch chuyển"
+                | "dich chuyen"
+                | "teleport"
+                | "teleport waypoint"
+                | "ワープポイント"
+        );
+    let is_generic_waypoint = pin.stop_kind.as_deref() == Some("waypoint")
+        && matches!(
+            raw_name_l.as_str(),
+            "" | "điểm dẫn hướng" | "path waypoint" | "waypoint" | "経路ポイント"
+        );
+    let should_localize = raw_name_l.is_empty()
+        || is_generic_pin_name(raw_name)
+        || raw_cat_l.is_empty()
+        || is_numeric_cat
+        || matches_category
+        || is_generic_teleport
+        || is_official_hoyolab_pin;
+
+    if should_localize
+        && let Some(loc) = localized_label.map(str::trim).filter(|s| !s.is_empty())
+    {
+        if let Some(suf) = suffix_opt
+            && !loc.ends_with(suf)
+        {
+            return format!("{loc}{suf}");
+        }
+        return loc.to_owned();
+    }
+
+    let short = crate::i18n::normalize_lang_code(Some(lang)).unwrap_or("en");
+    if is_generic_teleport {
+        return match short {
+            "vi" => "Điểm Dịch Chuyển",
+            "ja" => "ワープポイント",
+            _ => "Teleport Waypoint",
+        }
+        .to_owned();
+    }
+    if is_generic_waypoint {
+        return match short {
+            "vi" => "Điểm dẫn hướng",
+            "ja" => "経路ポイント",
+            _ => "Path Waypoint",
+        }
+        .to_owned();
+    }
+    pin.display_name()
+}
+
 pub trait FloorResolver {
     fn infer_unique_underground_floor(
         &self,
@@ -2675,7 +2757,7 @@ impl NavigationController {
             let threshold = match pin.stop_kind.as_deref() {
                 Some("teleport") => 55.0,
                 Some("waypoint") => 22.0,
-                Some("collectible") if auto_farm_eligible => 11.0,
+                Some("collectible") if auto_farm_eligible => 5.0,
                 _ => break,
             };
             if matches!(pin.stop_kind.as_deref(), Some("waypoint" | "collectible"))
@@ -6823,9 +6905,14 @@ mod tests {
             nav.advance_route_on_position_on_floor(2, 102.0, 100.0, Some("999"))
                 .is_none()
         );
-        // Matching floor within 11m auto-passes & pushes Undo history
+        // Matching floor at 8m stays manual (threshold tightened to 5m)
+        assert!(
+            nav.advance_route_on_position_on_floor(2, 108.0, 100.0, Some("372"))
+                .is_none()
+        );
+        // Matching floor within 5m auto-passes & pushes Undo history
         let ev = nav
-            .advance_route_on_position_on_floor(2, 105.0, 100.0, Some("372"))
+            .advance_route_on_position_on_floor(2, 104.5, 100.0, Some("372"))
             .expect("matching floor auto-passes farm collectible");
         assert_eq!(ev.passed_kind, Some(RouteStopKind::Collectible));
         assert_eq!(ev.passed_stop_id.as_deref(), Some("bgi:1"));
@@ -7043,5 +7130,76 @@ mod tests {
         // Walking close to route stop (<= 22m, e.g. lat=20, lng=12 -> dist_route=19.2m <= 22m): clears back to route.
         let g_rt = nav.compute_guidance(20.0, 12.0, Some(0.0), 2, None, false, "TRACKING", "G");
         assert_eq!(g_rt.target.as_ref().unwrap().id, "r_far");
+    }
+
+    #[test]
+    fn resolve_localized_pin_name_handles_numeric_cat_official_id_numbered_and_custom() {
+        // 1. Numeric category string ("18") from normalize_raw_nav_pin must localize.
+        let num_cat = NavPin {
+            id: "18001".to_owned(),
+            name: "Rương Cao Cấp".to_owned(),
+            category: "18".to_owned(),
+            label_id: Some(18),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_localized_pin_name(&num_cat, Some("精巧な宝箱"), "ja"),
+            "精巧な宝箱"
+        );
+
+        // 2. Official HoYoLAB numeric ID pin localizes even when name != category.
+        let official = NavPin {
+            id: "106195".to_owned(),
+            name: "Rương Cao Cấp (Gần vách đá)".to_owned(),
+            category: "Rương".to_owned(),
+            label_id: Some(18),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_localized_pin_name(&official, Some("精巧な宝箱"), "ja"),
+            "精巧な宝箱"
+        );
+
+        // 3. Numbered route stop matching category preserves " #3" suffix.
+        let mut numbered = NavPin::new("stop_3", "Rương Cao Cấp #3", 0.0, 0.0);
+        numbered.category = "Rương Cao Cấp".to_owned();
+        numbered.label_id = Some(18);
+        numbered.stop_kind = Some("collectible".to_owned());
+        assert_eq!(
+            resolve_localized_pin_name(&numbered, Some("精巧な宝箱"), "ja"),
+            "精巧な宝箱 #3"
+        );
+
+        // 4. Generic teleport / waypoint fallback when catalog returns None.
+        let tp = NavPin {
+            id: "tp_1".to_owned(),
+            name: "Điểm dịch chuyển".to_owned(),
+            stop_kind: Some("teleport".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_localized_pin_name(&tp, None, "ja"),
+            "ワープポイント"
+        );
+        let wp = NavPin {
+            id: "wp_1".to_owned(),
+            name: "Điểm dẫn hướng".to_owned(),
+            stop_kind: Some("waypoint".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_localized_pin_name(&wp, None, "ja"), "経路ポイント");
+
+        // 5. Custom non-numeric pin distinct from category is preserved.
+        let custom = NavPin {
+            id: "sp".to_owned(),
+            name: "Rương Phía Bắc".to_owned(),
+            category: "Chest".to_owned(),
+            label_id: Some(42),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_localized_pin_name(&custom, Some("タイムトライアル"), "ja"),
+            "Rương Phía Bắc"
+        );
     }
 }

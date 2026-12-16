@@ -22,6 +22,7 @@ use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::{
     FloorResolver, InitialNavControllerState, NavPin, NavigationController, RouteSectionStepResult,
+    resolve_localized_pin_name,
 };
 use gh_core::paths::AppPaths;
 use gh_core::protocol::format_hotkey_display_name;
@@ -96,6 +97,7 @@ pub const REPLAY_DISPATCHABLE_HOTKEYS: &[&str] = &[
     "radar_toggle",
     "route_prev",
     "route_next",
+    "route_stop",
 ];
 
 pub fn is_replay_dispatchable_hotkey(action: &str) -> bool {
@@ -162,6 +164,7 @@ pub fn dispatch_hotkey_action(state: &Arc<AppState>, action: &str) {
         "radar_toggle" => state.handle_radar_toggle_hotkey(),
         "route_prev" => state.handle_route_prev_hotkey(),
         "route_next" => state.handle_route_next_hotkey(),
+        "route_stop" => state.handle_route_stop_hotkey(),
         _ => {}
     }
 }
@@ -497,6 +500,7 @@ pub fn get_hotkey_field(cfg: &AppConfig, action: &str) -> String {
         "radar_toggle" => cfg.hotkey_radar_toggle.clone(),
         "route_prev" => cfg.hotkey_route_prev.clone(),
         "route_next" => cfg.hotkey_route_next.clone(),
+        "route_stop" => cfg.hotkey_route_stop.clone(),
         _ => String::new(),
     }
 }
@@ -525,6 +529,7 @@ pub fn set_hotkey_field(cfg: &mut AppConfig, action: &str, new_hk: &str) -> bool
         "radar_toggle" => cfg.hotkey_radar_toggle = norm,
         "route_prev" => cfg.hotkey_route_prev = norm,
         "route_next" => cfg.hotkey_route_next = norm,
+        "route_stop" => cfg.hotkey_route_stop = norm,
         _ => return false,
     }
     true
@@ -1098,57 +1103,64 @@ impl AppState {
         }
 
         let lang = get_language();
-        {
+        let (cur_target_pin, target_locked, nearby_pins) = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-            let cur_target = nav
-                .current_target()
-                .map(NavPin::to_wire_json)
-                .unwrap_or(Value::Null);
+            let cur_target_pin = nav.current_target().cloned();
             let target_locked = nav.locked_target_pin().is_some();
-            payload.insert("target_pin".to_owned(), cur_target);
-            payload.insert("target_locked".to_owned(), Value::Bool(target_locked));
             let excluded = nav.excluded_ids();
-            let nearby: Vec<Value> = nav
+            let nearby_pins: Vec<NavPin> = nav
                 .pins()
                 .into_iter()
                 .filter(|p| !excluded.contains(&p.id))
                 .take(25)
-                .map(|p| {
-                    let pin_fname = if p.is_underground
-                        && let Some(fid) = p
-                            .floor_id
-                            .as_deref()
-                            .and_then(|s| s.trim().parse::<i32>().ok())
-                            .filter(|&f| f > 0)
-                    {
-                        self.localize_floor(
-                            p.map_id,
-                            Some(fid),
-                            p.floor_name_str(),
-                            None,
-                            true,
-                            &lang,
-                        )
-                        .short
-                    } else {
-                        p.floor_name_str().to_owned()
-                    };
-                    json!({
-                        "id": p.id,
-                        "name": p.name,
-                        "category": p.category,
-                        "lat": p.lat,
-                        "lng": p.lng,
-                        "map_id": p.map_id,
-                        "label_id": p.label_id,
-                        "floor_id": p.floor_id,
-                        "floor_name": pin_fname,
-                        "is_underground": p.is_underground,
-                    })
-                })
+                .cloned()
                 .collect();
-            payload.insert("nearby_pins".to_owned(), Value::Array(nearby));
-        }
+            (cur_target_pin, target_locked, nearby_pins)
+        };
+        let cur_target = cur_target_pin
+            .as_ref()
+            .map(|p| self.localized_pin_for_wire(p, &lang).to_wire_json())
+            .unwrap_or(Value::Null);
+        payload.insert("target_pin".to_owned(), cur_target);
+        payload.insert("target_locked".to_owned(), Value::Bool(target_locked));
+        let nearby: Vec<Value> = nearby_pins
+            .into_iter()
+            .map(|p| {
+                let pin_fname = if p.is_underground
+                    && let Some(fid) = p
+                        .floor_id
+                        .as_deref()
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .filter(|&f| f > 0)
+                {
+                    self.localize_floor(
+                        p.map_id,
+                        Some(fid),
+                        p.floor_name_str(),
+                        None,
+                        true,
+                        &lang,
+                    )
+                    .short
+                } else {
+                    p.floor_name_str().to_owned()
+                };
+                let loc_pin = self.localized_pin_for_wire(&p, &lang);
+                json!({
+                    "id": loc_pin.id,
+                    "name": loc_pin.name,
+                    "category": loc_pin.category,
+                    "lat": loc_pin.lat,
+                    "lng": loc_pin.lng,
+                    "map_id": loc_pin.map_id,
+                    "label_id": loc_pin.label_id,
+                    "floor_id": loc_pin.floor_id,
+                    "floor_name": pin_fname,
+                    "is_underground": loc_pin.is_underground,
+                })
+            })
+            .collect();
+        payload.insert("nearby_pins".to_owned(), Value::Array(nearby));
 
         payload.insert(
             "anchor_seq".to_owned(),
@@ -1394,7 +1406,7 @@ impl AppState {
                     let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
                     nav.lock_target_pin(pin)
                 };
-                let disp = locked.display_name();
+                let disp = self.resolve_pin_display_name(&locked, &get_language());
                 self.nav_flash("hud.flash.locked_target", HudPalette::Info, 2.8, &[("name", &disp)]);
                 self.broadcast_target_lock_state();
                 self.push_lan_snapshot(false);
@@ -2552,7 +2564,9 @@ impl AppState {
         }
         let (doc, active, done) = {
             let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pin) = nav.locked_target_pin().cloned() {
+            if let Some(mut pin) = nav.locked_target_pin().cloned() {
+                drop(nav);
+                pin.name = self.resolve_pin_display_name(&pin, lang);
                 let mname = self.localized_map_name(pin.map_id, "", lang);
                 let sdoc = build_single_pin_route_doc(&self.maps_db, &pin, &mname);
                 let sdone = vec![vec![false; sdoc.sections.first().map_or(0, |s| s.stops.len())]];
@@ -2602,7 +2616,9 @@ impl AppState {
         }
         let (doc, active) = {
             let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pin) = nav.locked_target_pin().cloned() {
+            if let Some(mut pin) = nav.locked_target_pin().cloned() {
+                drop(nav);
+                pin.name = self.resolve_pin_display_name(&pin, lang);
                 let mname = self.localized_map_name(pin.map_id, "", lang);
                 (build_single_pin_route_doc(&self.maps_db, &pin, &mname), 0usize)
             } else {
@@ -2631,6 +2647,30 @@ impl AppState {
             raw
         };
         HoYoLABLabelCatalog::get_map_name(map_id, Some(lang), raw)
+    }
+
+    pub fn resolve_pin_display_name(&self, pin: &NavPin, lang: &str) -> String {
+        let localized = pin
+            .label_id
+            .and_then(|v| i32::try_from(v).ok())
+            .and_then(|lid| self.label_catalog.get_label(pin.map_id, Some(lid), Some(lang)));
+        resolve_localized_pin_name(pin, localized.as_deref(), lang)
+    }
+
+    pub fn localized_pin_for_wire(&self, pin: &NavPin, lang: &str) -> NavPin {
+        let localized = pin
+            .label_id
+            .and_then(|v| i32::try_from(v).ok())
+            .and_then(|lid| self.label_catalog.get_label(pin.map_id, Some(lid), Some(lang)));
+        let mut out = pin.clone();
+        out.name = resolve_localized_pin_name(pin, localized.as_deref(), lang);
+        if let Some(cat) = localized
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            out.category = cat;
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3194,7 +3234,7 @@ impl AppState {
                 "floor_id": pin.floor_id,
                 "is_underground": pin.is_underground,
                 "is_route_stop": pin.stop_kind.is_some(),
-                "name": pin.display_name(),
+                "name": self.resolve_pin_display_name(pin, &get_language()),
             }),
             false,
             false,
@@ -3203,12 +3243,16 @@ impl AppState {
     }
 
     pub fn broadcast_target_lock_state(&self) {
-        let locked_val = self
+        let locked_pin = self
             .nav_controller
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .locked_target_pin()
-            .map(NavPin::to_wire_json);
+            .cloned();
+        let lang = get_language();
+        let locked_val = locked_pin
+            .as_ref()
+            .map(|p| self.localized_pin_for_wire(p, &lang).to_wire_json());
         self.server.broadcast(
             json!({
                 "type": "TARGET_LOCK_UPDATED",
@@ -3220,17 +3264,28 @@ impl AppState {
     }
 
     pub fn active_target_wire_json(&self) -> Value {
-        let nav = self
-            .nav_controller
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(pin) = nav.current_target_peek().cloned() else {
-            return Value::Null;
+        let (pin, is_locked, is_route_stop, accent) = {
+            let nav = self
+                .nav_controller
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(pin) = nav.current_target_peek().cloned() else {
+                return Value::Null;
+            };
+            let is_locked = nav
+                .locked_target_pin()
+                .is_some_and(|locked| locked.id == pin.id);
+            let is_route_stop = pin.stop_kind.is_some();
+            let accent: Option<String> = if is_route_stop {
+                nav.active_route_doc()
+                    .filter(|(doc, _)| doc.map_id == pin.map_id)
+                    .and_then(|(doc, sec_idx)| doc.sections.get(sec_idx))
+                    .map(|sec| sec.color.clone())
+            } else {
+                None
+            };
+            (pin, is_locked, is_route_stop, accent)
         };
-        let is_locked = nav
-            .locked_target_pin()
-            .is_some_and(|locked| locked.id == pin.id);
-        let is_route_stop = pin.stop_kind.is_some();
         let mode = if is_locked {
             "locked"
         } else if is_route_stop {
@@ -3238,15 +3293,8 @@ impl AppState {
         } else {
             "auto"
         };
-        let accent: Option<String> = if is_route_stop {
-            nav.active_route_doc()
-                .filter(|(doc, _)| doc.map_id == pin.map_id)
-                .and_then(|(doc, sec_idx)| doc.sections.get(sec_idx))
-                .map(|sec| sec.color.clone())
-        } else {
-            None
-        };
-        let mut val = pin.to_wire_json();
+        let lang = get_language();
+        let mut val = self.localized_pin_for_wire(&pin, &lang).to_wire_json();
         if let Value::Object(ref mut m) = val {
             m.insert("is_locked".to_owned(), Value::Bool(is_locked));
             m.insert("is_route_stop".to_owned(), Value::Bool(is_route_stop));
@@ -3264,12 +3312,13 @@ impl AppState {
         let sig = match target_val.as_object() {
             Some(obj) => {
                 let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = obj.get("name").and_then(Value::as_str).unwrap_or("");
                 let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("auto");
                 let map_id = obj.get("map_id").and_then(Value::as_i64).unwrap_or(2);
                 let lat = obj.get("lat").and_then(Value::as_f64).unwrap_or(0.0);
                 let lng = obj.get("lng").and_then(Value::as_f64).unwrap_or(0.0);
                 let accent = obj.get("accent").and_then(Value::as_str).unwrap_or("");
-                format!("{id}|{mode}|{map_id}|{lat:.2}|{lng:.2}|{accent}")
+                format!("{id}|{name}|{mode}|{map_id}|{lat:.2}|{lng:.2}|{accent}")
             }
             None => String::new(),
         };
@@ -3660,14 +3709,7 @@ impl AppState {
             .map(|i| i as i32)
             .unwrap_or(2);
 
-        if !offline_gate {
-            self.label_catalog.prefetch(cur_map_id, Some(&resolved));
-            self.prefetch_map_locales_for_lang(&resolved);
-        }
-        self.refresh_last_sync_localization(&resolved);
-        self.nav_hud.set_language(Some(&resolved));
-
-        let cur_target = {
+        let (cur_target, route_map_id) = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
             let cur_id = nav.current_target().map(|p| p.id.clone());
             if let Some(ref pid) = cur_id
@@ -3675,8 +3717,31 @@ impl AppState {
             {
                 pin.description.clear();
             }
-            nav.current_target().cloned()
+            let r_mid = nav.active_route_doc().map(|(d, _)| d.map_id);
+            (nav.current_target().cloned(), r_mid)
         };
+        if !offline_gate {
+            self.label_catalog.prefetch(cur_map_id, Some(&resolved));
+            if let Some(ref tgt) = cur_target
+                && tgt.map_id != cur_map_id
+            {
+                self.label_catalog.prefetch(tgt.map_id, Some(&resolved));
+            }
+            if let Some(rmid) = route_map_id
+                && rmid != cur_map_id
+            {
+                self.label_catalog.prefetch(rmid, Some(&resolved));
+            }
+            self.prefetch_map_locales_for_lang(&resolved);
+        }
+        self.refresh_last_sync_localization(&resolved);
+        self.nav_hud.set_hotkey_labels(
+            Some(&self.hotkey_mgr.get_display_name("nav_mark")),
+            Some(&self.hotkey_mgr.get_display_name("nav_guide")),
+            Some(&self.hotkey_mgr.get_display_name("nav_layout")),
+        );
+        self.nav_hud.set_language(Some(&resolved));
+
         if let Some(ref tgt) = cur_target
             && !offline_gate
         {
@@ -3692,6 +3757,8 @@ impl AppState {
             tray.set_language(Some(&resolved));
         }
         self.refresh_tray_state();
+        self.push_lan_snapshot(true);
+        self.broadcast_active_target_state(false);
 
         Ok(json!({
             "language": raw,
@@ -4395,7 +4462,7 @@ impl AppState {
             self.broadcast_target_lock_state();
         }
 
-        let name = target.display_name().to_owned();
+        let name = self.resolve_pin_display_name(&target, &get_language());
         if self.broadcast_nav_mark(&target, "mark") {
             let undo_hk = self.hotkey_mgr.get_display_name("nav_undo");
             self.nav_flash(
@@ -4456,9 +4523,10 @@ impl AppState {
                 .as_ref()
                 .is_some_and(|pin| self.broadcast_nav_mark(pin, "unmark"));
         }
+        let lang = get_language();
         let display = pin_opt
             .as_ref()
-            .map(|p| p.display_name().to_owned())
+            .map(|p| self.resolve_pin_display_name(p, &lang))
             .unwrap_or(pin_id);
         if action == "collected" && !web_synced {
             self.nav_flash("hud.flash.web_unmark_failed", HudPalette::Warning, 3.5, &[]);
@@ -4573,13 +4641,16 @@ impl AppState {
         if !self.engine_active.load(Ordering::Acquire) {
             return;
         }
-        let (picked, locked, lock_changed) = {
+        let (picked_pin, locked, lock_changed) = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
             let had_lock = nav.locked_target_pin().map(|p| p.id.clone());
-            let picked = nav.lock_or_cycle_target().map(|p| p.display_name().to_owned());
+            let picked_pin = nav.lock_or_cycle_target();
             let has_lock = nav.locked_target_pin().map(|p| p.id.clone());
-            (picked, has_lock.is_some(), had_lock != has_lock)
+            (picked_pin, has_lock.is_some(), had_lock != has_lock)
         };
+        let picked = picked_pin
+            .as_ref()
+            .map(|p| self.resolve_pin_display_name(p, &get_language()));
         if lock_changed {
             self.broadcast_target_lock_state();
             self.push_lan_snapshot(true);
@@ -4627,7 +4698,7 @@ impl AppState {
         match res {
             gh_core::nav_controller::DetourLockResult::Locked(pin)
             | gh_core::nav_controller::DetourLockResult::Cycled(pin) => {
-                let name = pin.display_name().to_owned();
+                let name = self.resolve_pin_display_name(&pin, &get_language());
                 self.nav_flash(
                     "hud.flash.detour_locked",
                     HudPalette::Info,
@@ -4651,6 +4722,79 @@ impl AppState {
 
     pub fn handle_route_next_hotkey(self: &Arc<Self>) {
         self.handle_route_section_step_hotkey(1);
+    }
+
+    /// Stops/clears the active route without clearing collected pin history, broadcasting
+    /// `ROUTE_UPDATED(active=false)` so overlays, Radar, LAN, and web tabs update immediately.
+    pub fn handle_route_stop_hotkey(&self) {
+        if !self.engine_active.load(Ordering::Acquire) {
+            return;
+        }
+        let nav_hud_enabled = self
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .nav_hud_enabled;
+        let mmap_open = self
+            .state_machine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            != MapState::Closed;
+        let show_toast_feedback = !nav_hud_enabled || mmap_open;
+        let game_rect = self
+            .game_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rect;
+
+        let (was_active, lock_cleared, st) = {
+            let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            if !nav.is_route_mode() {
+                (false, false, Value::Null)
+            } else {
+                let lc = nav.clear_target_lock();
+                nav.clear_route_document();
+                let status = nav.route_status_json();
+                (true, lc, status)
+            }
+        };
+        if !was_active {
+            self.nav_flash("hud.flash.route_none", HudPalette::Warning, 2.2, &[]);
+            if show_toast_feedback {
+                self.hud_toast.show_toast(
+                    &t("hud.flash.route_none", &[]),
+                    "",
+                    ToastKind::Warning,
+                    2200,
+                    game_rect,
+                );
+            }
+            return;
+        }
+
+        self.mmap_overlay.hide();
+        {
+            let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+            rs.legs.clear();
+            rs.last_route = None;
+            rs.active_library_filename = None;
+            rs.active_route_key = None;
+        }
+        if lock_cleared {
+            self.broadcast_target_lock_state();
+        }
+        self.persist_active_route_state();
+        self.push_route_state_update(&st);
+        self.audio.play("info", false);
+
+        let msg = t("hud.flash.route_stopped", &[]);
+        self.nav_hud.flash(&msg, HudPalette::Info, 2.6);
+        if show_toast_feedback {
+            self.hud_toast
+                .show_toast(&msg, "", ToastKind::Info, 2200, game_rect);
+        }
+        self.record_diag_event("route_stop_hotkey", "cleared");
     }
 
     fn handle_route_section_step_hotkey(self: &Arc<Self>, delta: isize) {
@@ -7734,6 +7878,27 @@ mod tests {
         }
         assert!(saw_sec0, "expected ROUTE_UPDATED(active_section=0)");
 
+        // 6. route_stop clears active route, emits ROUTE_UPDATED(active=false), and handles no-route cleanly.
+        state.handle_route_stop_hotkey();
+        assert!(!state.has_active_route_doc());
+        assert!(!state.nav_controller.lock().unwrap().is_route_mode());
+        let mut saw_stopped = false;
+        for _ in 0..8 {
+            let ev = http_get_json(port, &format!("/poll?since={cur_seq}")).await;
+            let next_s = ev["_seq"].as_u64().unwrap_or(cur_seq);
+            if next_s > cur_seq {
+                cur_seq = next_s;
+            }
+            if ev["type"].as_str() == Some("ROUTE_UPDATED") && ev["active"] == json!(false) {
+                saw_stopped = true;
+                break;
+            }
+        }
+        assert!(saw_stopped, "expected ROUTE_UPDATED(active=false) from route_stop");
+        // Calling again when no active route must stay harmless without panicking.
+        state.handle_route_stop_hotkey();
+        assert!(!state.has_active_route_doc());
+
         state.server.stop().await;
         state.nav_hud.close();
         state.hud_toast.close();
@@ -8168,6 +8333,93 @@ mod tests {
         state2.guide_fetcher.stop();
         state2.audio.close();
         state2.capturer.close();
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ja_language_localizes_pin_names_in_mmap_fallback_and_wire_payloads() {
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_ja_pin_loc_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = make_test_state_with_db(&root, None, None, None);
+        let catalog = HoYoLABLabelCatalog::with_config(gh_net::pin_guide::LabelCatalogConfig {
+            fetch_json: Some(Arc::new(|url| {
+                let name18 = if url.contains("lang=ja-jp") {
+                    "精巧な宝箱"
+                } else {
+                    "Rương Cao Cấp"
+                };
+                Ok(json!({
+                    "retcode": 0,
+                    "data": {
+                        "tree": [{
+                            "id": 1,
+                            "name": "Root",
+                            "children": [{ "id": 18, "name": name18 }]
+                        }]
+                    }
+                }))
+            })),
+            ..Default::default()
+        });
+        catalog.fetch_sync(2, Some("ja")).expect("seed ja labels");
+        Arc::get_mut(&mut state).expect("unique Arc").label_catalog = catalog;
+        let _ = set_language(Some("ja"), None);
+
+        let vi_pin = NavPin {
+            id: "106195".to_owned(),
+            map_id: 2,
+            lat: -4601.0,
+            lng: -8206.0,
+            name: "Rương Cao Cấp".to_owned(),
+            category: "18".to_owned(),
+            label_id: Some(18),
+            ..Default::default()
+        };
+        assert_eq!(state.resolve_pin_display_name(&vi_pin, "ja"), "精巧な宝箱");
+
+        {
+            let mut nav = state.nav_controller.lock().unwrap();
+            nav.lock_target_pin(vi_pin.clone());
+        }
+
+        let wire = state.active_target_wire_json();
+        assert_eq!(wire["name"], "精巧な宝箱");
+        assert_eq!(wire["category"], "精巧な宝箱");
+
+        let fb = state
+            .build_mmap_fallback_scene(
+                RectI32 {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                MMapOverlayMode::Full,
+                "ja",
+                false,
+            )
+            .expect("mmap fallback scene");
+        assert!(
+            fb.banner
+                .as_ref()
+                .is_some_and(|(title, _)| title.contains("精巧な宝箱")),
+            "expected JA banner title containing 精巧な宝箱, got {:?}",
+            fb.banner
+        );
+
+        let lan = state.build_lan_state_payload();
+        assert_eq!(lan["target_pin"]["name"], "精巧な宝箱");
 
         state.nav_hud.close();
         state.hud_toast.close();

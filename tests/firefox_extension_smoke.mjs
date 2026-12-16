@@ -288,7 +288,7 @@ async function run() {
       };
 
       const setLang = async (want) => {
-        if (langBtn.dataset.lang !== want) {
+        for (let i = 0; i < 4 && langBtn.dataset.lang !== want; i += 1) {
           langBtn.click();
           await sleep(180);
         }
@@ -380,7 +380,7 @@ async function run() {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       return (async () => {
         const langBtn = document.getElementById('btn-lang-toggle');
-        if (langBtn.dataset.lang !== 'vi') {
+        for (let i = 0; i < 4 && langBtn.dataset.lang !== 'vi'; i += 1) {
           langBtn.click();
           await sleep(160);
         }

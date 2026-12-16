@@ -106,10 +106,10 @@ impl TrayState {
 
     pub const fn default_tooltip(self) -> &'static str {
         match self {
-            Self::Connected => "Genshin Helper v5.0 — Đang kết nối Web Map",
-            Self::Idle => "Genshin Helper v5.0 — Đang chạy (Chờ mở HoYoLAB Map)",
-            Self::Paused => "Genshin Helper v5.0 — Tạm dừng (Standby 0% CPU)",
-            Self::Offline => "Genshin Helper v5.0 — Offline",
+            Self::Connected => "Genshin Helper — Connected to Web Map",
+            Self::Idle => "Genshin Helper — Running (Waiting for HoYoLAB Map)",
+            Self::Paused => "Genshin Helper — Paused (Standby 0% CPU)",
+            Self::Offline => "Genshin Helper — Offline",
         }
     }
 }
@@ -503,14 +503,10 @@ impl TrayShared {
 
         let mut items = Vec::new();
         if session_rec_active {
-            let stop_label = if lang.as_deref() == Some("en") {
-                "⏹ Stop Session Recording"
-            } else {
-                "⏹ Dừng ghi phiên (Stop Recording)"
-            };
+            let stop_label = t_lang("tray.menu.stop_session_rec", lang.as_deref(), &[]);
             items.push(TrayMenuItem {
                 cmd_id: ID_STOP_SESSION_REC,
-                label: stop_label.to_owned(),
+                label: stop_label,
                 is_separator: false,
             });
             items.push(TrayMenuItem {

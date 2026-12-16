@@ -1953,6 +1953,7 @@ impl DiagnosticManager {
             "hotkey_radar_toggle": cfg_snap.hotkey_radar_toggle,
             "hotkey_route_prev": cfg_snap.hotkey_route_prev,
             "hotkey_route_next": cfg_snap.hotkey_route_next,
+            "hotkey_route_stop": cfg_snap.hotkey_route_stop,
             "hotkey_nav_detour": cfg_snap.hotkey_nav_detour,
             "route_auto_detour_nearby": cfg_snap.route_auto_detour_nearby,
             "hotkey_suppress_conflicts": cfg_snap.hotkey_suppress_conflicts,
@@ -2736,6 +2737,7 @@ mod tests {
             "hotkey_nav_unlock",
             "hotkey_route_prev",
             "hotkey_route_next",
+            "hotkey_route_stop",
             "hotkey_nav_detour",
         ] {
             assert!(

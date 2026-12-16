@@ -367,6 +367,7 @@ mod tests {
             "radar_toggle",
             "route_prev",
             "route_next",
+            "route_stop",
             "nav_detour",
         ] {
             assert!(

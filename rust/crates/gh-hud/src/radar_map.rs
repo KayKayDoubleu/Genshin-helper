@@ -3387,13 +3387,13 @@ fn draw_floor_vertical_badge(
     } else {
         (sx + 13.0 * u, head_cy - 12.2 * u)
     };
-    let badge_r = (5.6 * u).max(4.8);
-    let a_bg = (242.0 * eff_op).round() as u8;
+    let badge_r = (6.6 * u).max(5.8);
+    let a_bg = (245.0 * eff_op).round() as u8;
     let a_fg = (255.0 * eff_op).round() as u8;
     let [r, g, b] = match rel {
-        FloorVerticalRel::Above => [125, 211, 252],
-        FloorVerticalRel::Below => [251, 146, 60],
-        FloorVerticalRel::Different => [203, 213, 225],
+        FloorVerticalRel::Above => [74, 222, 128],
+        FloorVerticalRel::Below => [248, 113, 113],
+        FloorVerticalRel::Different => [251, 191, 36],
     };
 
     if let Some(circle) = PathBuilder::from_circle(badge_cx, badge_cy, badge_r) {
@@ -3401,7 +3401,7 @@ fn draw_floor_vertical_badge(
             anti_alias: true,
             ..Default::default()
         };
-        bg_p.set_color_rgba8(20, 24, 34, a_bg);
+        bg_p.set_color_rgba8(10, 14, 24, a_bg);
         pm.fill_path(&circle, &bg_p, FillRule::Winding, Transform::identity(), mask);
 
         let mut rim_p = Paint {
@@ -3410,7 +3410,7 @@ fn draw_floor_vertical_badge(
         };
         rim_p.set_color_rgba8(r, g, b, a_fg);
         let st = Stroke {
-            width: (1.25 * u).max(1.0),
+            width: (1.35 * u).max(1.1),
             ..Stroke::default()
         };
         pm.stroke_path(&circle, &rim_p, &st, Transform::identity(), mask);
@@ -3432,31 +3432,34 @@ fn draw_floor_vertical_badge(
         }
     };
 
+    let half_w = (badge_r * 0.60).max(3.2);
+    let tip_dy = (badge_r * 0.56).max(3.0);
+    let base_dy = (badge_r * 0.40).max(2.2);
     match rel {
         FloorVerticalRel::Above => {
             fill_tri(
-                (badge_cx, badge_cy - badge_r * 0.50),
-                (badge_cx + badge_r * 0.48, badge_cy + badge_r * 0.34),
-                (badge_cx - badge_r * 0.48, badge_cy + badge_r * 0.34),
+                (badge_cx, badge_cy - tip_dy),
+                (badge_cx + half_w, badge_cy + base_dy),
+                (badge_cx - half_w, badge_cy + base_dy),
             );
         }
         FloorVerticalRel::Below => {
             fill_tri(
-                (badge_cx, badge_cy + badge_r * 0.50),
-                (badge_cx + badge_r * 0.48, badge_cy - badge_r * 0.34),
-                (badge_cx - badge_r * 0.48, badge_cy - badge_r * 0.34),
+                (badge_cx, badge_cy + tip_dy),
+                (badge_cx + half_w, badge_cy - base_dy),
+                (badge_cx - half_w, badge_cy - base_dy),
             );
         }
         FloorVerticalRel::Different => {
             fill_tri(
-                (badge_cx, badge_cy - badge_r * 0.58),
-                (badge_cx + badge_r * 0.38, badge_cy - badge_r * 0.10),
-                (badge_cx - badge_r * 0.38, badge_cy - badge_r * 0.10),
+                (badge_cx, badge_cy - badge_r * 0.60),
+                (badge_cx + badge_r * 0.44, badge_cy - badge_r * 0.08),
+                (badge_cx - badge_r * 0.44, badge_cy - badge_r * 0.08),
             );
             fill_tri(
-                (badge_cx, badge_cy + badge_r * 0.58),
-                (badge_cx + badge_r * 0.38, badge_cy + badge_r * 0.10),
-                (badge_cx - badge_r * 0.38, badge_cy + badge_r * 0.10),
+                (badge_cx, badge_cy + badge_r * 0.60),
+                (badge_cx + badge_r * 0.44, badge_cy + badge_r * 0.08),
+                (badge_cx - badge_r * 0.44, badge_cy + badge_r * 0.08),
             );
         }
     }
@@ -5669,7 +5672,7 @@ mod tests {
             }
             n
         };
-        let is_sky_cyan = |px: &[u8]| px[0] >= 90 && px[0] <= 150 && px[1] >= 175 && px[2] >= 210 && px[3] > 200;
+        let is_emerald = |px: &[u8]| (px[1] as u16) > (px[0] as u16 + 70) && (px[1] as u16) > (px[2] as u16 + 40) && px[1] >= 180 && px[3] > 200;
         let is_coral = |px: &[u8]| (px[0] as u16) > (px[2] as u16 + 85) && (px[0] as u16) > (px[1] as u16 + 45) && px[0] >= 140 && px[3] > 200;
         let is_gold = |px: &[u8]| px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200;
 
@@ -5687,9 +5690,9 @@ mod tests {
         let tr_y0 = (px_y - 36.0).floor() as i32;
         let tr_y1 = (px_y - 12.0).ceil() as i32;
 
-        let above_cyan = count_color(&rgba_above, is_sky_cyan, tr_x0, tr_x1, tr_y0, tr_y1);
-        let same_cyan = count_color(&rgba_same, is_sky_cyan, tr_x0, tr_x1, tr_y0, tr_y1);
-        assert!(above_cyan > same_cyan + 12, "above badge cyan={above_cyan} vs same={same_cyan}");
+        let above_emerald = count_color(&rgba_above, is_emerald, tr_x0, tr_x1, tr_y0, tr_y1);
+        let same_emerald = count_color(&rgba_same, is_emerald, tr_x0, tr_x1, tr_y0, tr_y1);
+        assert!(above_emerald > same_emerald + 12, "above badge emerald={above_emerald} vs same={same_emerald}");
 
         let below_coral = count_color(&rgba_below, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);
         let same_coral = count_color(&rgba_same, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);

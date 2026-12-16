@@ -880,7 +880,7 @@
     const local = await readLocalSnapshots();
     let backend = [];
     if (engineOnline) {
-      const res = await apiRequest('/cross_map_import_history', 'GET');
+      const res = await apiRequest('/cross_map_import_history', 'POST', { action: 'list' });
       if (res && res.ok && res.data && Array.isArray(res.data.snapshots)) {
         backend = res.data.snapshots;
       }

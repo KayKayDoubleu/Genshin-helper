@@ -475,6 +475,14 @@ impl ServerCallbacks for AppServerCallbacks {
                 Value::String(self.state.hotkey_mgr.get_display_name("route_next")),
             );
             m.insert(
+                "hotkey_route_stop".into(),
+                Value::String(cfg.hotkey_route_stop.clone()),
+            );
+            m.insert(
+                "display_name_route_stop".into(),
+                Value::String(self.state.hotkey_mgr.get_display_name("route_stop")),
+            );
+            m.insert(
                 "hotkey_nav_detour".into(),
                 Value::String(cfg.hotkey_nav_detour.clone()),
             );
@@ -566,7 +574,19 @@ impl ServerCallbacks for AppServerCallbacks {
                         .unwrap_or_else(|e| e.into_inner());
                     nav.mark_local_only_collected(&pin_id);
                 }
-                let display_name = if !title_raw.is_empty() {
+                let localized_from_nav = if !pin_id.is_empty() {
+                    self.state
+                        .nav_controller
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_pin(&pin_id)
+                        .cloned()
+                } else {
+                    None
+                };
+                let display_name = if let Some(ref pin) = localized_from_nav {
+                    self.state.resolve_pin_display_name(pin, &get_language())
+                } else if !title_raw.is_empty() {
                     title_raw.clone()
                 } else {
                     pin_id.clone()
@@ -922,7 +942,9 @@ impl ServerCallbacks for AppServerCallbacks {
                 let sum = serde_json::to_value(nav.summary()).unwrap_or(Value::Null);
                 (lp, sum)
             };
-            let disp = locked_pin.display_name();
+            let lang = get_language();
+            let disp = self.state.resolve_pin_display_name(&locked_pin, &lang);
+            let target_wire = self.state.localized_pin_for_wire(&locked_pin, &lang).to_wire_json();
             self.state.nav_flash(
                 "hud.flash.locked_target",
                 gh_hud::nav_hud::HudPalette::Info,
@@ -940,7 +962,7 @@ impl ServerCallbacks for AppServerCallbacks {
             return Ok(json!({
                 "ok": true,
                 "action": "lock_target",
-                "target": locked_pin.to_wire_json(),
+                "target": target_wire,
                 "switched_to": switched_to,
                 "summary": summary,
             }));

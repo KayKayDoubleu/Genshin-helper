@@ -796,6 +796,7 @@ pub struct ViewTracker {
     history: VecDeque<(u64, Option<ViewMotion>, MotionClass)>,
     state: Option<ViewTransform>,
     anchored_this_frame: bool,
+    seeded_external: bool,
     frames_since_anchor: u32,
     weak_streak: u32,
     /// Shown transform hidden after a weak motion; one agreeing registration restores it.
@@ -831,6 +832,7 @@ impl ViewTracker {
             history: VecDeque::new(),
             state: None,
             anchored_this_frame: false,
+            seeded_external: false,
             frames_since_anchor: 0,
             weak_streak: 0,
             hidden: None,
@@ -860,6 +862,8 @@ impl ViewTracker {
         self.candidate = None;
         self.last_slider = None;
         self.last_velocity = None;
+        self.anchored_this_frame = false;
+        self.seeded_external = false;
         self.frames_since_anchor = 0;
         self.weak_streak = 0;
     }
@@ -1089,6 +1093,28 @@ impl ViewTracker {
         self.frames_since_anchor = 0;
         self.weak_streak = 0;
         self.anchored_this_frame = true;
+        self.seeded_external = false;
+    }
+
+    /// Seeds `self.state` from a successful player-arrow M-Map locate when frame registration
+    /// alone lacks >= 3 waypoints (e.g. island or sparse-waypoint regions). Returns `true` if
+    /// applied. Real [`Self::on_registration`] anchors always win over external seeds unless
+    /// `replace_external` is `true` and the current state is also externally seeded.
+    pub fn seed_external_transform(&mut self, t: ViewTransform, replace_external: bool) -> bool {
+        if !t.scale.is_finite() || t.scale <= 0.0 || !t.tx.is_finite() || !t.ty.is_finite() {
+            return false;
+        }
+        if self.state.is_some() && !(replace_external && self.seeded_external) {
+            return false;
+        }
+        self.state = Some(t);
+        self.hidden = None;
+        self.candidate = None;
+        self.frames_since_anchor = 0;
+        self.weak_streak = 0;
+        self.anchored_this_frame = true;
+        self.seeded_external = true;
+        true
     }
 
     pub fn output(&self) -> TrackerOutput {
@@ -1626,5 +1652,38 @@ mod tests {
         assert!((m_bgra.ex - m_bgr.ex).abs() < 1e-6, "{m_bgra:?} vs {m_bgr:?}");
         assert!((m_bgra.ey - m_bgr.ey).abs() < 1e-6, "{m_bgra:?} vs {m_bgr:?}");
         assert!((m_bgra.peak - m_bgr.peak).abs() < 1e-6, "{m_bgra:?} vs {m_bgr:?}");
+    }
+
+    #[test]
+    fn seed_external_transform_acquires_when_empty_and_respects_real_registration() {
+        let mut tr = ViewTracker::default();
+        assert!(!tr.seed_external_transform(
+            ViewTransform { map_id: 2, scale: 0.0, tx: 0.0, ty: 0.0 },
+            false
+        ));
+
+        let ext1 = ViewTransform { map_id: 2, scale: 0.95, tx: -12000.0, ty: 5400.0 };
+        assert!(tr.seed_external_transform(ext1, false));
+        assert_eq!(tr.output().transform, Some(ext1));
+
+        tr.on_motion(mv(10.0, -4.0, 0.9), W, H);
+        let carried = tr.output().transform.expect("carried seeded transform");
+        assert!(!tr.seed_external_transform(
+            ViewTransform { map_id: 2, scale: 0.95, tx: -9000.0, ty: 4000.0 },
+            false
+        ));
+        assert_eq!(tr.output().transform, Some(carried));
+
+        let ext2 = ViewTransform { map_id: 2, scale: 0.95, tx: -12100.0, ty: 5450.0 };
+        assert!(tr.seed_external_transform(ext2, true));
+        assert_eq!(tr.output().transform, Some(ext2));
+
+        let s0 = tr.on_motion(mv(0.0, 0.0, 0.9), W, H);
+        let r_agree = ViewRegistration {
+            scale: ext2.scale,
+            ..reg(ext2.tx, ext2.ty, 9)
+        };
+        assert_eq!(tr.on_registration(s0, &r_agree), RegistrationVerdict::Agrees);
+        assert!(!tr.seed_external_transform(ext1, true));
     }
 }

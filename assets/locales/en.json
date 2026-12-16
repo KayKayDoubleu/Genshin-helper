@@ -66,6 +66,7 @@
   "hud.flash.detour_locked": "Quick detour: {name}",
   "hud.flash.detour_none": "No nearby off-route pin",
   "hud.flash.route_reset": "Route progress reset to section 1",
+  "hud.flash.route_stopped": "Route stopped",
   "hud.flash.web_failed": "Web map could not mark it — mark it manually on HoYoLAB",
   "hud.flash.web_unmark_failed": "Web map could not unmark it — unmark it manually on HoYoLAB",
   "hud.flash.route_local_login": "Route stop done: {name} (not signed in on web map)",
@@ -143,5 +144,16 @@
   "borderless.tip": "Run the game in Borderless Windowed mode so Mini-HUD & Toasts appear smoothly over the game.",
   "hdr.warning.title": "Windows HDR / Auto-HDR Detected",
   "hdr.warning.short": "HDR active — May affect minimap recognition",
-  "diag.default_reason": "Captured successfully"
+  "diag.default_reason": "Captured successfully",
+  "hotkey.mouse.4": "Mouse 4 (Side Button)",
+  "hotkey.mouse.5": "Mouse 5 (Side Button)",
+  "hotkey.mouse.middle": "Middle Click (Wheel)",
+  "hotkey.mouse.right": "Right Click",
+  "tray.menu.stop_session_rec": "⏹ Stop Session Recording",
+  "toast.session_rec.ready_title": "Session recorder ready",
+  "toast.session_rec.ready_detail": "Press {hotkey} to start / stop",
+  "toast.session_rec.started_title": "REC started",
+  "toast.session_rec.started_detail": "Press {hotkey} or Tray to stop",
+  "toast.session_rec.stopping_title": "Stopping recording...",
+  "toast.session_rec.saved_title": "Session saved ({frames} frames, {mb} MB)"
 }

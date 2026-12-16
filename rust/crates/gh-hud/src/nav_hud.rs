@@ -2116,32 +2116,17 @@ fn resolve_texts_and_mode(
     let dist_int = eff_dist.map(|d| d.round().clamp(0.0, 999_999.0) as i32);
     let floor_tag = format_floor_tag(guidance, lang);
 
-    let mut target_name = guidance
+    let target_name = guidance
         .target
         .as_ref()
-        .map(|t| t.display_name())
+        .map(|target| {
+            let localized = label_resolver.and_then(|resolver| {
+                let lid = target.label_id.and_then(|v| i32::try_from(v).ok())?;
+                resolver(target.map_id, Some(lid), lang)
+            });
+            gh_core::nav_controller::resolve_localized_pin_name(target, localized.as_deref(), lang)
+        })
         .unwrap_or_default();
-
-    if let (Some(target), Some(resolver)) = (&guidance.target, label_resolver)
-        && let Some(label_id_i64) = target.label_id
-        && let Ok(label_id) = i32::try_from(label_id_i64)
-    {
-        let raw_name_l = target.name.trim().to_lowercase();
-        let raw_cat_l = target.category.trim().to_lowercase();
-        let is_generic = raw_name_l.is_empty()
-            || raw_cat_l.is_empty()
-            || raw_name_l == raw_cat_l
-            || raw_name_l.starts_with("pin ")
-            || raw_name_l == "điểm đánh dấu"
-            || raw_name_l == "map pin"
-            || raw_name_l == "マップピン";
-        if is_generic && let Some(localized) = resolver(target.map_id, Some(label_id), lang) {
-            let trimmed = localized.trim();
-            if !trimmed.is_empty() {
-                target_name = trimmed.to_owned();
-            }
-        }
-    }
 
     let description = guidance
         .target
@@ -6662,6 +6647,7 @@ mod tests {
         let resolver: LabelResolver = Arc::new(|_map_id, label_id, lang| match (label_id, lang) {
             (Some(42), "vi") => Some("Khiêu Chiến Hạn Giờ".to_owned()),
             (Some(42), "en") => Some("Time Trial Challenge".to_owned()),
+            (Some(42), "ja") => Some("時間制限挑戦".to_owned()),
             _ => None,
         });
         r.set_label_resolver(Some(resolver));
@@ -6732,6 +6718,66 @@ mod tests {
         )
         .unwrap();
         assert!(r.last_meta().title.starts_with("Rương Phía Bắc"));
+
+        // Numeric category string ("42"), official numeric HoYoLAB ID, and numbered route stop
+        // must all resolve to the localized JA label when lang is "ja".
+        for (pin, expected_prefix) in [
+            (
+                NavPin {
+                    id: "tt_num_cat".into(),
+                    map_id: 2,
+                    name: "Khiêu Chiến Hạn Giờ".into(),
+                    category: "42".into(),
+                    label_id: Some(42),
+                    ..Default::default()
+                },
+                "時間制限挑戦",
+            ),
+            (
+                NavPin {
+                    id: "106195".into(),
+                    map_id: 2,
+                    name: "Khiêu Chiến (Gần cây)".into(),
+                    category: "Khiêu Chiến".into(),
+                    label_id: Some(42),
+                    ..Default::default()
+                },
+                "時間制限挑戦",
+            ),
+            (
+                NavPin {
+                    id: "stop_2".into(),
+                    map_id: 2,
+                    name: "Khiêu Chiến Hạn Giờ #2".into(),
+                    category: "Khiêu Chiến Hạn Giờ".into(),
+                    label_id: Some(42),
+                    stop_kind: Some("collectible".into()),
+                    ..Default::default()
+                },
+                "時間制限挑戦 #2",
+            ),
+        ] {
+            let g_ja = NavGuidance {
+                state: NavState::Tracking,
+                target: Some(pin),
+                distance_m: 25.0,
+                target_distance_m: Some(25.0),
+                ..Default::default()
+            };
+            r.render(
+                &g_ja,
+                &NavRenderOptions {
+                    lang: Some("ja"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                r.last_meta().title.starts_with(expected_prefix),
+                "expected JA title starting with {expected_prefix:?}, got {:?}",
+                r.last_meta().title
+            );
+        }
 
         // Completed route section shows localized done state rather than "No target".
         let g_done = NavGuidance {

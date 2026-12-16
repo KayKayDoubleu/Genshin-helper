@@ -100,17 +100,38 @@
     return msg;
   }
 
+  function stripHoyolabLangParam(urlObj) {
+    for (const key of Array.from(urlObj.searchParams.keys())) {
+      if (key.toLowerCase() === 'lang') {
+        urlObj.searchParams.delete(key);
+      }
+    }
+    if (urlObj.hash && urlObj.hash.includes('?')) {
+      const qIdx = urlObj.hash.indexOf('?');
+      const fragBase = urlObj.hash.slice(0, qIdx);
+      const fragParams = new URLSearchParams(urlObj.hash.slice(qIdx + 1));
+      for (const key of Array.from(fragParams.keys())) {
+        if (key.toLowerCase() === 'lang') {
+          fragParams.delete(key);
+        }
+      }
+      const fragQs = fragParams.toString();
+      urlObj.hash = fragQs ? `${fragBase}?${fragQs}` : fragBase;
+    }
+    return urlObj.href;
+  }
+
   function safeExternalUrl(rawUrl) {
     const raw = String(rawUrl || '').trim();
     if (!raw) return '';
     try {
       const u = new URL(raw);
       if (u.protocol !== 'https:' || u.username || u.password) return '';
-      if (
-        u.href.startsWith('https://github.com/babalae/bettergi-scripts-list/')
-        || u.href.startsWith('https://act.hoyolab.com/')
-      ) {
+      if (u.href.startsWith('https://github.com/babalae/bettergi-scripts-list/')) {
         return u.href;
+      }
+      if (u.hostname.toLowerCase() === 'act.hoyolab.com' && u.href.startsWith('https://act.hoyolab.com/')) {
+        return stripHoyolabLangParam(u);
       }
       return '';
     } catch (_e) {
@@ -233,7 +254,7 @@
       activeRouteScopeBadge.hidden = !(activeRouteStatus && activeRouteStatus.is_repeatable_farm);
     }
     if (chkRouteAutoPass) {
-      let autoPass = true;
+      let autoPass = false;
       if (activeRouteStatus && typeof activeRouteStatus.auto_pass_farm === 'boolean') {
         autoPass = activeRouteStatus.auto_pass_farm;
       } else if (stRes && stRes.ok && stRes.data && typeof stRes.data.route_auto_pass_farm === 'boolean') {
@@ -1305,6 +1326,7 @@
       await window.GHI18n.setLang(next);
       window.GHI18n.applyDom(document);
       syncLangTogglePill();
+      await apiRequest('/set_language', 'POST', { language: next }).catch(() => null);
       renderSavedLibrary();
       renderBuilderPins();
       renderCommunityCatalog();

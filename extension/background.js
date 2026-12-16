@@ -1082,7 +1082,11 @@ async function fetchApi(
     }
 
     syncStatusCacheFromApi(path, res.ok, parsed);
-    setConnectionState(true);
+    if (path.startsWith('/status')) {
+      setConnectionState(res.ok);
+    } else if (res.ok || res.status !== 403) {
+      setConnectionState(true);
+    }
     return {
       ok: res.ok,
       status: res.status,
@@ -3235,6 +3239,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: 'Invalid HoYoLAB route share URL' });
       return false;
     }
+    let cleanUrl = rawUrl;
+    try {
+      const u = new URL(rawUrl);
+      for (const k of Array.from(u.searchParams.keys())) {
+        if (k.toLowerCase() === 'lang') u.searchParams.delete(k);
+      }
+      if (u.hash && u.hash.includes('?')) {
+        const qIdx = u.hash.indexOf('?');
+        const fragBase = u.hash.slice(0, qIdx);
+        const params = new URLSearchParams(u.hash.slice(qIdx + 1));
+        for (const k of Array.from(params.keys())) {
+          if (k.toLowerCase() === 'lang') params.delete(k);
+        }
+        const qs = params.toString();
+        u.hash = qs ? `${fragBase}?${qs}` : fragBase;
+      }
+      cleanUrl = u.href;
+    } catch (_) {}
     try {
       chrome.tabs.query({ url: 'https://act.hoyolab.com/*' }, (tabs) => {
         void chrome.runtime.lastError;
@@ -3245,7 +3267,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             )
           : null;
         if (mapTab && typeof mapTab.id === 'number') {
-          chrome.tabs.update(mapTab.id, { url: rawUrl, active: true }, () => {
+          chrome.tabs.update(mapTab.id, { url: cleanUrl, active: true }, () => {
             void chrome.runtime.lastError;
             if (typeof mapTab.windowId === 'number') {
               chrome.windows.update(mapTab.windowId, { focused: true }, () => { void chrome.runtime.lastError; });
@@ -3253,7 +3275,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendResponse({ ok: true, tabId: mapTab.id, updated: true });
           });
         } else {
-          chrome.tabs.create({ url: rawUrl, active: true }, (tab) => {
+          chrome.tabs.create({ url: cleanUrl, active: true }, (tab) => {
             void chrome.runtime.lastError;
             sendResponse({ ok: true, tabId: tab && tab.id ? tab.id : null, created: true });
           });

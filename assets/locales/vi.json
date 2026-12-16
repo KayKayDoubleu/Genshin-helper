@@ -66,6 +66,7 @@
   "hud.flash.detour_locked": "Rẽ nhanh: {name}",
   "hud.flash.detour_none": "Không có ghim gần ngoài tuyến",
   "hud.flash.route_reset": "Đã đặt lại tuyến về đầu chặng 1",
+  "hud.flash.route_stopped": "Đã tắt tuyến đường (Route)",
   "hud.flash.web_failed": "Web chưa ghim được — hãy ghim tay trên HoYoLAB",
   "hud.flash.web_unmark_failed": "Web chưa bỏ ghim được — hãy bỏ tay trên HoYoLAB",
   "hud.flash.route_local_login": "Đã xong điểm tuyến: {name} (chưa đăng nhập bản đồ web)",
@@ -143,5 +144,16 @@
   "borderless.tip": "Chạy game ở Borderless Windowed để Mini-HUD & Toast hiển thị mượt trên game.",
   "hdr.warning.title": "Phát hiện Windows Auto-HDR / HDR đang bật",
   "hdr.warning.short": "HDR đang bật — Có thể ảnh hưởng nhận diện minimap",
-  "diag.default_reason": "Đã chụp chẩn đoán thành công."
+  "diag.default_reason": "Đã chụp chẩn đoán thành công.",
+  "hotkey.mouse.4": "Mouse 4 (Chuột hông)",
+  "hotkey.mouse.5": "Mouse 5 (Chuột hông)",
+  "hotkey.mouse.middle": "Chuột giữa (Con lăn)",
+  "hotkey.mouse.right": "Chuột phải",
+  "tray.menu.stop_session_rec": "⏹ Dừng ghi phiên (Stop Recording)",
+  "toast.session_rec.ready_title": "Sẵn sàng quay phiên",
+  "toast.session_rec.ready_detail": "Bấm {hotkey} để bắt đầu / dừng",
+  "toast.session_rec.started_title": "Đang ghi phiên gameplay",
+  "toast.session_rec.started_detail": "Bấm {hotkey} hoặc Tray để dừng",
+  "toast.session_rec.stopping_title": "Đang dừng & lưu phiên ghi...",
+  "toast.session_rec.saved_title": "Đã lưu phiên ghi ({frames} frame, {mb} MB)"
 }

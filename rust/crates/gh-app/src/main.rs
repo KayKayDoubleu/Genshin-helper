@@ -387,6 +387,7 @@ async fn main() {
                     .clone()
             {
                 st.refresh_last_sync_localization(loaded_lang);
+                st.push_lan_snapshot(true);
             }
         })),
         ..Default::default()
@@ -712,11 +713,12 @@ async fn main() {
                             HudPalette::Success,
                             6.0,
                         );
-                        let title = if get_language() == "en" {
-                            format!("Session saved ({frames} frames, {mb:.1} MB)")
-                        } else {
-                            format!("Đã lưu phiên ghi ({frames} frame, {mb:.1} MB)")
-                        };
+                        let frames_str = frames.to_string();
+                        let mb_str = format!("{mb:.1}");
+                        let title = t(
+                            "toast.session_rec.saved_title",
+                            &[("frames", &frames_str), ("mb", &mb_str)],
+                        );
                         let sub = format!("{folder} · {hk_done}");
                         st_done.hud_toast.show_toast(
                             &title,
@@ -737,13 +739,13 @@ async fn main() {
                         {
                             tray.set_session_recording(true);
                         }
-                        let (title, sub) = if get_language() == "en" {
-                            ("REC started", format!("Press {hk_label} or Tray to stop"))
-                        } else {
-                            ("Đang ghi phiên gameplay", format!("Bấm {hk_label} hoặc Tray để dừng"))
-                        };
+                        let title = t("toast.session_rec.started_title", &[]);
+                        let sub = t(
+                            "toast.session_rec.started_detail",
+                            &[("hotkey", &hk_label)],
+                        );
                         st_rec.hud_toast.show_toast(
-                            title,
+                            &title,
                             &sub,
                             gh_hud::toast::ToastKind::Info,
                             4500,
@@ -778,13 +780,9 @@ async fn main() {
                     }
                 };
                 if let Some(srec) = active_srec {
-                    let title = if get_language() == "en" {
-                        "Stopping recording..."
-                    } else {
-                        "Đang dừng & lưu phiên ghi..."
-                    };
+                    let title = t("toast.session_rec.stopping_title", &[]);
                     st_tog.hud_toast.show_toast(
-                        title,
+                        &title,
                         "ffmpeg",
                         gh_hud::toast::ToastKind::Info,
                         3000,
@@ -929,13 +927,13 @@ async fn main() {
                 tray.set_session_recording(true);
             } else if session_rec_spec.is_some() {
                 let hk_disp = args.record_hotkey.trim().to_ascii_uppercase();
-                let (title, sub) = if get_language() == "en" {
-                    ("Session recorder ready", format!("Press {hk_disp} to start / stop"))
-                } else {
-                    ("Sẵn sàng quay phiên", format!("Bấm {hk_disp} để bắt đầu / dừng"))
-                };
+                let title = t("toast.session_rec.ready_title", &[]);
+                let sub = t(
+                    "toast.session_rec.ready_detail",
+                    &[("hotkey", &hk_disp)],
+                );
                 state.hud_toast.show_toast(
-                    title,
+                    &title,
                     &sub,
                     gh_hud::toast::ToastKind::Info,
                     5000,

@@ -375,6 +375,57 @@ pub fn normalize_hoyolab_lang(lang: &str) -> &'static str {
     }
 }
 
+fn strip_lang_from_query(query: &str) -> String {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or(pair).trim();
+            !key.eq_ignore_ascii_case("lang")
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Removes HoYoLAB's forced `&lang=zh-cn` override from recommend-path share URLs so opening a
+/// community link never switches the user's interactive map UI language.
+fn sanitize_hoyolab_route_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://act.hoyolab.com/") {
+        return trimmed.to_owned();
+    }
+    let (before_hash, hash_part) = match trimmed.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (trimmed, None),
+    };
+    let clean_before = match before_hash.split_once('?') {
+        Some((base, q)) => {
+            let sq = strip_lang_from_query(q);
+            if sq.is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}?{sq}")
+            }
+        }
+        None => before_hash.to_owned(),
+    };
+    let Some(frag) = hash_part else {
+        return clean_before;
+    };
+    let clean_frag = match frag.split_once('?') {
+        Some((f_path, fq)) => {
+            let sfq = strip_lang_from_query(fq);
+            if sfq.is_empty() {
+                f_path.to_owned()
+            } else {
+                format!("{f_path}?{sfq}")
+            }
+        }
+        None => frag.to_owned(),
+    };
+    format!("{clean_before}#{clean_frag}")
+}
+
 /// Percent-encodes UTF-8 repo paths segment-by-segment while preserving `/`.
 pub fn encode_repo_url_path(rel_path: &str) -> String {
     let mut out = String::with_capacity(rel_path.len() * 2);
@@ -1651,9 +1702,8 @@ fn fetch_hoyolab_catalog_packs_for_lang(
         let share_url_str = obj
             .get("url")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+            .map(sanitize_hoyolab_route_url)
+            .filter(|s| !s.is_empty());
         let parsed_url = share_url_str.as_deref().and_then(parse_hoyolab_route_share_url);
         let share_id = obj
             .get("share_id")
@@ -2941,9 +2991,13 @@ fn download_community_route_with_endpoints(
             }
             let mut parsed = HoYoLabRouteAdapter.parse(&resp, db)?;
             if parsed.source.share_url.is_none()
-                && let Some(su) = req.share_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(su) = req
+                    .share_url
+                    .as_deref()
+                    .map(sanitize_hoyolab_route_url)
+                    .filter(|s| !s.is_empty())
             {
-                parsed.source.share_url = Some(su.to_owned());
+                parsed.source.share_url = Some(su);
             }
             if parsed.source.path_id.is_none() && !raw_path_id.is_empty() {
                 parsed.source.path_id = Some(raw_path_id.to_owned());
@@ -3512,7 +3566,7 @@ mod tests {
                                     "path_name": "Starfell Route",
                                     "content": "Mora & Fodder * 12",
                                     "point_cnt_without_trans": 12,
-                                    "url": "https://act.hoyolab.com/ys/app/interactive-map/index.html#/map/2?share_id=sid999&share_type=path"
+                                    "url": "https://act.hoyolab.com/ys/app/interactive-map/index.html?bbs_presentation_style=no_header&utm_source=hoyolab&lang=zh-cn&bbs_theme=dark#/map/2?share_id=sid999&lang=zh-cn&share_type=path"
                                 }
                             ]
                         }
@@ -3569,6 +3623,20 @@ mod tests {
         .expect("hoyolab catalog");
         assert_eq!(cat.packs.len(), 1);
         assert_eq!(cat.packs[0].pack_id, "p123|sid999");
+        let sanitized_url = cat.packs[0].share_url.as_deref().unwrap_or("");
+        assert!(
+            !sanitized_url.to_ascii_lowercase().contains("lang="),
+            "expected lang=zh-cn stripped from share_url, got {sanitized_url}"
+        );
+        assert!(sanitized_url.contains("bbs_theme=dark"));
+        assert!(sanitized_url.contains("#/map/2?share_id=sid999&share_type=path"));
+        assert_eq!(cat.packs[0].web_url, sanitized_url);
+        assert_eq!(
+            sanitize_hoyolab_route_url(
+                "https://act.hoyolab.com/ys/app/interactive-map/index.html?lang=zh-cn#/map/2?share_id=abc"
+            ),
+            "https://act.hoyolab.com/ys/app/interactive-map/index.html#/map/2?share_id=abc"
+        );
 
         let out = download_community_route_with_endpoints(
             tmp.path(),

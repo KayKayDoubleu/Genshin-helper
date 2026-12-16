@@ -33,6 +33,7 @@ pub const DEFAULT_HOTKEY_RADAR_TOGGLE: &str = "alt+`";
 /// F5/F6 sit beside F2/F3 for one-hand reach; trigger-key suppression blocks game menus in front.
 pub const DEFAULT_HOTKEY_ROUTE_PREV: &str = "alt+f5";
 pub const DEFAULT_HOTKEY_ROUTE_NEXT: &str = "alt+f6";
+pub const DEFAULT_HOTKEY_ROUTE_STOP: &str = "alt+f7";
 pub const DEFAULT_HOTKEY_NAV_DETOUR: &str = "alt+v";
 pub const DEFAULT_RADAR_ZOOM: f64 = -0.45;
 pub const RADAR_ZOOM_MIN: f64 = -1.2;
@@ -306,6 +307,7 @@ pub struct AppConfig {
     pub hotkey_radar_toggle: String,
     pub hotkey_route_prev: String,
     pub hotkey_route_next: String,
+    pub hotkey_route_stop: String,
     pub hotkey_nav_detour: String,
     /// Schema version for hotkey default migration (`2` = Shift-free left-hand defaults).
     pub hotkey_profile_version: u32,
@@ -342,7 +344,7 @@ pub struct AppConfig {
     /// Legacy/mirror boolean kept in sync with `app_update_mode != "off"`.
     pub auto_check_app_updates: bool,
     /// Automatically mark repeatable farming route collectibles (`BetterGI` / `bgi:` stops) when
-    /// walking within ~11 m on matching floor. Never applies to HoYoLAB/AppSample 1-time pins.
+    /// walking within ~5 m on matching floor. Never applies to HoYoLAB/AppSample 1-time pins.
     pub route_auto_pass_farm: bool,
     /// Opt-in: automatically steer to an uncollected same-floor off-route pin within 15m while
     /// walking along a route (cleared back to route after marking or walking away).
@@ -370,6 +372,7 @@ impl Default for AppConfig {
             hotkey_radar_toggle: DEFAULT_HOTKEY_RADAR_TOGGLE.to_owned(),
             hotkey_route_prev: DEFAULT_HOTKEY_ROUTE_PREV.to_owned(),
             hotkey_route_next: DEFAULT_HOTKEY_ROUTE_NEXT.to_owned(),
+            hotkey_route_stop: DEFAULT_HOTKEY_ROUTE_STOP.to_owned(),
             hotkey_nav_detour: DEFAULT_HOTKEY_NAV_DETOUR.to_owned(),
             hotkey_profile_version: CURRENT_HOTKEY_PROFILE_VERSION,
             hotkey_suppress_conflicts: true,
@@ -395,7 +398,7 @@ impl Default for AppConfig {
             lan_companion_port: crate::DEFAULT_LAN_PORT,
             app_update_mode: "notify".to_owned(),
             auto_check_app_updates: true,
-            route_auto_pass_farm: true,
+            route_auto_pass_farm: false,
             route_auto_detour_nearby: false,
             gamepad: GamepadConfig::default(),
             hoyolab_sync: HoyolabSyncConfig::default(),
@@ -448,6 +451,8 @@ impl AppConfig {
             parse_string_or(map.get("hotkey_route_prev"), &cfg.hotkey_route_prev);
         cfg.hotkey_route_next =
             parse_string_or(map.get("hotkey_route_next"), &cfg.hotkey_route_next);
+        cfg.hotkey_route_stop =
+            parse_string_or(map.get("hotkey_route_stop"), &cfg.hotkey_route_stop);
         cfg.hotkey_nav_detour =
             parse_string_or(map.get("hotkey_nav_detour"), &cfg.hotkey_nav_detour);
 
@@ -607,6 +612,8 @@ impl AppConfig {
             non_empty_or(&self.hotkey_route_prev, DEFAULT_HOTKEY_ROUTE_PREV);
         self.hotkey_route_next =
             non_empty_or(&self.hotkey_route_next, DEFAULT_HOTKEY_ROUTE_NEXT);
+        self.hotkey_route_stop =
+            non_empty_or(&self.hotkey_route_stop, DEFAULT_HOTKEY_ROUTE_STOP);
         self.hotkey_nav_detour =
             non_empty_or(&self.hotkey_nav_detour, DEFAULT_HOTKEY_NAV_DETOUR);
         if self.hotkey_profile_version < CURRENT_HOTKEY_PROFILE_VERSION {
@@ -773,7 +780,7 @@ impl AppConfig {
 }
 
 /// Every hotkey binding in `cfg`, for duplicate checks.
-fn all_hotkeys(cfg: &AppConfig) -> [&str; 16] {
+fn all_hotkeys(cfg: &AppConfig) -> [&str; 17] {
     [
         &cfg.hotkey,
         &cfg.hotkey_sync,
@@ -790,6 +797,7 @@ fn all_hotkeys(cfg: &AppConfig) -> [&str; 16] {
         &cfg.hotkey_radar_toggle,
         &cfg.hotkey_route_prev,
         &cfg.hotkey_route_next,
+        &cfg.hotkey_route_stop,
         &cfg.hotkey_nav_detour,
     ]
 }
@@ -1028,7 +1036,9 @@ mod tests {
         assert_eq!(cfg.hotkey_radar_toggle, "alt+`");
         assert_eq!(cfg.hotkey_route_prev, "alt+f5");
         assert_eq!(cfg.hotkey_route_next, "alt+f6");
+        assert_eq!(cfg.hotkey_route_stop, "alt+f7");
         assert_eq!(cfg.hotkey_nav_detour, "alt+v");
+        assert!(!cfg.route_auto_pass_farm);
         assert!(!cfg.route_auto_detour_nearby);
         assert_eq!(cfg.hotkey_profile_version, CURRENT_HOTKEY_PROFILE_VERSION);
         assert_eq!(cfg.ws_port, 8765);
@@ -1100,6 +1110,7 @@ mod tests {
         assert_eq!(taken.hotkey_nav_guide, "alt+f2");
         assert_eq!(taken.hotkey_nav_unlock, "alt+f6");
         assert_eq!(taken.hotkey_nav_layout, "alt+f3");
+        assert_eq!(taken.hotkey_route_stop, "alt+f7");
 
         // Once at v3, choosing Alt+F6 again sticks.
         let v3 = AppConfig::from_json_str(

@@ -66,6 +66,7 @@
   "hud.flash.detour_locked": "寄り道ロック: {name}",
   "hud.flash.detour_none": "付近にルート外のピンがありません",
   "hud.flash.route_reset": "ルート進捗を区間1へリセットしました",
+  "hud.flash.route_stopped": "ルート案内を停止しました",
   "hud.flash.web_failed": "Webマップ側で標記できませんでした — HoYoLAB上で手動標記してください",
   "hud.flash.web_unmark_failed": "Webマップ側で標記解除できませんでした — HoYoLAB上で手動解除してください",
   "hud.flash.route_local_login": "ルート地点完了: {name} (Webマップ未ログイン)",
@@ -143,5 +144,16 @@
   "borderless.tip": "ミニHUDと通知を滑らかに表示するには、ボーダーレスウィンドウで起動してください。",
   "hdr.warning.title": "Windows HDR / Auto-HDR が有効です",
   "hdr.warning.short": "HDR有効中 — ミニマップ認識に影響する場合があります",
-  "diag.default_reason": "診断データを保存しました"
+  "diag.default_reason": "診断データを保存しました",
+  "hotkey.mouse.4": "マウス4 (サイドボタン)",
+  "hotkey.mouse.5": "マウス5 (サイドボタン)",
+  "hotkey.mouse.middle": "中クリック (ホイール)",
+  "hotkey.mouse.right": "右クリック",
+  "tray.menu.stop_session_rec": "⏹ セッション録画を停止",
+  "toast.session_rec.ready_title": "セッション録画待機中",
+  "toast.session_rec.ready_detail": "{hotkey} で開始 / 停止",
+  "toast.session_rec.started_title": "セッション録画を開始しました",
+  "toast.session_rec.started_detail": "{hotkey} またはトレイから停止",
+  "toast.session_rec.stopping_title": "録画を停止・保存しています...",
+  "toast.session_rec.saved_title": "録画を保存しました ({frames} フレーム, {mb} MB)"
 }

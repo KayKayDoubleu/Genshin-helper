@@ -40,6 +40,9 @@ pub const MMAP_GUIDE_TICK_S: f64 = 1.0 / 60.0;
 pub const MMAP_FALLBACK_DELAY: Duration = Duration::from_millis(700);
 /// A longer gap between M-Map ticks restarts that grace period (map reopened, game refocused).
 const MMAP_FALLBACK_GAP: Duration = Duration::from_millis(300);
+/// Brief non-drawer dip grace before switching an already-visible M-Map overlay to the fallback
+/// banner, eliminating black-out flicker between re-registrations.
+const MMAP_DIP_HOLD: Duration = Duration::from_millis(250);
 pub const MINIMAP_FULL_STEP_S: f64 = 0.05;
 pub const WINDOW_LOOKUP_CACHE_S: f64 = 0.25;
 pub const HDR_CLIP_STREAK_WARN: usize = 8;
@@ -255,6 +258,8 @@ pub struct LoopRuntimeState {
     gate_reject_streak: usize,
     /// `(since_s, last_s)` of the current stretch without a drawable M-Map guide scene.
     mmap_no_scene: Option<(f64, f64)>,
+    /// True once the M-Map overlay has drawn at least one scene since the map opened.
+    mmap_had_scene: bool,
     last_nav_target_id: Option<String>,
     last_nav_hud_gamepad_mode: Option<bool>,
     hdr_clip_streak: usize,
@@ -298,6 +303,11 @@ impl LoopRuntimeState {
         self.last_mm_pos_bcast_ts = None;
         self.last_mm_bcast_state = None;
         self.map_m_synced_chimed = false;
+    }
+
+    pub fn reset_mmap_overlay_state(&mut self) {
+        self.mmap_no_scene = None;
+        self.mmap_had_scene = false;
     }
 
     pub fn hide_nav_hud(&mut self, state: &AppState, emit_ui: bool) {
@@ -964,6 +974,7 @@ pub fn apply_tick_output(
             if emit_ui {
                 state.hide_radar();
             }
+            rt.reset_mmap_overlay_state();
             on_hide_mmap_overlay();
         }
         TickMode::MapM => {
@@ -979,6 +990,7 @@ pub fn apply_tick_output(
                 }
             }
             if cur_sm_state == MapState::Closed || !ctx.route_needs_mmap {
+                rt.reset_mmap_overlay_state();
                 on_hide_mmap_overlay();
             }
             if let (Some(_full_frame), Some(_step_res)) = (&tick_out.full_frame, &tick_out.step_res) {
@@ -1048,6 +1060,9 @@ pub fn apply_tick_output(
                                     });
                                 }
                                 state.apply_map_m_anchor_at(&res, tick_out.tick_ts);
+                                if let Some(engine) = state.mmap_view.as_ref() {
+                                    engine.seed_from_locate(&res, false);
+                                }
                                 summary.map_m_synced = true;
                                 summary.map_m_sync_payload = Some(payload);
                                 if let (Some(wx), Some(wy)) = (res.world_x, res.world_y) {
@@ -1128,6 +1143,9 @@ pub fn apply_tick_output(
                                         });
                                     }
                                     state.apply_map_m_anchor_at(&v_res, tick_out.tick_ts);
+                                    if let Some(engine) = state.mmap_view.as_ref() {
+                                        engine.seed_from_locate(&v_res, true);
+                                    }
                                     summary.map_m_synced = true;
                                     summary.pending_verify_corrected = true;
                                     summary.map_m_anchor =
@@ -1143,16 +1161,23 @@ pub fn apply_tick_output(
                 if cur_sm_state != MapState::Closed && ctx.route_needs_mmap && emit_ui {
                     let lang = get_language();
                     let drawer_open = tick_out.view.is_some_and(|v| v.drawer_open);
-                    let guide = tick_out
-                        .view
-                        .filter(|v| !v.drawer_open)
-                        .and_then(|v| v.transform)
-                        .and_then(|t| {
-                            state.build_mmap_guide_scene(game_rect, t, ctx.overlay_mode, &lang)
-                        });
-                    let scene = if guide.is_some() {
+                    let effective_transform = if drawer_open {
+                        None
+                    } else {
+                        tick_out
+                            .view
+                            .and_then(|v| v.transform)
+                            .or_else(|| state.mmap_view.as_ref().and_then(|e| e.current_transform()))
+                    };
+                    let guide = effective_transform.and_then(|t| {
+                        state.build_mmap_guide_scene(game_rect, t, ctx.overlay_mode, &lang)
+                    });
+                    let mut next_scene: Option<gh_hud::mmap_overlay::MMapGuideScene> = None;
+                    let mut keep_visible = false;
+                    if let Some(sc) = guide {
                         rt.mmap_no_scene = None;
-                        guide
+                        rt.mmap_had_scene = true;
+                        next_scene = Some(sc);
                     } else {
                         let now = tick_out.tick_ts;
                         let since = match rt.mmap_no_scene {
@@ -1164,17 +1189,31 @@ pub fn apply_tick_output(
                             _ => now,
                         };
                         rt.mmap_no_scene = Some((since, now));
-                        if (now - since) >= MMAP_FALLBACK_DELAY.as_secs_f64() {
-                            state.build_mmap_fallback_scene(
+                        let elapsed = (now - since).max(0.0);
+                        let show_fallback = if drawer_open {
+                            elapsed >= MMAP_FALLBACK_DELAY.as_secs_f64()
+                        } else if rt.mmap_had_scene {
+                            if elapsed < MMAP_DIP_HOLD.as_secs_f64() {
+                                keep_visible = true;
+                                false
+                            } else {
+                                true
+                            }
+                        } else {
+                            elapsed >= MMAP_FALLBACK_DELAY.as_secs_f64()
+                        };
+                        if show_fallback {
+                            next_scene = state.build_mmap_fallback_scene(
                                 game_rect,
                                 ctx.overlay_mode,
                                 &lang,
                                 drawer_open,
-                            )
-                        } else {
-                            None
+                            );
+                            rt.mmap_had_scene = next_scene.is_some();
+                        } else if !keep_visible {
+                            rt.mmap_had_scene = false;
                         }
-                    };
+                    }
                     let want_mmap_cap_vis = !ctx.session_rec_active
                         && cfg_snap.nav_hud_capture_visible
                         && tick_out.overlay_capture_safe;
@@ -1198,9 +1237,10 @@ pub fn apply_tick_output(
                         rt.last_wgc_win_status.clear();
                     }
                     state.mmap_overlay.set_capture_visible(want_mmap_cap_vis);
-                    match scene {
-                        Some(sc) => state.mmap_overlay.update(sc),
-                        None => state.mmap_overlay.hide(),
+                    if let Some(sc) = next_scene {
+                        state.mmap_overlay.update(sc);
+                    } else if !keep_visible {
+                        state.mmap_overlay.hide();
                     }
                     if let Some(line) = state.mmap_view.as_ref().and_then(|e| e.take_stats_line()) {
                         tracing::info!("{line}");
@@ -1209,6 +1249,7 @@ pub fn apply_tick_output(
             }
         }
         TickMode::Minimap | TickMode::MinimapFast => {
+            rt.reset_mmap_overlay_state();
             on_hide_mmap_overlay();
             if let Some(eff_gp) = tick_out.active_gamepad_hud
                 && rt.last_nav_hud_gamepad_mode != Some(eff_gp)
@@ -1663,7 +1704,7 @@ pub fn apply_tick_output(
                             let snap = json!({
                                 "state": guidance.state.as_str(),
                                 "target_id": tgt.map(|t| t.id.as_str()),
-                                "target_name": tgt.map(|t| t.display_name()),
+                                "target_name": tgt.map(|t| state.resolve_pin_display_name(t, &cur_lang)),
                                 "target_category": tgt.map(|t| t.category.as_str()),
                                 "target_lat": tgt.map(|t| t.lat),
                                 "target_lng": tgt.map(|t| t.lng),
@@ -1759,6 +1800,7 @@ pub fn apply_tick_output(
             }
         }
         TickMode::IdleClosed => {
+            rt.reset_mmap_overlay_state();
             on_hide_mmap_overlay();
             if emit_ui {
                 state.hide_radar();
@@ -2066,6 +2108,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             state.pause_minimap_tracker("standby");
             rt.hide_nav_hud(&state, true);
             state.hide_radar();
+            rt.reset_mmap_overlay_state();
             hide_mmap_overlay();
             hires_timer.set(false);
             reset_rate_window(
@@ -2165,6 +2208,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             state.pause_minimap_tracker("window_small");
             rt.hide_nav_hud(&state, true);
             state.hide_radar();
+            rt.reset_mmap_overlay_state();
             hide_mmap_overlay();
             reset_rate_window(
                 &mut rate_win_start,
@@ -2234,6 +2278,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             state.pause_minimap_tracker("disabled");
             rt.hide_nav_hud(&state, true);
             state.hide_radar();
+            rt.reset_mmap_overlay_state();
             hide_mmap_overlay();
             reset_rate_window(
                 &mut rate_win_start,
@@ -2268,6 +2313,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
         if !is_fg && sm_state != MapState::Settling && !rt.has_pending_verify() {
             state.pause_minimap_tracker("background");
             hires_timer.set(false);
+            rt.reset_mmap_overlay_state();
             hide_mmap_overlay();
             reset_rate_window(
                 &mut rate_win_start,
@@ -2308,6 +2354,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
                 .unwrap_or_else(|e| e.into_inner())
                 .reset();
             rt.clear_pending_verify();
+            rt.reset_mmap_overlay_state();
             hide_mmap_overlay();
         }
 
