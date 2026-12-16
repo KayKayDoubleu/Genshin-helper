@@ -73,12 +73,16 @@
   }
 
   function foldSearchText(str) {
-    return String(str || '')
+    const katakanaFolded = String(str || '')
+      .normalize('NFKC')
+      .replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+    return katakanaFolded
       .replace(/đ/g, 'd')
       .replace(/Đ/g, 'd')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
       .trim();
   }
 
@@ -362,11 +366,15 @@
   function renderSavedLibrary() {
     if (!libList) return;
     const q = foldSearchText(libSearch && libSearch.value ? libSearch.value : '');
+    const qCompact = /[\u3040-\u9FFF]/.test(q) ? q.replace(/\s+/g, '') : '';
     const filtered = savedRoutes.filter((r) => {
       if (!q) return true;
-      return foldSearchText(r.title).includes(q)
-        || foldSearchText(r.filename).includes(q)
-        || foldSearchText(r.provider).includes(q);
+      const fields = [foldSearchText(r.title), foldSearchText(r.filename), foldSearchText(r.provider)];
+      if (fields.some((f) => f.includes(q))) return true;
+      if (qCompact.length >= 2) {
+        return fields.some((f) => f.replace(/\s+/g, '').includes(qCompact));
+      }
+      return false;
     });
     if (filtered.length === 0) {
       const empty = el('div', 'empty-state');

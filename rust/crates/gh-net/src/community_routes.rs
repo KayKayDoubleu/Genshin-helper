@@ -960,18 +960,77 @@ fn resolve_bgi_item_label(
     }
 }
 
-/// Normalizes text for search: folds Latin/Vietnamese diacritics, converts Katakana to Hiragana,
-/// and turns punctuation into single spaces.
+/// Extra popular Japanese yomigana & English community nicknames for common BetterGI items/mobs/ores.
+fn bgi_item_extra_search_aliases(raw_zh: &str) -> &'static str {
+    let base = strip_item_suffix(raw_zh);
+    match base {
+        "蒲公英籽" => "たんぽぽ タンポポ",
+        "鸣草" => "なきくさ",
+        "绯樱绣球" => "さくら ひおうきゅう sakura",
+        "琉璃百合" => "るりゆり",
+        "琉璃袋" => "るりぶくろ",
+        "霓裳花" => "げいしょうか",
+        "清心" => "せいしん",
+        "绝云椒椒" => "ぜつうんのとうがらし",
+        "石珀" => "せきはく",
+        "夜泊石" => "やはくせき",
+        "塞西莉亚花" => "せしりあ",
+        "慕风蘑菇" => "むふうきのこ",
+        "风车菊" => "ふうしゃあずま",
+        "小灯草" => "こひかりそう",
+        "落落莓" => "ばるべりー",
+        "晶化骨髓" => "しょうかこつずい",
+        "天云草实" => "てんうんそう",
+        "血斛" => "ちくさ",
+        "幽灯蕈" => "ゆうとうだけ",
+        "苍晶螺" => "そうしょうら",
+        "水晶块" => "すいしょうのかたまり crystal chunk",
+        "紫晶块" => "ししょうのかたまり amethyst",
+        "萃凝晶" => "すいぎょうしょう condessence",
+        "星银矿石" => "せいぎん starsilver",
+        "铁块" | "白铁块" => "てつ しろてつ iron",
+        "丘丘人" | "丘丘人射手" | "奇怪的丘丘人" => "hili hilichurl ひるちゃーる",
+        "蕈兽" | "雷火大蕈" => "fungi fungus shroom きのこん",
+        "骗骗花" => "whopper whopperflower とりっくふらわー",
+        "野伏众" | "海乱鬼" => "nobushi kairagi handguard のぶし かいらぎ",
+        "遗迹守卫" | "遗迹机兵" | "遗迹重机" => "ruin guard automaton いせき",
+        "飘浮灵" => "specter ふらいむ",
+        "愚人众" | "债务处理人" | "冬国仕女" | "萤术士" | "愚人众特辖队" | "愚人众风役人" => {
+            "fatui ふぁでゅい"
+        }
+        _ => "",
+    }
+}
+
+fn has_cjk_or_kana(s: &str) -> bool {
+    s.chars().any(|c| c >= '\u{3040}')
+}
+
+/// Normalizes text for search: converts full-width ASCII to half-width, folds Latin/Vietnamese
+/// diacritics, converts Katakana to Hiragana, and turns punctuation (including middle dot `・`) into spaces.
 pub fn normalize_search_text(input: &str) -> String {
-    let folded = fold_latin_diacritics_to_ascii(input);
+    let hw: String = input
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\u{FF01}'..='\u{FF5E}') {
+                char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let folded = fold_latin_diacritics_to_ascii(&hw);
     let mut out = String::with_capacity(folded.len());
     let mut prev_space = true;
     for ch in folded.chars() {
-        let c = if matches!(ch, '\u{30A1}'..='\u{30F6}') {
-            char::from_u32(ch as u32 - 0x60).unwrap_or(ch)
+        let mut c = if ch.is_ascii_alphabetic() {
+            ch.to_ascii_lowercase()
         } else {
             ch
         };
+        if matches!(c, '\u{30A1}'..='\u{30F6}') {
+            c = char::from_u32(c as u32 - 0x60).unwrap_or(c);
+        }
         if c.is_alphanumeric() {
             out.push(c);
             prev_space = false;
@@ -985,11 +1044,21 @@ pub fn normalize_search_text(input: &str) -> String {
 
 fn category_search_aliases(cat: &str) -> &'static str {
     match cat {
-        "artifacts" => "tdv tdb di vat thanh di vat artifact fodder 聖遺物 せいいぶつ せいぶつ 狗粮",
-        "mora" => "mora tinh anh elite 400 2000 quai thuong モラ 精鋭 せいえい 锄地 精英 小怪",
-        "monsters" => "quai quai vat nguyen lieu monster enemy mob drop モンスター 敵 魔物 怪物 敌人",
-        "specialties" => "dac san specialty local specialty 特産 特産品 とくさん 地方特产 特产",
-        "minerals" => "khoang khoang thach quang pha le ore mineral crystal mining 鉱石 こうせき 水晶 すいしょう 矿物 矿石",
+        "artifacts" => {
+            "tdv tdb di vat thanh di vat artifact artifacts arti artis af investigation invest sparkle shiny 12h 24h exp fodder 聖遺物 聖遺物回収 せいいぶつ せいぶつ キラキラ きらきら 調査 ちょうさ 餌 えさ 狗粮"
+        }
+        "mora" => {
+            "mora tinh anh elite elites farm 400 2000 quai thuong モラ もら 精鋭 せいえい 精鋭狩り モラ狩り 雑魚 ざこ 狩り かり 锄地 精英 小怪"
+        }
+        "monsters" => {
+            "quai quai vat nguyen lieu monster monsters enemy enemies mob mobs mat mats material materials drop drops モンスター 敵 てき 魔物 まもの 素材 そざい ドロップ どろっぷ 怪物 敌人"
+        }
+        "specialties" => {
+            "dac san specialty specialties local spec 特産 特産品 とくさん とくさんひん 地方特产 特产"
+        }
+        "minerals" => {
+            "khoang khoang thach quang pha le ore ores mineral minerals chunk chunks crystal mining 鉱石 鉱石掘り こうせき 水晶 すいしょう 掘り ほり 魔晶 ましょう 矿物 矿石"
+        }
         "hoyolab" => "hoyolab recommend official de xuat 公式 おすすめ",
         _ => "",
     }
@@ -998,69 +1067,97 @@ fn category_search_aliases(cat: &str) -> &'static str {
 fn expand_query_category_hints(norm_query: &str) -> Vec<&'static str> {
     let mut cats = Vec::new();
     let padded = format!(" {norm_query} ");
-    let has_any = |needles: &[&str]| {
-        needles
-            .iter()
-            .any(|n| padded.contains(&format!(" {n} ")) || norm_query.contains(n))
-    };
-    if has_any(&[
-        "tdv",
-        "tdb",
-        "di vat",
-        "thanh di vat",
-        "artifact",
-        "fodder",
-        "聖遺物",
-        "せいいぶつ",
-        "せいぶつ",
-        "狗粮",
-    ]) {
+    let has_word = |words: &[&str]| words.iter().any(|w| padded.contains(&format!(" {w} ")));
+    let has_substr = |needles: &[&str]| needles.iter().any(|n| norm_query.contains(n));
+
+    if has_word(&["tdv", "tdb", "af", "art", "arti", "artis", "exp", "12h", "24h", "shiny"])
+        || has_substr(&[
+            "di vat",
+            "thanh di vat",
+            "artifact",
+            "fodder",
+            "invest",
+            "sparkle",
+            "聖遺物",
+            "せいいぶつ",
+            "せいぶつ",
+            "きらきら",
+            "調査",
+            "ちょうさ",
+            "餌",
+            "えさ",
+            "狗粮",
+        ])
+    {
         cats.push("artifacts");
     }
-    if has_any(&[
-        "mora",
-        "tinh anh",
-        "elite",
-        "400",
-        "2000",
-        "もら",
-        "精鋭",
-        "せいえい",
-        "精英",
-        "小怪",
-        "锄地",
-    ]) {
+    if has_word(&["farm", "elites"])
+        || has_substr(&[
+            "mora",
+            "tinh anh",
+            "elite",
+            "400",
+            "2000",
+            "もら",
+            "精鋭",
+            "せいえい",
+            "雑魚",
+            "ざこ",
+            "狩り",
+            "かり",
+            "精英",
+            "小怪",
+            "锄地",
+        ])
+    {
         cats.push("mora");
     }
-    if has_any(&[
-        "quai",
-        "quai vat",
-        "monster",
-        "enemy",
-        "mob",
-        "もんすたー",
-        "魔物",
-        "怪物",
-        "敌人",
-    ]) {
+    if has_word(&["quai", "mat", "mats", "mob", "mobs", "drop", "drops"])
+        || has_substr(&[
+            "quai vat",
+            "monster",
+            "enemy",
+            "enemies",
+            "material",
+            "もんすたー",
+            "敵",
+            "てき",
+            "魔物",
+            "まもの",
+            "素材",
+            "そざい",
+            "どろっぷ",
+            "怪物",
+            "敌人",
+        ])
+    {
         cats.push("monsters");
     }
-    if has_any(&["dac san", "specialty", "特産", "とくさん", "特产"]) {
+    if has_word(&["spec", "local"])
+        || has_substr(&["dac san", "specialty", "specialties", "特産", "とくさん", "特产"])
+    {
         cats.push("specialties");
     }
-    if has_any(&[
-        "khoang",
-        "quang",
-        "pha le",
-        "ore",
-        "mineral",
-        "crystal",
-        "mining",
-        "鉱石",
-        "こうせき",
-        "水晶",
-        "矿物",
-    ]) {
+    if has_word(&["ore", "ores"])
+        || has_substr(&[
+            "khoang",
+            "quang",
+            "pha le",
+            "mineral",
+            "crystal",
+            "chunk",
+            "mining",
+            "鉱石",
+            "こうせき",
+            "水晶",
+            "すいしょう",
+            "魔晶",
+            "ましょう",
+            "掘り",
+            "ほり",
+            "矿物",
+        ])
+    {
         cats.push("minerals");
     }
     cats
@@ -1104,7 +1201,12 @@ fn damerau_le_1(a: &[char], b: &[char]) -> bool {
     true
 }
 
-fn token_matches_with_typo(q_tok: &str, hay_words: &[Vec<char>], norm_hay: &str) -> i32 {
+fn token_matches_with_typo(
+    q_tok: &str,
+    hay_words: &[Vec<char>],
+    norm_hay: &str,
+    compact_hay: Option<&str>,
+) -> i32 {
     if q_tok.is_empty() {
         return 0;
     }
@@ -1114,6 +1216,12 @@ fn token_matches_with_typo(q_tok: &str, hay_words: &[Vec<char>], norm_hay: &str)
         } else {
             15
         };
+    }
+    if let Some(ch) = compact_hay
+        && has_cjk_or_kana(q_tok)
+        && ch.contains(q_tok)
+    {
+        return 15;
     }
     let q_chars: Vec<char> = q_tok.chars().collect();
     if q_chars.len() >= 3 {
@@ -1143,6 +1251,32 @@ fn score_pack_search(
         score += 45;
     }
 
+    let cjk_query = has_cjk_or_kana(norm_query);
+    let compact_query = if cjk_query {
+        norm_query.replace(' ', "")
+    } else {
+        String::new()
+    };
+    let compact_title = if cjk_query {
+        norm_title.replace(' ', "")
+    } else {
+        String::new()
+    };
+    let compact_hay = if cjk_query || query_tokens.iter().any(|qt| has_cjk_or_kana(qt)) {
+        norm_haystack.replace(' ', "")
+    } else {
+        String::new()
+    };
+    if cjk_query && compact_query.chars().count() >= 2 {
+        if compact_title == compact_query {
+            score += 110;
+        } else if compact_title.contains(&compact_query) {
+            score += 65;
+        } else if compact_hay.contains(&compact_query) {
+            score += 40;
+        }
+    }
+
     if hinted_cats.contains(&pack.category.as_str()) {
         score += 40;
     }
@@ -1151,10 +1285,11 @@ fn score_pack_search(
         .split_whitespace()
         .map(|w| w.chars().collect())
         .collect();
+    let compact_hay_opt = (!compact_hay.is_empty()).then_some(compact_hay.as_str());
     let mut all_tokens_hit = !query_tokens.is_empty();
     let mut token_score = 0i32;
     for qt in query_tokens {
-        let hit = token_matches_with_typo(qt, &hay_words, norm_haystack);
+        let hit = token_matches_with_typo(qt, &hay_words, norm_haystack, compact_hay_opt);
         if hit > 0 {
             token_score += hit;
         } else {
@@ -1318,10 +1453,11 @@ fn collect_bgi_specialty_packs(
                 has_branches: true,
             };
             let search_extra = format!(
-                "{} {} {} {}",
+                "{} {} {} {} {}",
                 item_zh,
                 resolved.en_alias,
                 region_search_aliases(&region_zh),
+                bgi_item_extra_search_aliases(&item_zh),
                 category_search_aliases("specialties")
             );
             CatalogPackEntry {
@@ -1399,9 +1535,10 @@ fn collect_bgi_folder_packs(paths: &[String], ctx: &BgiFolderScanCtx<'_>) -> Vec
                 has_branches: true,
             };
             let search_extra = format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 subdir,
                 resolved.en_alias,
+                bgi_item_extra_search_aliases(&subdir),
                 category_search_aliases(ctx.category)
             );
             CatalogPackEntry {
@@ -3538,15 +3675,44 @@ mod tests {
         assert_eq!(en_mobs.packs.len(), 1);
         assert_eq!(en_mobs.packs[0].title, "Specter");
 
-        // 3. Multilingual search: tdv, tdb (typo), bo cong anh (no diacritics), dandelion (EN inside VI), 聖遺物 (JA), specter
+        // 3. Multilingual search: VI, EN shorthands, JA IME/yomigana/no-dot & negative word-boundary guards
+        assert_eq!(normalize_search_text("ＭＯＲＡ　４００"), "mora 400");
+        assert_eq!(normalize_search_text("ナド・クライ"), "など くらい");
+        assert!(expand_query_category_hints(&normalize_search_text("before")).is_empty());
+        assert!(expand_query_category_hints(&normalize_search_text("heart")).is_empty());
+        assert!(expand_query_category_hints(&normalize_search_text("craft")).is_empty());
+
         for (lang, q, expected_cat) in [
             ("vi", "tdv", "artifacts"),
             ("vi", "tdb", "artifacts"),
             ("vi", "bo cong anh", "specialties"),
             ("vi", "dandelion", "specialties"),
+            ("en", "arti", "artifacts"),
+            ("en", "artis", "artifacts"),
+            ("en", "af", "artifacts"),
+            ("en", "sparkle", "artifacts"),
+            ("en", "invest", "artifacts"),
+            ("en", "elites", "mora"),
+            ("en", "mats", "monsters"),
+            ("en", "specialties", "specialties"),
+            ("en", "ores", "minerals"),
+            ("en", "specter", "monsters"),
             ("ja", "聖遺物", "artifacts"),
             ("ja", "せいいぶつ", "artifacts"),
-            ("en", "specter", "monsters"),
+            ("ja", "キラキラ", "artifacts"),
+            ("ja", "きらきら", "artifacts"),
+            ("ja", "調査", "artifacts"),
+            ("ja", "えさ", "artifacts"),
+            ("ja", "雑魚", "mora"),
+            ("ja", "ざこ", "mora"),
+            ("ja", "精鋭４００", "mora"),
+            ("ja", "ＭＯＲＡ", "mora"),
+            ("ja", "ナドクライ", "mora"),
+            ("ja", "てき", "monsters"),
+            ("ja", "まもの", "monsters"),
+            ("ja", "そざい", "monsters"),
+            ("ja", "ほり", "minerals"),
+            ("ja", "たんぽぽ", "specialties"),
             ("vi", "mora", "mora"),
         ] {
             let res = fetch_community_catalog_with_endpoints(
