@@ -164,7 +164,7 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 4. **"Underground / multi-floor position got out of sync"**
    Press **`M`** briefly to re-anchor, or **`Shift + Right-Click`** on the web map to set your exact location and lock the active floor.
 5. **"Does it work with GeForce NOW / recorded video?" & Reporting Bugs**
-   Yes — because CV only reads screen pixels, it tracks on **GeForce NOW** / stream / video playback as long as the minimap is clear and unobstructed. If anything misbehaves, press **`Alt + F12`** (or click **Report Bug** in Popup) to generate a UID-blurred `.zip` and post it in Discord `#support-and-bugs`.
+   Yes — because CV only reads screen pixels, it tracks on **GeForce NOW** / stream / video playback as long as the minimap is clear and unobstructed. If anything misbehaves, press **`Alt + F12`** (or click **Report Bug** in Popup) to generate a UID-blurred `.zip` and open a private 1-on-1 ticket in Discord [#report-a-bug](https://discord.gg/FSG2untYs5).
 
 </details>
 

@@ -3470,6 +3470,7 @@
                         mkEl('div', 'display: flex; gap: 6px; flex-wrap: wrap;', null, [
                             mkEl('button', 'background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.38); color: #7dd3fc; border-radius: 8px; padding: 6px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;', { id: 'gh-note-open-folder', type: 'button' }),
                             mkEl('button', 'background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.38); color: #fcd34d; border-radius: 8px; padding: 6px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;', { id: 'gh-note-copy-discord', type: 'button' }),
+                            mkEl('button', 'background: rgba(114, 137, 218, 0.16); border: 1px solid rgba(142, 161, 225, 0.45); color: #c7d2fe; border-radius: 8px; padding: 6px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;', { id: 'gh-note-open-discord', type: 'button' }),
                         ]),
                         mkEl('div', 'display: flex; gap: 8px; flex-wrap: wrap;', null, [
                             mkEl('button', 'background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); color: #94a3b8; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer;', { id: 'gh-note-skip', type: 'button' }),
@@ -3497,6 +3498,7 @@
             const discordHintEl = overlay.querySelector('#gh-note-discord-hint');
             const openFolderBtn = overlay.querySelector('#gh-note-open-folder');
             const copyDiscordBtn = overlay.querySelector('#gh-note-copy-discord');
+            const openDiscordBtn = overlay.querySelector('#gh-note-open-discord');
             const skipBtn = overlay.querySelector('#gh-note-skip');
             const saveOnlyBtn = overlay.querySelector('#gh-note-save-only');
             const saveBtn = overlay.querySelector('#gh-note-save');
@@ -3557,6 +3559,7 @@
                 if (shortcutEl) shortcutEl.textContent = tr('page.diag.modal.shortcut_hint');
                 if (openFolderBtn) openFolderBtn.textContent = tr('page.diag.modal.open_folder');
                 if (copyDiscordBtn) copyDiscordBtn.textContent = tr('page.diag.modal.copy_discord');
+                if (openDiscordBtn) openDiscordBtn.textContent = tr('page.diag.modal.open_discord');
                 textarea.placeholder = tr('page.diag.modal.placeholder');
                 skipBtn.textContent = noteSavedOnce ? tr('page.diag.modal.close') : tr('page.diag.modal.skip');
                 if (saveOnlyBtn && !saveOnlyBtn.disabled) {
@@ -3648,6 +3651,12 @@
                         statusEl.textContent = tr('page.diag.modal.copied_discord');
                         setLog(tr('page.diag.modal.copied_discord'), '#22c55e');
                     }
+                });
+            }
+
+            if (openDiscordBtn) {
+                openDiscordBtn.addEventListener('click', () => {
+                    window.open('https://discord.gg/FSG2untYs5', '_blank', 'noopener,noreferrer');
                 });
             }
 

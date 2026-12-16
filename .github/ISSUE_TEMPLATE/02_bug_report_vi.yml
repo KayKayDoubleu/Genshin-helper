@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         ### 📖 Xem Trang Bách Khoa trước khi báo lỗi
-        [Trang Bách Khoa](https://tuanminh26596.github.io/Genshin-helper/?lang=vi) · [Cài đặt & Quyền](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-install) · [HUD & Live Radar (`Alt+F3` / ``Alt+` ``)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-hud-radar) · [Cách lấy gói `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-bug-report) · [Discord `#support-and-bugs`](https://discord.gg/DdA4qyvqH3)
+        [Trang Bách Khoa](https://tuanminh26596.github.io/Genshin-helper/?lang=vi) · [Cài đặt & Quyền](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-install) · [HUD & Live Radar (`Alt+F3` / ``Alt+` ``)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-hud-radar) · [Cách lấy gói `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-bug-report) · [Discord `#report-a-bug` (riêng tư)](https://discord.gg/FSG2untYs5)
 
         > **Kiểm tra nhanh:** Để game ở chế độ **Không viền (Borderless)** hoặc **Cửa sổ (Windowed)** (không dùng Toàn màn hình độc quyền; hỗ trợ Windows HDR 10-bit). Khi vừa lệch vị trí hoặc sai tầng ngầm, **đứng yên trong game** và nhấn **`Alt+F12`** ngay trước khi Alt+Tab ra ngoài.
 
@@ -91,7 +91,7 @@ body:
     id: diagnostics
     attributes:
       label: "Gói chẩn đoán (Alt+F12), log hoặc ảnh chụp màn hình"
-      description: "Kéo thả file .zip từ Alt+F12 / nút 'Báo lỗi' trong Popup (góc UID tự động che mờ), 03_report.json, hoặc ảnh vào đây — hoặc kéo .zip vào Discord #support-and-bugs để được hỗ trợ nhanh hơn."
+      description: "Kéo thả file .zip từ Alt+F12 / nút 'Báo lỗi' trong Popup (góc UID tự động che mờ), 03_report.json, hoặc ảnh vào đây — hoặc mở ticket riêng tư tại Discord #report-a-bug để được hỗ trợ nhanh hơn."
       placeholder: "Kéo thả file/ảnh vào đây, hoặc dán thông báo lỗi liên quan..."
     validations:
       required: false

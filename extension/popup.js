@@ -35,6 +35,9 @@ function getActiveLang() {
   return 'vi';
 }
 
+const DISCORD_COMMUNITY_URL = 'https://discord.gg/DdA4qyvqH3';
+const DISCORD_BUG_REPORT_URL = 'https://discord.gg/FSG2untYs5';
+
 function openExternalTab(url) {
   const safeUrl = (typeof url === 'string' && url.startsWith('https://')) ? url : '';
   if (!safeUrl) return;
@@ -324,6 +327,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const diagZipMeta = document.getElementById('diag-zip-meta');
   const btnDiagOpenFolder = document.getElementById('btn-diag-open-folder');
   const btnDiagCopyTemplate = document.getElementById('btn-diag-copy-template');
+  const btnDiagOpenDiscord = document.getElementById('btn-diag-open-discord');
   const btnHardQuit = document.getElementById('btn-hard-quit');
 
   // Global header, feedback & footer
@@ -3713,6 +3717,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  if (btnDiagOpenDiscord) {
+    btnDiagOpenDiscord.addEventListener('click', () => {
+      openExternalTab(DISCORD_BUG_REPORT_URL);
+    });
+  }
+
   if (btnDonateToggle && donateDrawer) {
     btnDonateToggle.addEventListener('click', () => {
       setDonateOpen(donateDrawer.hidden);
@@ -3818,7 +3828,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (btnDiscordOpen) {
     btnDiscordOpen.addEventListener('click', () => {
-      openExternalTab('https://discord.gg/DdA4qyvqH3');
+      openExternalTab(DISCORD_COMMUNITY_URL);
     });
   }
 

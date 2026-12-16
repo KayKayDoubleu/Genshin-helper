@@ -2606,6 +2606,19 @@ a:focus-visible,
   line-height: 1.35;
 }
 
+.diag-discord-btn {
+  background: rgba(114, 137, 218, 0.14);
+  border-color: rgba(142, 161, 225, 0.42);
+  color: #DDE3FF;
+  box-shadow: none;
+}
+
+.diag-discord-btn:hover:not(:disabled) {
+  background: rgba(114, 137, 218, 0.24);
+  border-color: rgba(142, 161, 225, 0.72);
+  color: #FFFFFF;
+}
+
 /* Anchored Floating Feedback & Donate Popover Above Sticky Footer */
 .feedback-bar {
   position: absolute;

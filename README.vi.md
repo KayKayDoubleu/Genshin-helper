@@ -164,7 +164,7 @@ Tổ hợp `Alt` tay trái không dùng `Shift/Ctrl` — tùy chỉnh trực ti�
 4. **"Vị trí hang ngầm bị lệch tầng"**
    Bấm **`M`** khoảng 1 giây để khóa lại, hoặc **`Shift + Chuột phải`** trên bản đồ web để đặt đúng vị trí & khóa tầng đang đi.
 5. **"Có dùng được trên GeForce NOW / video phát lại không?" & Báo lỗi nhanh**
-   Có — vì CV chỉ đọc điểm ảnh màn hình, app chạy được cả trên **GeForce NOW** / stream / video miễn sao minimap hiển thị rõ nét. Nếu gặp lỗi, bấm **`Alt + F12`** (hoặc **Báo lỗi** trong Popup) để tạo file `.zip` đã tự động che UID rồi gửi lên `#support-and-bugs` trên Discord.
+   Có — vì CV chỉ đọc điểm ảnh màn hình, app chạy được cả trên **GeForce NOW** / stream / video miễn sao minimap hiển thị rõ nét. Nếu gặp lỗi, bấm **`Alt + F12`** (hoặc **Báo lỗi** trong Popup) để tạo file `.zip` đã tự động che UID rồi mở ticket riêng tư 1-1 tại [#report-a-bug](https://discord.gg/FSG2untYs5) trên Discord.
 
 </details>
 
