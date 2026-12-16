@@ -210,7 +210,7 @@ var
 begin
   D := RemoveBackslashUnlessRoot(Trim(Dir));
   Result := False;
-  if Length(D) < 3 then
+  if Length(D) <= 3 then
     Exit;
   if not (((D[1] >= 'A') and (D[1] <= 'Z')) or ((D[1] >= 'a') and (D[1] <= 'z'))) then
     Exit;
@@ -271,7 +271,7 @@ end;
 
 function LockInstallDirAcls(const AppDir: string): Boolean;
 var
-  Params: string;
+  ResetRootParams, LockRootParams, ResetTreeParams: string;
   ResultCode: Integer;
 begin
   Result := False;
@@ -279,12 +279,22 @@ begin
     Exit;
   // Lock install directory ACLs to Administrators (F), SYSTEM (F), Authenticated Users (RX)
   // before registering/launching any elevated scheduled task pointing into {app}.
-  Params :=
+  // 1) Reset {app} itself to strip any pre-existing explicit ACEs.
+  // 2) Lock {app} with protected (OI)(CI) ACEs (NO /T: applying (OI)(CI) with /inheritance:r
+  //    recursively strips all ACEs from leaf files, leaving empty DACLs).
+  // 3) Reset descendants under {app}\* so files and subdirectories inherit clean (I) ACEs.
+  ResetRootParams := '"' + AppDir + '" /reset /L /Q';
+  if (not Exec(ExpandConstant('{sys}\icacls.exe'), ResetRootParams, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    Exit;
+  LockRootParams :=
     '"' + AppDir + '" /inheritance:r ' +
     '/grant:r "*S-1-5-32-544:(OI)(CI)F" ' +
     '/grant:r "*S-1-5-18:(OI)(CI)F" ' +
-    '/grant:r "*S-1-5-11:(OI)(CI)RX" /T /C';
-  if Exec(ExpandConstant('{sys}\icacls.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    '/grant:r "*S-1-5-11:(OI)(CI)RX" /L /Q';
+  if (not Exec(ExpandConstant('{sys}\icacls.exe'), LockRootParams, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    Exit;
+  ResetTreeParams := '"' + AppDir + '\*" /reset /T /L /Q';
+  if Exec(ExpandConstant('{sys}\icacls.exe'), ResetTreeParams, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := (ResultCode = 0);
 end;
 
