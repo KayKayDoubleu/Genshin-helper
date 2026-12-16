@@ -54,6 +54,10 @@
           <input id="chk-route-auto-pass" type="checkbox" checked>
           <span data-i18n="routes.autopass.label">Tự qua điểm farm (~10m)</span>
         </label>
+        <label class="chk-label route-autopass-toggle" data-i18n-title="routes.autodetr.tooltip" title="Tự dẫn đường tới ghim gần ngoài tuyến (≤ 15m) khi điểm tuyến còn xa (&gt; 25m); đánh dấu xong tự quay về tuyến">
+          <input id="chk-route-auto-detour" type="checkbox">
+          <span data-i18n="routes.autodetr.label">Tự bắt ghim gần (≤ 15m)</span>
+        </label>
         <button id="btn-reset-active-top" type="button" class="btn btn-neutral btn-sm" disabled data-i18n="routes.action.reset_active">Đặt lại 0%</button>
         <button id="btn-save-active-top" type="button" class="btn btn-secondary btn-sm" disabled data-i18n="routes.action.save_active">Lưu tuyến hiện tại</button>
         <button id="btn-export-active-top" type="button" class="btn btn-neutral btn-sm" disabled data-i18n="routes.action.export_active">Xuất .ghroute.json</button>

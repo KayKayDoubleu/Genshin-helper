@@ -474,10 +474,22 @@ impl ServerCallbacks for AppServerCallbacks {
                 "display_name_route_next".into(),
                 Value::String(self.state.hotkey_mgr.get_display_name("route_next")),
             );
+            m.insert(
+                "hotkey_nav_detour".into(),
+                Value::String(cfg.hotkey_nav_detour.clone()),
+            );
+            m.insert(
+                "display_name_nav_detour".into(),
+                Value::String(self.state.hotkey_mgr.get_display_name("nav_detour")),
+            );
             m.insert("gamepad".into(), self.state.gamepad_status_json());
             m.insert(
                 "route_auto_pass_farm".into(),
                 Value::Bool(cfg.route_auto_pass_farm),
+            );
+            m.insert(
+                "route_auto_detour_nearby".into(),
+                Value::Bool(cfg.route_auto_detour_nearby),
             );
         }
         out

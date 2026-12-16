@@ -1778,6 +1778,7 @@ impl RadarUiState {
             let b = self.bank.lock().unwrap_or_else(|e| e.into_inner());
             b.ui_sprites.clone()
         };
+        let floor_meta = build_floor_vertical_meta(&maps_db, scene.map_id);
         let mut target_rendered = false;
         let mut anchor_rendered = false;
         if let Some(mdata) = maps_db.map(scene.map_id) {
@@ -1861,6 +1862,14 @@ impl RadarUiState {
                 } else {
                     0
                 };
+                let wp_fid_str = wp_fid.map(|f| f.to_string());
+                let floor_rel = resolve_floor_vertical_rel(
+                    scene.is_underground,
+                    scene.floor_id,
+                    wp_is_ug,
+                    wp_fid_str.as_deref(),
+                    &floor_meta,
+                );
                 let opacity = if wp_same_floor { 0.95 } else { 0.40 };
                 draw_hoyolab_marker(
                     &mut pm,
@@ -1873,6 +1882,7 @@ impl RadarUiState {
                     false,
                     eff_sign,
                     wp.z_level,
+                    floor_rel,
                     opacity,
                     self.clip_mask.as_ref(),
                 );
@@ -1881,6 +1891,14 @@ impl RadarUiState {
                 let wp = dw.wp;
                 let wp_fid = wp.point_group.as_ref().and_then(|pg| pg.floor_id).filter(|&f| f != 0);
                 let wp_is_ug = wp.z_level != 0 || wp.icon_sign != 0 || wp_fid.is_some();
+                let wp_fid_str = wp_fid.map(|f| f.to_string());
+                let floor_rel = resolve_floor_vertical_rel(
+                    scene.is_underground,
+                    scene.floor_id,
+                    wp_is_ug,
+                    wp_fid_str.as_deref(),
+                    &floor_meta,
+                );
                 let wp_icon = self.resolve_pin_icon(scene.map_id, wp.label_id, None, cur_icon_gen);
                 let eff_sign = if wp.icon_sign != 0 {
                     wp.icon_sign
@@ -1911,6 +1929,7 @@ impl RadarUiState {
                     dw.is_locked,
                     eff_sign,
                     wp.z_level,
+                    floor_rel,
                     1.0,
                     self.clip_mask.as_ref(),
                 );
@@ -1988,6 +2007,13 @@ impl RadarUiState {
                     self.clip_mask.as_ref(),
                 );
             }
+            let floor_rel = resolve_floor_vertical_rel(
+                scene.is_underground,
+                scene.floor_id,
+                pin.is_underground,
+                pin.floor_id.as_deref(),
+                &floor_meta,
+            );
             draw_hoyolab_marker(
                 &mut pm,
                 sx,
@@ -1999,6 +2025,7 @@ impl RadarUiState {
                 is_user_locked,
                 eff_sign,
                 pin.z_level,
+                floor_rel,
                 opacity,
                 self.clip_mask.as_ref(),
             );
@@ -3227,6 +3254,214 @@ fn draw_locked_crown_badge(
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FloorVerticalRel {
+    Above,     // ▲ pin is higher than player
+    Below,     // ▼ pin is lower than player
+    Different, // ↕ both underground in incomparable point_groups / unknown depth
+}
+
+/// Maps `floor_id -> (group_id, floor_pos)` from `MultimapDb::map(map_id)` (`0` = highest floor).
+fn build_floor_vertical_meta(db: &MultimapDb, map_id: i32) -> HashMap<i32, (i32, usize)> {
+    let mut out = HashMap::new();
+    let Some(mdata) = db.map(map_id) else {
+        return out;
+    };
+    for grp in &mdata.point_groups {
+        for (pos, fl) in grp.floors.iter().enumerate() {
+            if fl.id != 0 {
+                out.insert(fl.id, (grp.id, pos));
+            }
+        }
+    }
+    out
+}
+
+/// Parses `\b(?:f_)?b(\d+)\b` depth number (e.g. `"B1"` -> `1`, `"B3"` -> `3`, larger = deeper).
+fn parse_floor_b_depth(raw: &str) -> Option<i32> {
+    let txt = raw.trim();
+    if txt.is_empty() {
+        return None;
+    }
+    for tok in txt.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if tok.is_empty() {
+            continue;
+        }
+        let lower = tok.to_ascii_lowercase();
+        let rest = lower.strip_prefix("f_").unwrap_or(&lower);
+        if let Some(digits) = rest.strip_prefix('b')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+            && let Ok(n) = digits.parse::<i32>()
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Resolves whether an off-floor pin sits above, below, or on an incomparable floor vs player.
+/// Matches `is_pin_same_floor` parity: returns `None` whenever the pin counts as same floor.
+fn resolve_floor_vertical_rel(
+    player_ug: bool,
+    player_fid: Option<i32>,
+    pin_ug: bool,
+    pin_fid_raw: Option<&str>,
+    floor_meta: &HashMap<i32, (i32, usize)>,
+) -> Option<FloorVerticalRel> {
+    let pin_fid_str = pin_fid_raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0");
+    let pin_fid_i32 = pin_fid_str.and_then(|s| s.parse::<i32>().ok()).filter(|&f| f != 0);
+    let eff_player_fid = player_fid.filter(|&f| f != 0);
+
+    if !player_ug && !pin_ug {
+        return None;
+    }
+    if !player_ug && pin_ug && pin_fid_str.is_none() {
+        return None;
+    }
+    if player_ug && pin_ug {
+        if eff_player_fid.is_none() || pin_fid_str.is_none() {
+            return None;
+        }
+        if eff_player_fid == pin_fid_i32 {
+            return None;
+        }
+    }
+
+    if !player_ug && pin_ug {
+        return Some(FloorVerticalRel::Below);
+    }
+    if player_ug && !pin_ug {
+        return Some(FloorVerticalRel::Above);
+    }
+
+    if let (Some(pf), Some(tf)) = (eff_player_fid, pin_fid_i32)
+        && let (Some(&(p_gid, p_pos)), Some(&(t_gid, t_pos))) =
+            (floor_meta.get(&pf), floor_meta.get(&tf))
+        && p_gid == t_gid
+    {
+        return if t_pos < p_pos {
+            Some(FloorVerticalRel::Above)
+        } else if t_pos > p_pos {
+            Some(FloorVerticalRel::Below)
+        } else {
+            None
+        };
+    }
+
+    if let (Some(pf), Some(tf_str)) = (eff_player_fid, pin_fid_str)
+        && let (Some(pn), Some(tn)) = (
+            parse_floor_b_depth(&pf.to_string()),
+            parse_floor_b_depth(tf_str),
+        )
+    {
+        return if tn < pn {
+            Some(FloorVerticalRel::Above)
+        } else if tn > pn {
+            Some(FloorVerticalRel::Below)
+        } else {
+            None
+        };
+    }
+
+    Some(FloorVerticalRel::Different)
+}
+
+/// Draws a top-right vertical floor micro-badge (`▲` above, `▼` below, `↕` other cave group)
+/// harmonized with `draw_locked_crown_badge`.
+fn draw_floor_vertical_badge(
+    pm: &mut Pixmap,
+    head_pos: (f32, f32),
+    u: f32,
+    rel: FloorVerticalRel,
+    is_locked: bool,
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
+    let (sx, head_cy) = head_pos;
+    let eff_op = opacity.clamp(0.88, 1.0);
+    let (badge_cx, badge_cy) = if is_locked {
+        (sx + 15.8 * u, head_cy - 13.8 * u)
+    } else {
+        (sx + 13.0 * u, head_cy - 12.2 * u)
+    };
+    let badge_r = (5.6 * u).max(4.8);
+    let a_bg = (242.0 * eff_op).round() as u8;
+    let a_fg = (255.0 * eff_op).round() as u8;
+    let [r, g, b] = match rel {
+        FloorVerticalRel::Above => [125, 211, 252],
+        FloorVerticalRel::Below => [251, 146, 60],
+        FloorVerticalRel::Different => [203, 213, 225],
+    };
+
+    if let Some(circle) = PathBuilder::from_circle(badge_cx, badge_cy, badge_r) {
+        let mut bg_p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        bg_p.set_color_rgba8(20, 24, 34, a_bg);
+        pm.fill_path(&circle, &bg_p, FillRule::Winding, Transform::identity(), mask);
+
+        let mut rim_p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        rim_p.set_color_rgba8(r, g, b, a_fg);
+        let st = Stroke {
+            width: (1.25 * u).max(1.0),
+            ..Stroke::default()
+        };
+        pm.stroke_path(&circle, &rim_p, &st, Transform::identity(), mask);
+    }
+
+    let mut fg_p = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    fg_p.set_color_rgba8(r, g, b, a_fg);
+    let mut fill_tri = |p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(p0.0, p0.1);
+        pb.line_to(p1.0, p1.1);
+        pb.line_to(p2.0, p2.1);
+        pb.close();
+        if let Some(path) = pb.finish() {
+            pm.fill_path(&path, &fg_p, FillRule::Winding, Transform::identity(), mask);
+        }
+    };
+
+    match rel {
+        FloorVerticalRel::Above => {
+            fill_tri(
+                (badge_cx, badge_cy - badge_r * 0.50),
+                (badge_cx + badge_r * 0.48, badge_cy + badge_r * 0.34),
+                (badge_cx - badge_r * 0.48, badge_cy + badge_r * 0.34),
+            );
+        }
+        FloorVerticalRel::Below => {
+            fill_tri(
+                (badge_cx, badge_cy + badge_r * 0.50),
+                (badge_cx + badge_r * 0.48, badge_cy - badge_r * 0.34),
+                (badge_cx - badge_r * 0.48, badge_cy - badge_r * 0.34),
+            );
+        }
+        FloorVerticalRel::Different => {
+            fill_tri(
+                (badge_cx, badge_cy - badge_r * 0.58),
+                (badge_cx + badge_r * 0.38, badge_cy - badge_r * 0.10),
+                (badge_cx - badge_r * 0.38, badge_cy - badge_r * 0.10),
+            );
+            fill_tri(
+                (badge_cx, badge_cy + badge_r * 0.58),
+                (badge_cx + badge_r * 0.38, badge_cy + badge_r * 0.10),
+                (badge_cx - badge_r * 0.38, badge_cy + badge_r * 0.10),
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_hoyolab_marker(
     pm: &mut Pixmap,
@@ -3239,6 +3474,7 @@ fn draw_hoyolab_marker(
     is_locked: bool,
     icon_sign: i32,
     z_level: i32,
+    floor_rel: Option<FloorVerticalRel>,
     opacity: f32,
     mask: Option<&Mask>,
 ) {
@@ -3397,6 +3633,19 @@ fn draw_hoyolab_marker(
     if is_selected && is_locked {
         draw_locked_corner_reticle(pm, sx, head_cy, u, opacity, mask);
         draw_locked_crown_badge(pm, sx, head_cy, u, opacity, mask);
+    }
+
+    // 7. Top-right vertical floor micro-badge (`▲` / `▼` / `↕`) when pin sits on another floor.
+    if let Some(rel) = floor_rel {
+        draw_floor_vertical_badge(
+            pm,
+            (sx, head_cy),
+            u,
+            rel,
+            is_selected && is_locked,
+            opacity,
+            mask,
+        );
     }
 }
 
@@ -3979,6 +4228,7 @@ mod tests {
             true,
             1,
             2,
+            None,
             1.0,
             None,
         );
@@ -4876,6 +5126,7 @@ mod tests {
             false,
             0,
             0,
+            None,
             1.0,
             None,
         );
@@ -4940,6 +5191,7 @@ mod tests {
             false,
             0,
             0,
+            None,
             1.0,
             None,
         );
@@ -4956,6 +5208,7 @@ mod tests {
             true,
             0,
             0,
+            None,
             1.0,
             None,
         );
@@ -5107,5 +5360,352 @@ mod tests {
             scene_locked_gold >= 30,
             "locked target in RadarScene must draw vivid gold halo/reticle/padlock (got {scene_locked_gold})"
         );
+    }
+
+    #[test]
+    fn resolve_floor_vertical_rel_matches_surface_same_group_and_cross_group() {
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            2,
+            MapMeta {
+                id: 2,
+                name: "Teyvat".to_owned(),
+                priority: 1,
+                point_groups: vec![
+                    PointGroupEntry {
+                        id: 239,
+                        map_id: 2,
+                        name: "Crystal-Tree Grotto".to_owned(),
+                        g_floor_name: "G".to_owned(),
+                        default_floor_index: 0,
+                        floors: vec![
+                            FloorEntry {
+                                id: 354,
+                                floor_name: "Rift".to_owned(),
+                                floor_name_short: "B1".to_owned(),
+                                index: 0,
+                                ..Default::default()
+                            },
+                            FloorEntry {
+                                id: 356,
+                                floor_name: "Crystal-Tree Grotto".to_owned(),
+                                floor_name_short: "B2".to_owned(),
+                                index: 1,
+                                ..Default::default()
+                            },
+                            FloorEntry {
+                                id: 357,
+                                floor_name: "Waterway".to_owned(),
+                                floor_name_short: "B3".to_owned(),
+                                index: 2,
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                    PointGroupEntry {
+                        id: 243,
+                        map_id: 2,
+                        name: "Other Cave".to_owned(),
+                        g_floor_name: "G".to_owned(),
+                        default_floor_index: 0,
+                        floors: vec![
+                            FloorEntry {
+                                id: 364,
+                                floor_name: "Upper".to_owned(),
+                                floor_name_short: "L1".to_owned(),
+                                index: 0,
+                                ..Default::default()
+                            },
+                            FloorEntry {
+                                id: 363,
+                                floor_name: "Lower".to_owned(),
+                                floor_name_short: "L2".to_owned(),
+                                index: 1,
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        // Map 37 style: floors[0] has short "B3" (F3, highest) while floors[2] has short "B1" (F1, lowest).
+        maps.insert(
+            37,
+            MapMeta {
+                id: 37,
+                name: "Temple".to_owned(),
+                priority: 1,
+                point_groups: vec![PointGroupEntry {
+                    id: 203,
+                    map_id: 37,
+                    name: "Avyakta Chamber".to_owned(),
+                    g_floor_name: "G".to_owned(),
+                    default_floor_index: 0,
+                    floors: vec![
+                        FloorEntry {
+                            id: 294,
+                            floor_name: "F3".to_owned(),
+                            floor_name_short: "B3".to_owned(),
+                            index: 0,
+                            ..Default::default()
+                        },
+                        FloorEntry {
+                            id: 293,
+                            floor_name: "F2".to_owned(),
+                            floor_name_short: "B2".to_owned(),
+                            index: 1,
+                            ..Default::default()
+                        },
+                        FloorEntry {
+                            id: 292,
+                            floor_name: "F1".to_owned(),
+                            floor_name_short: "B1".to_owned(),
+                            index: 2,
+                            ..Default::default()
+                        },
+                    ],
+                }],
+                ..Default::default()
+            },
+        );
+        let db = MultimapDb {
+            version: "4.0.0".to_owned(),
+            maps,
+        };
+        let meta2 = build_floor_vertical_meta(&db, 2);
+        let meta37 = build_floor_vertical_meta(&db, 37);
+
+        // Surface <-> Underground
+        assert_eq!(
+            resolve_floor_vertical_rel(false, None, true, Some("354"), &meta2),
+            Some(FloorVerticalRel::Below)
+        );
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(356), false, None, &meta2),
+            Some(FloorVerticalRel::Above)
+        );
+        // Surface vs layerless underground pin -> None (same floor)
+        assert_eq!(
+            resolve_floor_vertical_rel(false, None, true, None, &meta2),
+            None
+        );
+        // Same floor -> None
+        assert_eq!(
+            resolve_floor_vertical_rel(false, None, false, None, &meta2),
+            None
+        );
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(356), true, Some("356"), &meta2),
+            None
+        );
+        // Same group: B3 (357) -> B2 (356) is Above; B1 (354) -> B3 (357) is Below
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(357), true, Some("356"), &meta2),
+            Some(FloorVerticalRel::Above)
+        );
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(354), true, Some("357"), &meta2),
+            Some(FloorVerticalRel::Below)
+        );
+        // Cross-group -> Different
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(356), true, Some("364"), &meta2),
+            Some(FloorVerticalRel::Different)
+        );
+        // Map 37 inverted short labels: index 0 (294 / F3) is ABOVE index 2 (292 / F1)
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(292), true, Some("294"), &meta37),
+            Some(FloorVerticalRel::Above)
+        );
+        assert_eq!(
+            resolve_floor_vertical_rel(true, Some(294), true, Some("292"), &meta37),
+            Some(FloorVerticalRel::Below)
+        );
+    }
+
+    #[test]
+    fn radar_renders_distinct_top_right_vertical_floor_badges() {
+        struct BluePinAssets {
+            base: MockRadarAssets,
+            blue_icon_png: Vec<u8>,
+        }
+        impl RadarAssetSource for BluePinAssets {
+            fn maps_db(&self) -> Arc<MultimapDb> {
+                self.base.maps_db()
+            }
+            fn tile_generation(&self) -> u64 {
+                self.base.tile_generation()
+            }
+            fn icon_generation(&self) -> u64 {
+                self.base.icon_generation()
+            }
+            fn get_color_tile_bytes(&self, m: i32, z: i32, tx: i32, ty: i32) -> Option<Vec<u8>> {
+                self.base.get_color_tile_bytes(m, z, tx, ty)
+            }
+            fn prefetch_color_tiles_async(&self, _m: i32, _tiles: &[(i32, i32, i32)]) {}
+            fn get_ug_overlay_bytes(&self, m: i32, g: i32, f: i32) -> Option<Vec<u8>> {
+                self.base.get_ug_overlay_bytes(m, g, f)
+            }
+            fn get_icon_bytes_or_request(&self, _m: i32, _lid: i32) -> Option<Vec<u8>> {
+                Some(self.blue_icon_png.clone())
+            }
+            fn get_icon_url_bytes_or_request(&self, _url: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_marker_ui_asset_or_request(&self, _key: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let mut base = MockRadarAssets::new();
+        if let Some(m2) = Arc::get_mut(&mut base.db).and_then(|db| db.maps.get_mut(&2)) {
+            m2.point_groups[0].floors.push(FloorEntry {
+                id: 502,
+                floor_name: "B2".to_owned(),
+                floor_name_en: None,
+                floor_name_short: "B2".to_owned(),
+                overlay: None,
+                index: 1,
+            });
+        }
+        let mut blue_buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(32, 32, Rgba([60, 140, 220, 255])))
+            .write_to(&mut blue_buf, ImageFormat::Png)
+            .unwrap();
+        let assets: Arc<dyn RadarAssetSource> = Arc::new(BluePinAssets {
+            base,
+            blue_icon_png: blue_buf.into_inner(),
+        });
+        let mut renderer = HeadlessRadarRenderer::new(assets);
+        let mk_scene = |player_ug: bool, player_fid: Option<i32>, pin: RadarPin, target_locked: bool| {
+            let tid = pin.id.clone();
+            let t_ug = pin.is_underground;
+            let t_fid = pin.floor_id.clone();
+            RadarScene {
+                game_rect: RectI32 {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                map_id: 2,
+                world_x: 0.0,
+                world_y: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                body_heading: Some(0.0),
+                camera_heading: Some(0.0),
+                is_underground: player_ug,
+                group_id: if player_ug { Some(10) } else { None },
+                floor_id: player_fid,
+                floor_short: String::new(),
+                pins: Arc::new(vec![pin]),
+                excluded_ids: Arc::new(HashSet::new()),
+                target: target_locked.then_some(RadarTargetHint {
+                    id: tid,
+                    lat: 0.0,
+                    lng: 40.0,
+                    is_locked: true,
+                    is_underground: t_ug,
+                    floor_id: t_fid,
+                    is_route_stop: false,
+                    accent: None,
+                }),
+                route_anchor: None,
+                route_legs: Arc::new(Vec::new()),
+                capture_visible: false,
+                edit_hint: String::new(),
+            }
+        };
+
+        let pin_surface = RadarPin {
+            id: "p_surf".to_owned(),
+            lat: 0.0,
+            lng: 40.0,
+            label_id: 17,
+            icon_url: None,
+            floor_id: None,
+            marked: false,
+            is_underground: false,
+            icon_sign: 0,
+            z_level: 0,
+        };
+        let mut pin_b2 = pin_surface.clone();
+        pin_b2.id = "p_b2".to_owned();
+        pin_b2.is_underground = true;
+        pin_b2.floor_id = Some("502".to_owned());
+
+        let (w, h, rgba_same) = renderer
+            .render_scene_rgba(&mk_scene(false, None, pin_surface.clone(), false), 320, 240, 0.0, false)
+            .expect("render same");
+        let rgba_same = rgba_same.to_vec();
+        let (_, _, rgba_above) = renderer
+            .render_scene_rgba(&mk_scene(true, Some(501), pin_surface.clone(), false), 320, 240, 0.0, false)
+            .expect("render above");
+        let rgba_above = rgba_above.to_vec();
+        let (_, _, rgba_below) = renderer
+            .render_scene_rgba(&mk_scene(true, Some(501), pin_b2.clone(), false), 320, 240, 0.0, false)
+            .expect("render below");
+        let rgba_below = rgba_below.to_vec();
+        let (_, _, rgba_locked_below) = renderer
+            .render_scene_rgba(&mk_scene(true, Some(501), pin_b2.clone(), true), 320, 240, 0.0, false)
+            .expect("render locked below");
+        let rgba_locked_below = rgba_locked_below.to_vec();
+
+        assert_ne!(rgba_same, rgba_above);
+        assert_ne!(rgba_same, rgba_below);
+        assert_ne!(rgba_above, rgba_below);
+
+        let count_color = |data: &[u8], pred: fn(&[u8]) -> bool, x0: i32, x1: i32, y0: i32, y1: i32| -> usize {
+            let mut n = 0usize;
+            for y in y0.max(0)..y1.min(h as i32) {
+                for x in x0.max(0)..x1.min(w as i32) {
+                    let i = ((y * w as i32 + x) * 4) as usize;
+                    if pred(&data[i..i + 4]) {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let is_sky_cyan = |px: &[u8]| px[0] >= 90 && px[0] <= 150 && px[1] >= 175 && px[2] >= 210 && px[3] > 200;
+        let is_coral = |px: &[u8]| (px[0] as u16) > (px[2] as u16 + 85) && (px[0] as u16) > (px[1] as u16 + 45) && px[0] >= 140 && px[3] > 200;
+        let is_gold = |px: &[u8]| px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200;
+
+        let (px_x, px_y) = world_to_radar_px(
+            40.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            w as f32 * 0.5,
+            h as f32 * 0.5,
+        );
+        let tr_x0 = (px_x + 2.0).floor() as i32;
+        let tr_x1 = (px_x + 22.0).ceil() as i32;
+        let tr_y0 = (px_y - 36.0).floor() as i32;
+        let tr_y1 = (px_y - 12.0).ceil() as i32;
+
+        let above_cyan = count_color(&rgba_above, is_sky_cyan, tr_x0, tr_x1, tr_y0, tr_y1);
+        let same_cyan = count_color(&rgba_same, is_sky_cyan, tr_x0, tr_x1, tr_y0, tr_y1);
+        assert!(above_cyan > same_cyan + 12, "above badge cyan={above_cyan} vs same={same_cyan}");
+
+        let below_coral = count_color(&rgba_below, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);
+        let same_coral = count_color(&rgba_same, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);
+        assert!(below_coral > same_coral + 12, "below badge coral={below_coral} vs same={same_coral}");
+
+        // Locked + Below draws BOTH top-center gold padlock crown and top-right coral badge without collision.
+        let crown_gold = count_color(
+            &rgba_locked_below,
+            is_gold,
+            (px_x - 8.0).floor() as i32,
+            (px_x + 8.0).ceil() as i32,
+            (px_y - 42.0).floor() as i32,
+            (px_y - 24.0).ceil() as i32,
+        );
+        let locked_coral = count_color(&rgba_locked_below, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);
+        assert!(crown_gold >= 12, "expected gold padlock crown at top-center, got {crown_gold}");
+        assert!(locked_coral >= 12, "expected coral ▼ badge at top-right while locked, got {locked_coral}");
     }
 }

@@ -449,11 +449,11 @@ async function main() {
             sendMessage: (msg, cb) => {
               const reply = (val) => setTimeout(() => cb && cb(val), 0);
               if (msg && msg.kind === 'API_REQUEST') {
-                if (msg.path === '/status') return reply({ ok: true, status: 200, data: { ok: true, version: ${JSON.stringify(extVersion)}, route_auto_pass_farm: true } });
+                if (msg.path === '/status') return reply({ ok: true, status: 200, data: { ok: true, version: ${JSON.stringify(extVersion)}, route_auto_pass_farm: true, route_auto_detour_nearby: false } });
                 if (msg.path === '/route') {
                   window.__ghRouteCalls.push({ method: msg.method || 'GET', body: msg.body || null });
                   if ((msg.method || 'GET') === 'GET') {
-                    return reply({ ok: true, status: 200, data: { active: true, title: 'Demo Route', active_section: 0, section_count: 2, route_done: 1, route_total: 4, collectibles_done: 1, collectibles_total: 4, section_done: 1, section_total: 2, auto_pass_farm: true, is_repeatable_farm: true } });
+                    return reply({ ok: true, status: 200, data: { active: true, title: 'Demo Route', active_section: 0, section_count: 2, route_done: 1, route_total: 4, collectibles_done: 1, collectibles_total: 4, section_done: 1, section_total: 2, auto_pass_farm: true, auto_detour_nearby: false, is_repeatable_farm: true } });
                   }
                   const act = msg.body && msg.body.action;
                   if (act === 'list_saved') {
@@ -464,6 +464,9 @@ async function main() {
                   }
                   if (act === 'set_auto_pass') {
                     return reply({ ok: true, status: 200, data: { auto_pass_farm: Boolean(msg.body.enabled) } });
+                  }
+                  if (act === 'set_auto_detour') {
+                    return reply({ ok: true, status: 200, data: { auto_detour_nearby: Boolean(msg.body.enabled) } });
                   }
                   if (act === 'reset_saved' || act === 'reset') {
                     return reply({ ok: true, status: 200, data: { reset: true, filename: msg.body.filename || 'demo.ghroute.json' } });
@@ -552,6 +555,12 @@ async function main() {
         const modalClosedAfter = document.getElementById('preview-modal').hidden;
         const dlCall = window.__ghRouteCalls.find((c) => c.body && c.body.action === 'community_download');
 
+        const chkDetour = document.getElementById('chk-route-auto-detour');
+        const detourInit = chkDetour ? chkDetour.checked : null;
+        if (chkDetour) chkDetour.click();
+        await sleepMs(120);
+        const detourCall = window.__ghRouteCalls.filter((c) => c.body && c.body.action === 'set_auto_detour').pop();
+
         return {
           errors: window.__ghMockErrors,
           cardsBefore,
@@ -567,7 +576,9 @@ async function main() {
           modalVisible,
           branchGroups,
           modalClosedAfter,
-          selectedPaths: dlCall && dlCall.body ? dlCall.body.selected_paths : null
+          selectedPaths: dlCall && dlCall.body ? dlCall.body.selected_paths : null,
+          detourInit,
+          detourEnabledSent: detourCall && detourCall.body ? detourCall.body.enabled : null
         };
       })()`);
       if (res.errors.length > 0) throw new Error('Uncaught routes.html errors: ' + res.errors.join('; '));
@@ -586,6 +597,223 @@ async function main() {
       }
       if (!Array.isArray(res.selectedPaths) || res.selectedPaths.length !== 1 || res.selectedPaths[0] !== '0-legend/a.json') {
         throw new Error('Expected selected_paths=["0-legend/a.json"], got ' + JSON.stringify(res.selectedPaths));
+      }
+      if (res.detourInit !== false || res.detourEnabledSent !== true) {
+        throw new Error(`Expected chk-route-auto-detour false -> POST set_auto_detour(true), got init=${res.detourInit} sent=${res.detourEnabledSent}`);
+      }
+    });
+
+    await runExtraCheck('popup_hotkeys_and_gamepad_tabs_520x580_zero_scroll', async () => {
+      const localeBundles = {
+        vi: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'vi.json'), 'utf8')),
+        en: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'en.json'), 'utf8')),
+        ja: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'ja.json'), 'utf8'))
+      };
+      await hubPage.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 580, deviceScaleFactor: 1, mobile: false });
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: pathToFileURL(join(ROOT, 'extension', 'popup.html')).href });
+      await lp;
+      await sleep(250);
+      const res = await hubPage.eval(`(async () => {
+        const bundles = ${JSON.stringify(localeBundles)};
+        if (window.GHI18n && typeof window.GHI18n.setBundles === 'function') {
+          window.GHI18n.setBundles(bundles);
+        }
+        document.getElementById('tab-btn-settings').click();
+        await new Promise((r) => setTimeout(r, 80));
+        const perLang = {};
+        for (const lang of ['vi', 'en', 'ja']) {
+          if (window.GHI18n && typeof window.GHI18n.setLang === 'function') {
+            await window.GHI18n.setLang(lang, { persist: false });
+          }
+          if (window.GHI18n && typeof window.GHI18n.applyDom === 'function') {
+            window.GHI18n.applyDom(document);
+          }
+          document.getElementById('hk-mode-kb').click();
+          await new Promise((r) => setTimeout(r, 40));
+          const kbBox = document.getElementById('rec-box-nav_detour');
+          const kbRect = kbBox ? kbBox.getBoundingClientRect() : null;
+          const kbScrollH = document.documentElement.scrollHeight;
+
+          document.getElementById('hk-mode-gp').click();
+          await new Promise((r) => setTimeout(r, 40));
+          const gpBox = document.getElementById('gp-box-nav_detour');
+          const gpRect = gpBox ? gpBox.getBoundingClientRect() : null;
+          const gpScrollH = document.documentElement.scrollHeight;
+
+          perLang[lang] = {
+            hasKbDetour: Boolean(kbBox && kbRect && kbRect.width > 0 && kbRect.height > 0),
+            kbScrollH,
+            hasGpDetour: Boolean(gpBox && gpRect && gpRect.width > 0 && gpRect.height > 0),
+            gpScrollH,
+          };
+        }
+        return { perLang, errors: window.__ghMockErrors };
+      })()`);
+      if (res.errors.length > 0) throw new Error('Uncaught popup hotkeys errors: ' + res.errors.join('; '));
+      for (const lang of ['vi', 'en', 'ja']) {
+        const cur = res.perLang[lang];
+        if (!cur || !cur.hasKbDetour || !cur.hasGpDetour) {
+          throw new Error(`Missing nav_detour control in popup [${lang}]: ` + JSON.stringify(cur));
+        }
+        if (cur.kbScrollH > 580 || cur.gpScrollH > 580) {
+          throw new Error(`Popup Tab 3 overflowed 580px in [${lang}]: kb=${cur.kbScrollH} gp=${cur.gpScrollH}`);
+        }
+      }
+    });
+
+    await runExtraCheck('hoyolab_route_detail_pin_snapshot_and_close_overlay_redraw', async () => {
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: 'about:blank' });
+      await lp;
+      const fnNames = [
+        '_isHoyolabRouteDetailActive',
+        '_extractRichMarkerEntries',
+        '_capturePreRoutePinSnapshot',
+        'queryNearbyUncollectedPins',
+        'pushNearbyPinsToServer',
+        'pushLanPinsSnapshot',
+        'renderWebRouteOverlay',
+        '_clearRouteOverlayRedrawTimers',
+        '_schedulePostRouteCloseOverlayRedraw',
+      ];
+      const extractedPageMain = fnNames.map((fn) => extractFunctionSource(pageMainSrc, fn)).join('\n\n');
+      const res = await hubPage.eval(`(async () => {
+        const preRoutePinSnapshotByMap = new Map();
+        const cachedMarkedIdsByMap = new Map();
+        let lastEnabledCatSig = null;
+        let lastNearbyPushTs = 0;
+        let lastNearbyPushLat = null;
+        let lastNearbyPushLng = null;
+        let lastNearbyPushMapId = null;
+        let lastNearbyPushFloorId = null;
+        let lastLanPinsTs = 0;
+        let lastLanPinsFp = '';
+        let routeDetailWasOpen = false;
+        let routeOverlayRedrawTimers = [];
+        let activeWebRoute = null;
+        let playerLastState = { lat: 100, lng: 100, floor_id: null, floor_short: '' };
+        const NEARBY_QUERY_RADIUS = 260;
+        const NEARBY_QUERY_LIMIT = 40;
+        const reqCalls = [];
+        const overlayCalls = [];
+
+        let mockMapId = 2;
+        let mockRouteState = null;
+        let mockFlatCfg = [{ id: 17 }];
+        let mockMarkers = [
+          { id: '101', name: 'Lux Chest', label_id: 17, labelName: 'Chests', getLatLng: () => ({ lat: 105, lng: 100 }) },
+          { id: '102', name: 'Exq Chest', label_id: 17, labelName: 'Chests', getLatLng: () => ({ lat: 112, lng: 100 }) }
+        ];
+        const mockMarkedIds = new Set();
+        const tr = (k) => k;
+        const findMapContext = () => ({
+          map: { getCenter: () => ({ lat: 100, lng: 100 }) },
+          vm: { $store: { state: { routeState: mockRouteState } } }
+        });
+        const resolveGisVm = (c) => c.vm;
+        const resolveFilterPanelVm = () => ({ flatCfg: mockFlatCfg });
+        const _getFilterPanelFlatConfig = (fp) => fp ? fp.flatCfg : null;
+        const getCurrentWebMapId = () => mockMapId;
+        const _refreshMarkedPinIds = () => {};
+        const _ensureLabelNames = () => {};
+        const _getEnabledCategorySignature = (_c, mid) => mockMarkers.length > 0 ? mid + '|17' : mid + '|';
+        const _collectMarkedPinIds = () => new Set(mockMarkedIds);
+        const _getMarkerMetaLookup = () => null;
+        const _collectIndividualMarkers = () => mockMarkers;
+        const _collectAllCandidateMarkers = () => [];
+        const _resolveRichPinItem = (_it, m) => ({
+          raw: m, id: m.id, name: m.name, labelName: m.labelName, labelId: m.label_id,
+          iconUrl: '', parentLabelId: null, floorId: null, floorName: '',
+          isUnderground: false, iconSign: 0, zLevel: 0, imageUrl: '', description: ''
+        });
+        const _isNavLandmarkPin = () => false;
+        const _isPinMarked = (raw, _m, mset) => Boolean(raw && raw.id !== undefined && raw.id !== null && mset.has(String(raw.id)));
+        const _getLocalMarkOverride = () => null;
+        const _labelNameFor = () => 'Chests';
+        const extRequest = (path, opts) => { reqCalls.push({ path, body: opts.body }); return Promise.resolve({ ok: true }); };
+        const GH_TAB_ID = 'tab_dom_test';
+        const renderRouteBar = () => {};
+        const clearTspRouteFromMap = () => { overlayCalls.push('clear'); };
+        const renderTspRouteOnMap = (p) => { overlayCalls.push(p); };
+        const scheduleFilterPinRefresh = (ui, fc) => { reqCalls.push({ path: '_scheduleFilterPinRefresh', ui, fc }); };
+
+        ${extractedPageMain}
+
+        // 1. Capture pre-route pins on Map 2 before Route Detail hides markers
+        _capturePreRoutePinSnapshot(findMapContext(), 2);
+        pushNearbyPinsToServer(100, 100, 2, null, { force: true });
+        const preNearbyCount = reqCalls.filter((r) => r.path === '/nearby_pins').pop().body.pins.length;
+
+        // 2. Enter HoYoLAB Route Detail: map markers disappear and category sig collapses to '2|'
+        mockRouteState = 'detail';
+        const detailEl = document.createElement('div');
+        detailEl.className = 'route-detail';
+        document.body.appendChild(detailEl);
+        mockMarkers = [];
+        mockMarkedIds.add('101'); // Live mark of 101 while in Route Detail
+
+        pushNearbyPinsToServer(100, 100, 2, null, { force: true });
+        const duringDetailNearby = reqCalls.filter((r) => r.path === '/nearby_pins').pop().body;
+        const duringDetailLan = reqCalls.filter((r) => r.path === '/lan_pins').pop().body;
+
+        // Switching to Map 7 while still in detail must NOT leak Map 2 snapshot
+        mockMapId = 7;
+        const map7Nearby = queryNearbyUncollectedPins(100, 100, 260, 40);
+        mockMapId = 2;
+
+        // 3. Test deferred overlay redraw after .route-detail closes asynchronously post-click
+        activeWebRoute = {
+          active: true,
+          provider: 'hoyolab',
+          map_id: 2,
+          active_stops: [{ lat: 100, lng: 100, collected: false, kind: 'collectible' }],
+          active_edges: []
+        };
+        renderWebRouteOverlay(activeWebRoute); // Capture phase while .route-detail exists -> clears
+        const clearedWhileOpen = overlayCalls[overlayCalls.length - 1] === 'clear';
+        _schedulePostRouteCloseOverlayRedraw();
+        mockRouteState = null;
+        detailEl.remove(); // Vue removes drawer asynchronously after click capture phase
+        await new Promise((r) => setTimeout(r, 120));
+        const redrawnAfterClose = overlayCalls.some((c) => c && typeof c === 'object' && Array.isArray(c.ordered_pins) && c.ordered_pins.length === 1);
+
+        // 4. Outside Route Detail, genuinely unchecking all filters clears snapshot
+        _capturePreRoutePinSnapshot(findMapContext(), 2);
+        const snapSizeAfterGenuineUncheck = preRoutePinSnapshotByMap.get(2) ? preRoutePinSnapshotByMap.get(2).length : 0;
+
+        return {
+          preNearbyCount,
+          duringDetailNearbyIds: duringDetailNearby.pins.map((p) => p.id),
+          duringDetailFilterChanged: duringDetailNearby.filter_changed,
+          lastEnabledCatSig,
+          duringDetailLanCount: duringDetailLan.pins.length,
+          duringDetailLanMarked101: (duringDetailLan.pins.find((p) => p[0] === '101') || [])[5],
+          duringDetailLanMarked102: (duringDetailLan.pins.find((p) => p[0] === '102') || [])[5],
+          map7NearbyCount: map7Nearby.length,
+          clearedWhileOpen,
+          redrawnAfterClose,
+          snapSizeAfterGenuineUncheck
+        };
+      })()`);
+      if (res.preNearbyCount !== 2) throw new Error('Expected 2 pre-route pins, got ' + JSON.stringify(res));
+      if (JSON.stringify(res.duringDetailNearbyIds) !== '["102"]') {
+        throw new Error('Expected Ph\u01b0\u01a1ng \u00e1n A to preserve unmarked 102 and filter live-marked 101: ' + JSON.stringify(res));
+      }
+      if (res.duringDetailFilterChanged !== false || res.lastEnabledCatSig !== '2|17') {
+        throw new Error('Route detail must NOT clobber lastEnabledCatSig or trigger filter_changed: ' + JSON.stringify(res));
+      }
+      if (res.duringDetailLanCount !== 2 || res.duringDetailLanMarked101 !== 1 || res.duringDetailLanMarked102 !== 0) {
+        throw new Error('LAN snapshot must preserve 2 entries with live mark state 101=1, 102=0: ' + JSON.stringify(res));
+      }
+      if (res.map7NearbyCount !== 0) {
+        throw new Error('Map 2 snapshot must NOT leak onto Map 7: ' + JSON.stringify(res));
+      }
+      if (!res.clearedWhileOpen || !res.redrawnAfterClose) {
+        throw new Error('Post-route-close deferred overlay redraw failed: ' + JSON.stringify(res));
+      }
+      if (res.snapSizeAfterGenuineUncheck !== 0) {
+        throw new Error('Genuine filter uncheck outside route detail must clear snapshot: ' + JSON.stringify(res));
       }
     });
 

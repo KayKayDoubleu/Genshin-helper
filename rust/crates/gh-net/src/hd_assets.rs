@@ -929,7 +929,7 @@ impl UndergroundOverlayProvider {
         group_id: Option<i32>,
         async_override: Option<bool>,
     ) -> Option<(Arc<FrameBuf>, FloorOverlayRecord)> {
-        let entry = self.get_overlay_bytes_entry(map_id, floor_id, group_id, async_override)?;
+        let entry = self.get_overlay_bytes_entry(map_id, floor_id, group_id, async_override, false)?;
         let frame = decode_overlay_frame(&entry.raw_png)?;
         Some((Arc::new(frame), entry.record))
     }
@@ -940,6 +940,7 @@ impl UndergroundOverlayProvider {
         floor_id: i32,
         group_id: Option<i32>,
         async_override: Option<bool>,
+        local_only: bool,
     ) -> Option<CachedOverlayBytes> {
         let rec = group_id
             .and_then(|gid| self.inner.by_group_floor.get(&(map_id, gid, floor_id)))
@@ -973,7 +974,7 @@ impl UndergroundOverlayProvider {
             return Some(entry);
         }
 
-        if self.inner.offline {
+        if local_only || self.inner.offline {
             return None;
         }
 
@@ -1080,18 +1081,28 @@ impl Drop for UndergroundOverlayProvider {
     }
 }
 
+fn parse_ug_floor_spec(floor_id: &str) -> Option<(Option<i32>, i32)> {
+    let trimmed = floor_id.trim();
+    if let Some((g_str, f_str)) = trimmed.split_once(':') {
+        let gid = g_str.trim().parse::<i32>().ok()?;
+        let fid = f_str.trim().parse::<i32>().ok()?;
+        Some((Some(gid), fid))
+    } else {
+        let fid = trimmed.parse::<i32>().ok()?;
+        Some((None, fid))
+    }
+}
+
 impl UndergroundOverlaySource for UndergroundOverlayProvider {
     fn get_overlay_bytes(&self, map_id: i32, floor_id: &str, async_fetch: bool) -> Option<Vec<u8>> {
-        let trimmed = floor_id.trim();
-        let (group_id, fid) = if let Some((g_str, f_str)) = trimmed.split_once(':') {
-            let gid = g_str.trim().parse::<i32>().ok()?;
-            let fid = f_str.trim().parse::<i32>().ok()?;
-            (Some(gid), fid)
-        } else {
-            let fid = trimmed.parse::<i32>().ok()?;
-            (None, fid)
-        };
-        self.get_overlay_bytes_entry(map_id, fid, group_id, Some(async_fetch))
+        let (group_id, fid) = parse_ug_floor_spec(floor_id)?;
+        self.get_overlay_bytes_entry(map_id, fid, group_id, Some(async_fetch), false)
+            .map(|entry| entry.raw_png.to_vec())
+    }
+
+    fn get_cached_overlay_bytes(&self, map_id: i32, floor_id: &str) -> Option<Vec<u8>> {
+        let (group_id, fid) = parse_ug_floor_spec(floor_id)?;
+        self.get_overlay_bytes_entry(map_id, fid, group_id, None, true)
             .map(|entry| entry.raw_png.to_vec())
     }
 }
@@ -1586,6 +1597,13 @@ mod tests {
             .get_overlay_bytes(2, "100:501", false)
             .expect("trait bytes");
         assert_eq!(trait_bytes, raw_overlay);
+
+        // Local-only lookup returns mem/disk cache without hitting HTTP, and None on cache miss.
+        let cached_only = ug_off
+            .get_cached_overlay_bytes(2, "100:501")
+            .expect("cached-only disk/mem hit");
+        assert_eq!(cached_only, raw_overlay);
+        assert!(ug_off.get_cached_overlay_bytes(2, "100:999").is_none());
         ug_off.close();
 
         let _ = std::fs::remove_dir_all(&base);

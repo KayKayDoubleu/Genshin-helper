@@ -2007,6 +2007,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
     tracing::info!(
         "Tracking loop running (v5.4 Hybrid Minimap + 3-Anchor Map M FSM). Waiting for Genshin Impact window..."
     );
+    state.sync_tracker_ug_route_hints();
 
     let worker = TrackingWorker::spawn();
     let mut hires_timer = HighResTimer::new();

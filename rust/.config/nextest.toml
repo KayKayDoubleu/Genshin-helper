@@ -15,6 +15,13 @@ status-level = "pass"
 filter = 'test(/^hotkey::tests::(hook_lifecycle_lazy_enable_disable_and_live_rebind|stop_does_not_deadlock_when_in_flight_callback_reads_manager)$/) | test(/^state::tests::set_hotkeys_rebinding_kb_to_mouse_under_read_contention_does_not_deadlock$/)'
 threads-required = "num-test-threads"
 
+# Wall-clock latency regression tests in gh-core (<150 ms linearize_nodes, <5 s piecewise
+# calibration in debug builds) flake when oversubscribed by concurrent multi-threaded tests;
+# run each one alone without loosening its timing assertion.
+[[profile.default.overrides]]
+filter = 'test(/^route_doc::tests::wave3_route_doc_bounds_title_ram_cycles_and_multisection_totals$/) | test(/^map_bridge::tests::wave3_ssap_overflow_dense_colocated_and_large_calibration_are_bounded$/)'
+threads-required = "num-test-threads"
+
 [profile.cv-heavy]
 # Used with: cargo nextest run --manifest-path rust/Cargo.toml --workspace --profile cv-heavy --cargo-profile cv-bench --run-ignored all
 # Serialize test processes because gh-cv uses internal rayon parallelism and asserts strict wall-clock latency bounds (<3ms, <25ms, <150ms, <400ms); concurrent test processes oversubscribe CPU cores.

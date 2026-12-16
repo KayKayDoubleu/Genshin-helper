@@ -68,7 +68,7 @@ pub const TAB_VISIBLE_TTL_SECS: f64 = 20.0;
 /// Upper bound on tracked tab ids (oldest entries are pruned first).
 pub const TAB_VISIBILITY_MAXLEN: usize = 16;
 
-pub const HOTKEY_ACTIONS: [&str; 14] = [
+pub const HOTKEY_ACTIONS: [&str; 15] = [
     "sync",
     "debug",
     "switch",
@@ -83,6 +83,7 @@ pub const HOTKEY_ACTIONS: [&str; 14] = [
     "radar_toggle",
     "route_prev",
     "route_next",
+    "nav_detour",
 ];
 
 const HEADER_ALLOW_PRIVATE_NETWORK: HeaderName =
@@ -3219,6 +3220,7 @@ fn apply_standalone_hotkey(cfg: &mut AppConfig, action: &str, new_key: &str) -> 
         "radar_toggle" => cfg.hotkey_radar_toggle = norm.clone(),
         "route_prev" => cfg.hotkey_route_prev = norm.clone(),
         "route_next" => cfg.hotkey_route_next = norm.clone(),
+        "nav_detour" => cfg.hotkey_nav_detour = norm.clone(),
         _ => return (false, String::new()),
     }
     (true, format_hotkey_display_name(&norm))
@@ -5463,6 +5465,7 @@ async fn handle_route(
                     | "community_download"
                     | "open_routes_dir"
                     | "set_auto_pass"
+                    | "set_auto_detour"
             ))
     {
         return json_response(
@@ -9508,6 +9511,7 @@ mod tests {
             "community_download",
             "open_routes_dir",
             "set_auto_pass",
+            "set_auto_detour",
             "export",
         ] {
             let r = cli

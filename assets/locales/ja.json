@@ -63,6 +63,8 @@
   "hud.flash.locked_target": "ターゲット固定: {name}",
   "hud.flash.unlocked_target": "ターゲット固定を解除しました",
   "hud.flash.no_lock": "固定中のピンはありません",
+  "hud.flash.detour_locked": "寄り道ロック: {name}",
+  "hud.flash.detour_none": "付近にルート外のピンがありません",
   "hud.flash.route_reset": "ルート進捗を区間1へリセットしました",
   "hud.flash.web_failed": "Webマップ側で標記できませんでした — HoYoLAB上で手動標記してください",
   "hud.flash.web_unmark_failed": "Webマップ側で標記解除できませんでした — HoYoLAB上で手動解除してください",

@@ -1604,8 +1604,9 @@ pub fn compute_auto_jobs(
 }
 
 /// Computes bounded worker count when all pending video sessions hit the `.ghfc` frame cache:
-/// decoded-frame playback needs minimal RAM (~300 MiB/worker) and zero FFmpeg processes, so we
-/// scale up to `min(cpus - 4, 18)` (or `cpus` when `<= 8`) while leaving headroom for shared CV.
+/// capping cached workers at `(cpus / 2).clamp(8, 10)` avoids L3 cache thrashing on high-core
+/// CPUs (e.g. `10` on 24 logical CPUs) while giving every worker `cv >= 2` (and `cv = 3` on the 4
+/// heaviest LPT sessions). Uses `cpus` when `<= 8`.
 pub fn compute_auto_jobs_cached(
     logical_cpus: usize,
     avail_ram_mb: Option<u64>,
@@ -1616,7 +1617,7 @@ pub fn compute_auto_jobs_cached(
     let cpu_bound = if cpus <= 8 {
         cpus
     } else {
-        cpus.saturating_sub(4).clamp(8, 18)
+        (cpus / 2).clamp(8, 10)
     };
     let ram_budget_mb = match (avail_ram_mb, total_ram_mb) {
         (Some(avail), Some(total)) => avail.min((total * 3) / 4),
@@ -5750,8 +5751,8 @@ mod tests {
 
     #[test]
     fn compute_auto_jobs_cached_scales_without_ffmpeg_memory_bottleneck() {
-        assert_eq!(compute_auto_jobs_cached(24, Some(48_000), Some(65_000), 29), 18);
-        assert_eq!(compute_auto_jobs_cached(16, Some(32_000), Some(32_000), 29), 12);
+        assert_eq!(compute_auto_jobs_cached(24, Some(48_000), Some(65_000), 29), 10);
+        assert_eq!(compute_auto_jobs_cached(16, Some(32_000), Some(32_000), 29), 8);
         assert_eq!(compute_auto_jobs_cached(8, Some(16_000), Some(16_000), 29), 8);
         assert_eq!(compute_auto_jobs_cached(4, Some(16_000), Some(16_000), 29), 4);
         assert_eq!(compute_auto_jobs_cached(24, Some(48_000), Some(65_000), 5), 5);

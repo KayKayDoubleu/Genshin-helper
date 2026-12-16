@@ -262,7 +262,8 @@ document.addEventListener('DOMContentLoaded', () => {
     radar_toggle: ['alt+`', 'Alt + `'],
     route_prev: ['alt+f5', 'Alt + F5'],
     route_next: ['alt+f6', 'Alt + F6'],
-    nav_unlock: ['alt+f2', 'Alt + F2']
+    nav_unlock: ['alt+f2', 'Alt + F2'],
+    nav_detour: ['alt+v', 'Alt + V']
   };
   for (const [navKey, [navVal, navDisp]] of Object.entries(NAV_HOTKEY_DEFAULTS)) {
     const box = document.getElementById(`rec-box-${navKey}`);

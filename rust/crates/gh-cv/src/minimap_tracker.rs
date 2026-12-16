@@ -44,7 +44,7 @@ use gh_core::ui_layout::{GAMEPAD_HUD_SCALE, UiLayout, compute_ui_layout, detect_
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, s};
 use rustfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -456,6 +456,7 @@ pub struct MinimapTrackerConfig {
     pub enable_coarse_to_fine_sobel: bool,
     pub enable_stationary_settle: bool,
     pub enable_subpixel_pivot: bool,
+    pub relocating_hold_timeout_seconds: f64,
 }
 
 macro_rules! float_or_f64 {
@@ -529,6 +530,7 @@ impl Default for MinimapTrackerConfig {
             enable_coarse_to_fine_sobel: true,
             enable_stationary_settle: false,
             enable_subpixel_pivot: false,
+            relocating_hold_timeout_seconds: 15.0,
         }
     }
 }
@@ -576,6 +578,13 @@ impl MinimapTrackerConfig {
         if self.max_phase_fallback_frames < 1 {
             return Err(CvError::InvalidArgument(
                 "max_phase_fallback_frames must be >= 1".into(),
+            ));
+        }
+        if self.relocating_hold_timeout_seconds <= 0.0
+            || !self.relocating_hold_timeout_seconds.is_finite()
+        {
+            return Err(CvError::InvalidArgument(
+                "relocating_hold_timeout_seconds must be > 0".into(),
             ));
         }
         Ok(())
@@ -2046,6 +2055,10 @@ pub struct HybridMinimapTracker {
 
     pause_start_ts: Option<f64>,
     long_pause_pending: bool,
+    relocating_hold_since_ts: Option<f64>,
+    relocating_hold_frames: usize,
+    ug_wp_reloc_next_ts: f64,
+    route_ug_anchor_hints: Vec<(i32, f64, f64, Option<i32>)>,
     just_resumed_from_pause: bool,
     resume_frames_left: usize,
     relocate_tier2_left: usize,
@@ -2203,6 +2216,10 @@ impl HybridMinimapTracker {
             last_ug_cell_pending: false,
             pause_start_ts: None,
             long_pause_pending: false,
+            relocating_hold_since_ts: None,
+            relocating_hold_frames: 0,
+            ug_wp_reloc_next_ts: 0.0,
+            route_ug_anchor_hints: Vec::new(),
             just_resumed_from_pause: false,
             resume_frames_left: 0,
             relocate_tier2_left: 0,
@@ -3120,6 +3137,17 @@ impl HybridMinimapTracker {
     }
 
     #[inline]
+    fn clear_relocating_hold(&mut self) {
+        self.relocating_hold_since_ts = None;
+        self.relocating_hold_frames = 0;
+        self.ug_wp_reloc_next_ts = 0.0;
+    }
+
+    pub fn set_route_ug_anchor_hints(&mut self, hints: Vec<(i32, f64, f64, Option<i32>)>) {
+        self.route_ug_anchor_hints = hints;
+    }
+
+    #[inline]
     fn is_holding_unverified_pose(&self) -> bool {
         self.anchor_hold_streak > 0
             || self.motion_fallback_frames > 0
@@ -3178,6 +3206,7 @@ impl HybridMinimapTracker {
         }
         self.motion_fallback_frames = 0;
         self.clear_unverified_hold();
+        self.clear_relocating_hold();
         self.clear_phase_keyframe();
         self.zoom_regime = ZoomRegime::OpenWorld;
         self.zoom_alt_streak = 0;
@@ -3193,6 +3222,7 @@ impl HybridMinimapTracker {
         self.last_ug_cell_pending = false;
         self.pause_start_ts = None;
         self.long_pause_pending = false;
+        self.clear_relocating_hold();
         self.just_resumed_from_pause = false;
         self.resume_frames_left = 0;
         self.relocate_tier2_left = 0;
@@ -3331,6 +3361,7 @@ impl HybridMinimapTracker {
         self.cone_static_streak = 0;
         self.pending_body_heading = None;
         self.clear_unverified_hold();
+        self.clear_relocating_hold();
         self.clear_phase_keyframe();
         self.gate.reset_keyframe();
         let method = if reason.contains("paimon") {
@@ -3375,6 +3406,7 @@ impl HybridMinimapTracker {
         self.cone_static_streak = 0;
         self.pending_body_heading = None;
         self.clear_unverified_hold();
+        self.clear_relocating_hold();
         self.clear_phase_keyframe();
         self.gate.reset_keyframe();
         self.fsm.pause(ts)?;
@@ -4353,6 +4385,25 @@ impl HybridMinimapTracker {
         floor_id: i32,
         group_id: Option<i32>,
     ) -> UgOverlayLoad {
+        self.load_ug_overlay_internal(map_id, floor_id, group_id, false)
+    }
+
+    fn load_ug_overlay_local_only(
+        &mut self,
+        map_id: i32,
+        floor_id: i32,
+        group_id: Option<i32>,
+    ) -> UgOverlayLoad {
+        self.load_ug_overlay_internal(map_id, floor_id, group_id, true)
+    }
+
+    fn load_ug_overlay_internal(
+        &mut self,
+        map_id: i32,
+        floor_id: i32,
+        group_id: Option<i32>,
+        local_only: bool,
+    ) -> UgOverlayLoad {
         let (Some(db), Some(ug)) = (self.multimap_db.as_ref(), self.ug_provider.as_ref()) else {
             return UgOverlayLoad::Missing;
         };
@@ -4371,11 +4422,19 @@ impl HybridMinimapTracker {
         }
 
         let floor_key = format!("{}:{}", rec.group_id, rec.floor_id);
-        let bytes = ug
-            .get_overlay_bytes(map_id, &floor_key, true)
-            .or_else(|| ug.get_overlay_bytes(map_id, &rec.floor_id.to_string(), true));
+        let bytes = if local_only {
+            ug.get_cached_overlay_bytes(map_id, &floor_key)
+                .or_else(|| ug.get_cached_overlay_bytes(map_id, &rec.floor_id.to_string()))
+        } else {
+            ug.get_overlay_bytes(map_id, &floor_key, true)
+                .or_else(|| ug.get_overlay_bytes(map_id, &rec.floor_id.to_string(), true))
+        };
         let Some(png_bytes) = bytes else {
-            return UgOverlayLoad::Pending;
+            return if local_only {
+                UgOverlayLoad::Missing
+            } else {
+                UgOverlayLoad::Pending
+            };
         };
         let Ok((gray, alpha)) = overlay_bytes_to_gray_and_alpha(&png_bytes) else {
             return UgOverlayLoad::Missing;
@@ -4792,56 +4851,14 @@ impl HybridMinimapTracker {
         .map(|(wx, wy, corr, _)| (wx, wy, corr))
     }
 
-    /// Runs a single Sobel template-match stage and returns `(wx, wy, corr, peak_margin)`
-    /// where `peak_margin` is the primary peak minus the strongest secondary peak outside 12w.
-    #[allow(clippy::too_many_arguments)]
-    fn run_sobel_stage_detail(
+    fn prepare_sobel_edge_template(
         &mut self,
         mm_work: ArrayView2<'_, u8>,
-        cell_idx: usize,
-        use_half: bool,
-        anchor_x: f64,
-        anchor_y: f64,
-        span_world: f64,
-        search_rad_w: f64,
+        tpl_sz: usize,
         eff_cone: Option<f64>,
         clean_src: Option<(ArrayView3<'_, u8>, f64, bool)>,
         cone_mode: SobelConeMask,
-    ) -> Option<(f64, f64, f64, f64)> {
-        let (cell_ox, cell_oy, eff_ppu, tpl_sz, x0, y0, roi_edge) = {
-            let cell = &mut self.cell_cache[cell_idx].1;
-            let ppu = cell.ppu;
-            let (full_h, full_w) = cell.sobel.dim();
-            let (s_ref_view, e_ppu) = if use_half {
-                if cell.sobel_half.is_none() {
-                    let hw = (full_w / 2).max(16);
-                    let hh = (full_h / 2).max(16);
-                    cell.sobel_half =
-                        resize_f32(cell.sobel.view(), hw, hh, Interpolation::Area).ok();
-                }
-                let sh = cell.sobel_half.as_ref()?;
-                let ep = ppu * (sh.dim().1 as f64 / full_w as f64);
-                (sh.view(), ep)
-            } else {
-                (cell.sobel.view(), ppu)
-            };
-
-            let tpl_sz = round_usize_even(span_world * e_ppu).max(24);
-            let ax_px = (anchor_x - cell.ox) * e_ppu;
-            let ay_px = (anchor_y - cell.oy) * e_ppu;
-            let half_need = round_usize_even(0.5 * tpl_sz as f64 + search_rad_w * e_ppu) + 2;
-            let (s_h, s_w) = s_ref_view.dim();
-            let x0 = ((ax_px - half_need as f64).floor() as isize).max(0) as usize;
-            let y0 = ((ay_px - half_need as f64).floor() as isize).max(0) as usize;
-            let x1 = s_w.min(((ax_px + half_need as f64).ceil() as isize).max(0) as usize);
-            let y1 = s_h.min(((ay_px + half_need as f64).ceil() as isize).max(0) as usize);
-            if x1.saturating_sub(x0) <= tpl_sz + 2 || y1.saturating_sub(y0) <= tpl_sz + 2 {
-                return None;
-            }
-            let roi_owned = s_ref_view.slice(s![y0..y1, x0..x1]).to_owned();
-            (cell.ox, cell.oy, e_ppu, tpl_sz, x0, y0, roi_owned)
-        };
-
+    ) -> Option<(Array2<f32>, f64)> {
         let tpl_mm = if mm_work.dim() == (tpl_sz, tpl_sz) {
             mm_work.to_owned()
         } else {
@@ -4923,16 +4940,29 @@ impl HybridMinimapTracker {
                 }
             }
         }
+        let scale_c = (acnt as f64 / (tpl_sz * tpl_sz) as f64).sqrt();
+        Some((tpl_zm, scale_c))
+    }
 
-        let res =
-            match_template_f32(roi_edge.view(), tpl_zm.view(), TemplateMatchMode::CcoeffNormed)
-                .ok()?;
+    fn match_sobel_template_roi(
+        tpl_zm: ArrayView2<'_, f32>,
+        scale_c: f64,
+        roi_edge: ArrayView2<'_, f32>,
+        roi_ox: f64,
+        roi_oy: f64,
+        eff_ppu: f64,
+    ) -> Option<(f64, f64, f64, f64)> {
+        let tpl_sz = tpl_zm.dim().0;
+        let (rh_roi, rw_roi) = roi_edge.dim();
+        if rh_roi <= tpl_sz + 1 || rw_roi <= tpl_sz + 1 {
+            return None;
+        }
+        let res = match_template_f32(roi_edge, tpl_zm, TemplateMatchMode::CcoeffNormed).ok()?;
         let (_, raw_mv_f32, _, (mx, my)) = min_max_loc_f32(res.view()).ok()?;
         let raw_mv = raw_mv_f32 as f64;
         if !raw_mv.is_finite() {
             return None;
         }
-        let scale_c = (acnt as f64 / (tpl_sz * tpl_sz) as f64).sqrt();
         let corr = (raw_mv / scale_c.max(0.25)).min(1.0);
         let (rh, rw) = res.dim();
         let r_excl = (12.0 * eff_ppu).round().max(3.0);
@@ -4976,9 +5006,73 @@ impl HybridMinimapTracker {
             0.0
         };
 
-        let wx = cell_ox + (x0 as f64 + mx as f64 + sub_x + 0.5 * tpl_sz as f64) / eff_ppu;
-        let wy = cell_oy + (y0 as f64 + my as f64 + sub_y + 0.5 * tpl_sz as f64) / eff_ppu;
+        let wx = roi_ox + (mx as f64 + sub_x + 0.5 * tpl_sz as f64) / eff_ppu;
+        let wy = roi_oy + (my as f64 + sub_y + 0.5 * tpl_sz as f64) / eff_ppu;
         Some((wx, wy, corr, peak_margin))
+    }
+
+    /// Runs a single Sobel template-match stage and returns `(wx, wy, corr, peak_margin)`
+    /// where `peak_margin` is the primary peak minus the strongest secondary peak outside 12w.
+    #[allow(clippy::too_many_arguments)]
+    fn run_sobel_stage_detail(
+        &mut self,
+        mm_work: ArrayView2<'_, u8>,
+        cell_idx: usize,
+        use_half: bool,
+        anchor_x: f64,
+        anchor_y: f64,
+        span_world: f64,
+        search_rad_w: f64,
+        eff_cone: Option<f64>,
+        clean_src: Option<(ArrayView3<'_, u8>, f64, bool)>,
+        cone_mode: SobelConeMask,
+    ) -> Option<(f64, f64, f64, f64)> {
+        let (cell_ox, cell_oy, eff_ppu, tpl_sz, x0, y0, roi_edge) = {
+            let cell = &mut self.cell_cache[cell_idx].1;
+            let ppu = cell.ppu;
+            let (full_h, full_w) = cell.sobel.dim();
+            let (s_ref_view, e_ppu) = if use_half {
+                if cell.sobel_half.is_none() {
+                    let hw = (full_w / 2).max(16);
+                    let hh = (full_h / 2).max(16);
+                    cell.sobel_half =
+                        resize_f32(cell.sobel.view(), hw, hh, Interpolation::Area).ok();
+                }
+                let sh = cell.sobel_half.as_ref()?;
+                let ep = ppu * (sh.dim().1 as f64 / full_w as f64);
+                (sh.view(), ep)
+            } else {
+                (cell.sobel.view(), ppu)
+            };
+
+            let tpl_sz = round_usize_even(span_world * e_ppu).max(24);
+            let ax_px = (anchor_x - cell.ox) * e_ppu;
+            let ay_px = (anchor_y - cell.oy) * e_ppu;
+            let half_need = round_usize_even(0.5 * tpl_sz as f64 + search_rad_w * e_ppu) + 2;
+            let (s_h, s_w) = s_ref_view.dim();
+            let x0 = ((ax_px - half_need as f64).floor() as isize).max(0) as usize;
+            let y0 = ((ay_px - half_need as f64).floor() as isize).max(0) as usize;
+            let x1 = s_w.min(((ax_px + half_need as f64).ceil() as isize).max(0) as usize);
+            let y1 = s_h.min(((ay_px + half_need as f64).ceil() as isize).max(0) as usize);
+            if x1.saturating_sub(x0) <= tpl_sz + 2 || y1.saturating_sub(y0) <= tpl_sz + 2 {
+                return None;
+            }
+            let roi_owned = s_ref_view.slice(s![y0..y1, x0..x1]).to_owned();
+            (cell.ox, cell.oy, e_ppu, tpl_sz, x0, y0, roi_owned)
+        };
+
+        let (tpl_zm, scale_c) =
+            self.prepare_sobel_edge_template(mm_work, tpl_sz, eff_cone, clean_src, cone_mode)?;
+        let roi_ox = cell_ox + (x0 as f64) / eff_ppu;
+        let roi_oy = cell_oy + (y0 as f64) / eff_ppu;
+        Self::match_sobel_template_roi(
+            tpl_zm.view(),
+            scale_c,
+            roi_edge.view(),
+            roi_ox,
+            roi_oy,
+            eff_ppu,
+        )
     }
 
     fn pre_rotate_minimap_cw(mm_gray: ArrayView2<'_, u8>, pre_rotate_cw_deg: f64) -> Option<Array2<u8>> {
@@ -5696,6 +5790,37 @@ impl HybridMinimapTracker {
         span_w: f64,
         cone_mask_opt: Option<f64>,
     ) -> FloorScoreOutcome {
+        let cur_fname = self.fsm.floor_name.clone();
+        self.score_ug_floor_at_span_with_meta(
+            mm_gray,
+            mm_bgr,
+            map_id,
+            fid,
+            None,
+            cur_fname,
+            wx,
+            wy,
+            span_w,
+            cone_mask_opt,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_ug_floor_at_span_with_meta(
+        &mut self,
+        mm_gray: ArrayView2<'_, u8>,
+        mm_bgr: Option<ArrayView3<'_, u8>>,
+        map_id: i32,
+        fid: i32,
+        group_id: Option<i32>,
+        floor_name: String,
+        wx: f64,
+        wy: f64,
+        span_w: f64,
+        cone_mask_opt: Option<f64>,
+        allow_chasm_annulus: bool,
+    ) -> FloorScoreOutcome {
         let rot_deg = if self.minimap_mode == MinimapMode::FollowView
             && self.map_rotation_deg.abs() > 0.5
         {
@@ -5742,7 +5867,6 @@ impl HybridMinimapTracker {
             (false, Array2::<u8>::zeros((tpl_sz, tpl_sz)))
         };
         let empty_prewarped: BTreeMap<i32, (Array2<u8>, Array2<u8>)> = BTreeMap::new();
-        let cur_fname = self.fsm.floor_name.clone();
         self.score_ug_floor_composite(
             mm_t.view(),
             has_surf,
@@ -5752,14 +5876,14 @@ impl HybridMinimapTracker {
             cone_mask_opt,
             map_id,
             fid,
-            None,
-            cur_fname,
+            group_id,
+            floor_name,
             wx,
             wy,
             half_ext,
             ppu,
             &empty_prewarped,
-            false,
+            allow_chasm_annulus,
         )
     }
 
@@ -6584,6 +6708,7 @@ impl HybridMinimapTracker {
         self.direct_floor_streak = 0;
         self.motion_fallback_frames = 0;
         self.clear_unverified_hold();
+        self.clear_relocating_hold();
         self.consecutive_sift_misses = 0;
         self.sift_interframe_budget = 0;
         self.just_resumed_from_pause = false;
@@ -6980,6 +7105,7 @@ impl HybridMinimapTracker {
         self.resume_frames_left = 0;
         self.motion_fallback_frames = 0;
         self.clear_unverified_hold();
+        self.clear_relocating_hold();
         self.consecutive_sift_misses = 0;
         self.sift_interframe_budget = 0;
         self.pending_layer_key = None;
@@ -7025,6 +7151,439 @@ impl HybridMinimapTracker {
             p_score,
             gninl,
         ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_ug_waypoint_relocate(
+        &mut self,
+        target_map_id: i32,
+        mm_gray: ArrayView2<'_, u8>,
+        mm_bgr: Option<ArrayView3<'_, u8>>,
+        ts: f64,
+        p_score: f64,
+        cone_excl: f64,
+        t_match_start: Instant,
+    ) -> Option<MinimapPose> {
+        if !self.config.enable_global_relocate {
+            return None;
+        }
+        let db = self.multimap_db.as_ref().map(Arc::clone)?;
+        let _ = self.ug_provider.as_ref()?;
+        if ts > 0.0 && self.ug_wp_reloc_next_ts > 0.0 && ts < self.ug_wp_reloc_next_ts {
+            return None;
+        }
+        let retry_cooldown_s = if self.long_pause_pending
+            && self.relocating_hold_since_ts.is_none_or(|t0| (ts - t0) < 1.5)
+        {
+            0.22
+        } else {
+            0.55
+        };
+
+        #[derive(Clone)]
+        struct UgWpCand {
+            wx: f64,
+            wy: f64,
+            group_id: Option<i32>,
+            floor_id: i32,
+            floor_name: String,
+            fetch_allowed: bool,
+        }
+
+        let mut seen: HashSet<(i32, i64, i64)> = HashSet::new();
+        let mut cands: Vec<UgWpCand> = Vec::new();
+        let mut push_cand = |wx: f64,
+                             wy: f64,
+                             group_id: Option<i32>,
+                             floor_id: i32,
+                             floor_name: String,
+                             fetch_allowed: bool| {
+            let qx = (wx / 16.0).round() as i64;
+            let qy = (wy / 16.0).round() as i64;
+            if seen.insert((floor_id, qx, qy)) {
+                cands.push(UgWpCand {
+                    wx,
+                    wy,
+                    group_id,
+                    floor_id,
+                    floor_name,
+                    fetch_allowed,
+                });
+            }
+        };
+
+        // 1. Active route underground anchors/stops on `target_map_id` (fetchable).
+        for &(h_mid, h_wx, h_wy, h_fid_opt) in &self.route_ug_anchor_hints {
+            if h_mid != target_map_id || !h_wx.is_finite() || !h_wy.is_finite() {
+                continue;
+            }
+            if let Some(fid) = h_fid_opt {
+                let gid = db.resolve_floor_group_id(target_map_id, fid);
+                if let Some(rec) = db.get_floor_overlay(target_map_id, fid, gid) {
+                    let fname = if rec.floor_short.trim().is_empty() {
+                        db.resolve_floor_label(target_map_id, fid)
+                            .unwrap_or_else(|| "B1".to_owned())
+                    } else {
+                        rec.floor_short.clone()
+                    };
+                    push_cand(h_wx, h_wy, Some(rec.group_id), fid, fname, true);
+                }
+            } else {
+                for rec in db.find_overlapping_floors(target_map_id, h_wx, h_wy, 48.0) {
+                    push_cand(
+                        h_wx,
+                        h_wy,
+                        Some(rec.group_id),
+                        rec.floor_id,
+                        rec.floor_short.clone(),
+                        true,
+                    );
+                }
+            }
+        }
+
+        let prev_pos = if self.fsm.map_id == Some(target_map_id) {
+            self.fsm.x.zip(self.fsm.y)
+        } else {
+            None
+        };
+        let prev_gid = if self.fsm.map_id == Some(target_map_id) && self.fsm.is_underground {
+            self.fsm
+                .floor_id
+                .and_then(|fid| db.resolve_floor_group_id(target_map_id, fid))
+        } else {
+            None
+        };
+
+        struct UgWpRow {
+            same_grp: bool,
+            is_primary: bool,
+            dist: f64,
+            wx: f64,
+            wy: f64,
+            group_id: Option<i32>,
+            floor_id: i32,
+            floor_name: String,
+        }
+        let mut wp_rows: Vec<UgWpRow> = Vec::new();
+        for wp in db.waypoints_for_map(target_map_id) {
+            let Some(ref pg) = wp.point_group else {
+                continue;
+            };
+            let Some(fid) = pg.floor_id else {
+                continue;
+            };
+            if !wp.x_pos.is_finite() || !wp.y_pos.is_finite() {
+                continue;
+            }
+            let Some(rec) = db.get_floor_overlay(target_map_id, fid, Some(pg.group_id)) else {
+                continue;
+            };
+            let fname = if rec.floor_short.trim().is_empty() {
+                db.resolve_floor_label(target_map_id, fid)
+                    .unwrap_or_else(|| "B1".to_owned())
+            } else {
+                rec.floor_short.clone()
+            };
+            let same_grp = prev_gid == Some(rec.group_id);
+            let dist = prev_pos
+                .map(|(px, py)| (wp.x_pos - px).hypot(wp.y_pos - py))
+                .unwrap_or(0.0);
+            wp_rows.push(UgWpRow {
+                same_grp,
+                is_primary: wp.is_primary,
+                dist,
+                wx: wp.x_pos,
+                wy: wp.y_pos,
+                group_id: Some(rec.group_id),
+                floor_id: fid,
+                floor_name: fname,
+            });
+        }
+
+        // 2. Priority UG waypoints: same point_group siblings + <= 12 nearest primary within 1800w.
+        wp_rows.sort_by(|a, b| {
+            b.same_grp
+                .cmp(&a.same_grp)
+                .then_with(|| b.is_primary.cmp(&a.is_primary))
+                .then_with(|| a.dist.total_cmp(&b.dist))
+                .then_with(|| a.floor_id.cmp(&b.floor_id))
+        });
+        let mut nearby_fetch_budget = 12usize;
+        let mut tier_b_indices: Vec<usize> = Vec::new();
+        for (idx, row) in wp_rows.iter().enumerate() {
+            if row.same_grp {
+                push_cand(
+                    row.wx,
+                    row.wy,
+                    row.group_id,
+                    row.floor_id,
+                    row.floor_name.clone(),
+                    true,
+                );
+            } else if prev_pos.is_some()
+                && row.is_primary
+                && row.dist <= 1800.0
+                && nearby_fetch_budget > 0
+            {
+                nearby_fetch_budget -= 1;
+                push_cand(
+                    row.wx,
+                    row.wy,
+                    row.group_id,
+                    row.floor_id,
+                    row.floor_name.clone(),
+                    true,
+                );
+            } else {
+                tier_b_indices.push(idx);
+            }
+        }
+        // 3. Remaining UG waypoints: cache-only lookup (zero HTTP storm).
+        for idx in tier_b_indices {
+            let row = &wp_rows[idx];
+            push_cand(
+                row.wx,
+                row.wy,
+                row.group_id,
+                row.floor_id,
+                row.floor_name.clone(),
+                false,
+            );
+        }
+
+        if cands.is_empty() {
+            self.ug_wp_reloc_next_ts = ts + retry_cooldown_s;
+            return None;
+        }
+
+        let is_fv = self.minimap_mode == MinimapMode::FollowView;
+        let pre_rot = if is_fv { -self.map_rotation_deg } else { 0.0 };
+        let mm_rot_owned;
+        let mm_work = if pre_rot.abs() > 0.25 {
+            let Some(rot) = Self::pre_rotate_minimap_cw(mm_gray, pre_rot) else {
+                self.ug_wp_reloc_next_ts = ts + retry_cooldown_s;
+                return None;
+            };
+            mm_rot_owned = rot;
+            mm_rot_owned.view()
+        } else {
+            mm_gray
+        };
+        let eff_cone = if is_fv {
+            Some(wrap_angle_360(pre_rot))
+        } else {
+            self.cone_mask_heading().map(|c| wrap_angle_360(c + pre_rot))
+        };
+        let clean_src = mm_bgr.map(|b| (b, pre_rot, true));
+        let cone_mask_opt = if self.minimap_mode == MinimapMode::LockDirection {
+            self.cone_mask_heading()
+        } else {
+            None
+        };
+
+        let mut probe_spans: Vec<f64> = Vec::with_capacity(3);
+        if self.span_confirmed {
+            probe_spans.push(self.confirmed_span_world);
+        }
+        for s in [180.0_f64, 360.0_f64] {
+            if probe_spans.iter().all(|&x| (x - s).abs() > 20.0) {
+                probe_spans.push(s);
+            }
+        }
+        let ppu = 0.5_f64;
+        let mut prep_spans: Vec<(f64, usize, Array2<f32>, f64)> = Vec::with_capacity(probe_spans.len());
+        for span_w in probe_spans {
+            let tpl_sz = round_usize_even(span_w * ppu).clamp(24, 220);
+            if let Some((tpl_zm, scale_c)) = self.prepare_sobel_edge_template(
+                mm_work,
+                tpl_sz,
+                eff_cone,
+                clean_src,
+                SobelConeMask::FullSector50,
+            ) {
+                prep_spans.push((span_w, tpl_sz, tpl_zm, scale_c));
+            }
+        }
+        if prep_spans.is_empty() {
+            self.ug_wp_reloc_next_ts = ts + retry_cooldown_s;
+            return None;
+        }
+
+        struct UgBestMatch {
+            wx: f64,
+            wy: f64,
+            corr: f64,
+            span_w: f64,
+            fid: i32,
+            fname: String,
+            full_zncc: f64,
+            in_zncc: f64,
+            rank_score: f64,
+        }
+        let mut best: Option<UgBestMatch> = None;
+
+        for cand in cands {
+            if !cand.fetch_allowed
+                && best
+                    .as_ref()
+                    .is_some_and(|b| b.corr >= 0.62 && b.full_zncc >= 0.60)
+            {
+                break;
+            }
+            let ov_res = if cand.fetch_allowed {
+                self.load_ug_overlay_cached(target_map_id, cand.floor_id, cand.group_id)
+            } else {
+                self.load_ug_overlay_local_only(target_map_id, cand.floor_id, cand.group_id)
+            };
+            let UgOverlayLoad::Ready(ov_idx) = ov_res else {
+                continue;
+            };
+            for (span_w, tpl_sz, tpl_zm, scale_c) in &prep_spans {
+                let half_ext = 0.5 * (*tpl_sz as f64) / ppu + 28.0 + 4.0;
+                let (patch_opt, meta) = {
+                    let ov = &self.ug_overlay_cache[ov_idx].1;
+                    extract_underground_patch_gray_and_alpha(
+                        ov.gray.view(),
+                        ov.alpha.view(),
+                        &ov.bounds,
+                        cand.wx,
+                        cand.wy,
+                        half_ext,
+                        ppu,
+                        None,
+                    )
+                };
+                let Some((fg, fa)) = patch_opt else {
+                    continue;
+                };
+                let opaque_cnt = fa.iter().filter(|&&a| a >= ALPHA_TRANSPARENT_CUTOFF).count();
+                if opaque_cnt * 10 < fa.len() {
+                    continue;
+                }
+                if fg.as_slice().is_none_or(|sl| std_f64_u8(sl) < 3.0) {
+                    continue;
+                }
+                let Ok(roi_edge) = sobel_magnitude_u8_f32(fg.view()) else {
+                    continue;
+                };
+                let Some((raw_wx, raw_wy, corr, _)) = Self::match_sobel_template_roi(
+                    tpl_zm.view(),
+                    *scale_c,
+                    roi_edge.view(),
+                    meta.origin_wx,
+                    meta.origin_wy,
+                    meta.px_per_unit,
+                ) else {
+                    continue;
+                };
+                if corr < 0.45 {
+                    continue;
+                }
+                let outcome = self.score_ug_floor_at_span_with_meta(
+                    mm_gray,
+                    mm_bgr,
+                    target_map_id,
+                    cand.floor_id,
+                    cand.group_id,
+                    cand.floor_name.clone(),
+                    raw_wx,
+                    raw_wy,
+                    *span_w,
+                    cone_mask_opt,
+                    false,
+                );
+                if let FloorScoreOutcome::Scored(ev) = outcome
+                    && ev.eligible_from_surface
+                    && ev.full_zncc >= 0.50
+                    && ev.in_zncc >= 0.44
+                    && ev.in_l1 <= 42.0
+                    && ev.score >= 0.22
+                {
+                    let (final_wx, final_wy) =
+                        self.apply_pivot_offset(raw_wx, raw_wy, *span_w, -pre_rot);
+                    let rank_score = ev.score + 0.35 * corr;
+                    if best.as_ref().is_none_or(|b| rank_score > b.rank_score) {
+                        best = Some(UgBestMatch {
+                            wx: final_wx,
+                            wy: final_wy,
+                            corr,
+                            span_w: *span_w,
+                            fid: cand.floor_id,
+                            fname: cand.floor_name.clone(),
+                            full_zncc: ev.full_zncc,
+                            in_zncc: ev.in_zncc,
+                            rank_score,
+                        });
+                    }
+                }
+            }
+        }
+
+        let Some(winner) = best else {
+            self.ug_wp_reloc_next_ts = ts + retry_cooldown_s;
+            return None;
+        };
+
+        self.long_pause_pending = false;
+        self.relocate_tier2_left = 0;
+        self.just_resumed_from_pause = false;
+        self.resume_frames_left = 0;
+        self.motion_fallback_frames = 0;
+        self.clear_unverified_hold();
+        self.clear_relocating_hold();
+        self.consecutive_sift_misses = 0;
+        self.sift_interframe_budget = 0;
+        self.pending_layer_key = None;
+        self.pending_layer_score = 0;
+        self.direct_floor_cand = None;
+        self.direct_floor_streak = 0;
+        self.global_vote_bins.clear();
+        self.global_vote_map_id = None;
+        self.global_query_count = 0;
+        self.global_consec_fails = 0;
+        self.global_next_allowed_ts = 0.0;
+        self.last_zoom_tier = -1;
+        self.stationary_settled = false;
+        self.confirmed_span_world = winner.span_w;
+        self.span_confirmed = true;
+        self.zoom_regime = if winner.span_w < 230.0 {
+            ZoomRegime::City
+        } else {
+            ZoomRegime::OpenWorld
+        };
+        self.zoom_alt_streak = 0;
+        if self.manual_floor_lock.as_ref().is_some_and(|lk| {
+            lk.map_id != target_map_id
+                || lk.floor_id != Some(winner.fid)
+                || (lk.anchor_xy.0 - winner.wx).hypot(lk.anchor_xy.1 - winner.wy) > 250.0
+        }) {
+            self.manual_floor_lock = None;
+        }
+        let _ = self.fsm.set_anchor(
+            target_map_id,
+            winner.wx,
+            winner.wy,
+            ts,
+            true,
+            Some(winner.fid),
+            &winner.fname,
+        );
+        self.seed_phase_keyframe_lazy(mm_gray, cone_excl, Some((winner.wx, winner.wy)));
+        self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
+        let conf = (0.5 * winner.corr + 0.5 * winner.in_zncc.max(winner.full_zncc)).clamp(0.45, 0.99);
+        let reason = format!("ug_wp_relocate_{}", winner.fname);
+        let mut pose = self.build_pose(
+            ts,
+            false,
+            "ug_wp_relocate",
+            Some(reason),
+            true,
+            p_score,
+            0,
+        );
+        pose.confidence = conf;
+        Some(pose)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7111,6 +7670,19 @@ impl HybridMinimapTracker {
             )
         {
             return Ok(glob_pose);
+        }
+        if self.anchor_hold_streak >= 4
+            && let Some(ug_pose) = self.try_ug_waypoint_relocate(
+                map_id,
+                mm_gray,
+                mm_bgr_opt,
+                ts,
+                p_score,
+                cone_excl,
+                t_match_start,
+            )
+        {
+            return Ok(ug_pose);
         }
 
         // Bounded hold: if minimap content keeps changing without any match for at least
@@ -7888,6 +8460,18 @@ impl HybridMinimapTracker {
                 self.matcher_calls += 1;
                 return Ok(cold_pose);
             }
+            if let Some(ug_pose) = self.try_ug_waypoint_relocate(
+                target_mid,
+                mm_gray,
+                mm_bgr_opt,
+                ts,
+                p_score,
+                cone_excl,
+                Instant::now(),
+            ) {
+                self.matcher_calls += 1;
+                return Ok(ug_pose);
+            }
             self.seed_phase_keyframe_lazy(mm_gray, cone_excl, None);
             let (_, _, reason) = self.fsm.update(
                 &PoseMeasurement {
@@ -8219,6 +8803,7 @@ impl HybridMinimapTracker {
             self.resume_frames_left = 0;
             self.long_pause_pending = false;
             self.relocate_tier2_left = 0;
+            self.clear_relocating_hold();
             self.global_vote_bins.clear();
             self.global_vote_map_id = None;
             self.global_query_count = 0;
@@ -8496,6 +9081,7 @@ impl HybridMinimapTracker {
                 self.relocate_tier2_left = 0;
                 self.just_resumed_from_pause = false;
                 self.motion_fallback_frames = 0;
+                self.clear_relocating_hold();
                 self.global_vote_bins.clear();
                 self.global_vote_map_id = None;
                 self.global_query_count = 0;
@@ -8541,6 +9127,49 @@ impl HybridMinimapTracker {
                 t_match_start,
             ) {
                 return Ok(glob_pose);
+            }
+
+            if let Some(ug_pose) = self.try_ug_waypoint_relocate(
+                map_id,
+                mm_gray,
+                mm_bgr_opt,
+                ts,
+                p_score,
+                cone_excl,
+                t_match_start,
+            ) {
+                return Ok(ug_pose);
+            }
+
+            let hold_since = *self.relocating_hold_since_ts.get_or_insert(ts);
+            self.relocating_hold_frames = self.relocating_hold_frames.saturating_add(1);
+            if self.relocating_hold_frames >= 6
+                && (ts - hold_since) >= self.config.relocating_hold_timeout_seconds
+            {
+                self.long_pause_pending = false;
+                self.relocate_tier2_left = 0;
+                self.just_resumed_from_pause = false;
+                self.resume_frames_left = 0;
+                self.motion_fallback_frames = 0;
+                self.pending_layer_key = None;
+                self.pending_layer_score = 0;
+                self.clear_unverified_hold();
+                self.clear_relocating_hold();
+                self.fsm.set_floor(false, None, "G");
+                self.manual_floor_lock = None;
+                self.span_confirmed = false;
+                self.clear_phase_keyframe();
+                self.fsm.force_lost(ts)?;
+                self.last_match_ms = t_match_start.elapsed().as_secs_f64() * 1000.0;
+                return Ok(self.build_pose(
+                    ts,
+                    false,
+                    "relocating_hold_timeout",
+                    Some("relocating_hold_timeout".to_owned()),
+                    false,
+                    p_score,
+                    0,
+                ));
             }
 
             self.clear_phase_keyframe();
@@ -11166,6 +11795,10 @@ mod tests {
             }
             None
         }
+
+        fn get_cached_overlay_bytes(&self, map_id: i32, floor_spec: &str) -> Option<Vec<u8>> {
+            self.get_overlay_bytes(map_id, floor_spec, false)
+        }
     }
 
     fn build_textured_gray(h: usize, w: usize, freq_a: f64, freq_b: f64, phase: f64) -> Array2<u8> {
@@ -12208,6 +12841,305 @@ mod tests {
         assert!(tracker.span_confirmed);
         let err = (p_ok.world_x.unwrap() - 1024.0).hypot(p_ok.world_y.unwrap() - 1024.0);
         assert!(err < 4.0, "expected <4w error on Step 5D UG recovery, got {err:.2}w");
+    }
+
+    #[test]
+    fn ug_step5d_relocating_hold_relocates_to_sibling_underground_waypoint() {
+        let tmp = TempDirGuard::new("gh_mt_5d_ug_wp_reloc");
+        let surf_raster = build_textured_gray(1024, 1024, 0.21, 0.17, 0.2);
+        let mut terrain = BTreeMap::new();
+        terrain.insert(
+            2,
+            Arc::new(TerrainRaster {
+                gray: surf_raster,
+                meta: [0.0, 0.0, -1.0, 0.0, 0.0],
+            }),
+        );
+        let cache = Arc::new(
+            LruTerrainTileCache::from_config(TileCacheConfig {
+                max_tiles: 16,
+                tile_size: 256,
+                npz_path: None,
+                use_default_npz: false,
+                disk_cache_dir: Some(tmp.0.join("tiles")),
+                terrain_data: terrain,
+                tile_provider: None,
+                async_fetch: false,
+            })
+            .unwrap(),
+        );
+        // Reproduces group 239 teleport from B3 (floor 357 @ 1024,1024) 327w away to
+        // sibling B2 waypoint 106195 (floor 356 @ 1351,1024) with (+2, -12) spawn offset.
+        let mm_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "2": {
+                    "id": 2,
+                    "name": "Teyvat",
+                    "point_groups": [{
+                        "id": 239,
+                        "map_id": 2,
+                        "name": "Crystal-Tree Grotto",
+                        "floors": [
+                            {
+                                "id": 356,
+                                "floor_name": "B2",
+                                "floor_short": "B2",
+                                "index": 0,
+                                "overlay": {"url": "https://x/356.png", "l_x": 1127.0, "l_y": 800.0, "r_x": 1575.0, "r_y": 1248.0}
+                            },
+                            {
+                                "id": 357,
+                                "floor_name": "B3",
+                                "floor_short": "B3",
+                                "index": 1,
+                                "overlay": {"url": "https://x/357.png", "l_x": 800.0, "l_y": 800.0, "r_x": 1248.0, "r_y": 1248.0}
+                            }
+                        ]
+                    }],
+                    "waypoints": [{
+                        "id": 106195,
+                        "label_id": 3,
+                        "is_primary": true,
+                        "x_pos": 1351.0,
+                        "y_pos": 1024.0,
+                        "area_id": 0,
+                        "map_id": 2,
+                        "z_level": 0,
+                        "icon_sign": 0,
+                        "point_group": {"group_id": 239, "floor_id": 356}
+                    }]
+                }
+            }
+        }"#;
+        let db = Arc::new(MultimapDb::from_json_str(mm_json).unwrap());
+        let pat_356 = build_textured_gray(448, 448, 0.14, 0.11, 1.3);
+        let pat_357 = build_textured_gray(448, 448, 0.08, 0.19, 0.4);
+        let png_356 = make_rgba_png_from_fn(448, 448, |x, y| {
+            let v = pat_356[[y as usize, x as usize]];
+            if (96..=352).contains(&x) && (96..=352).contains(&y) {
+                [v, v, v, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let png_357 = make_rgba_png_from_fn(448, 448, |x, y| {
+            let v = pat_357[[y as usize, x as usize]];
+            if (96..=352).contains(&x) && (96..=352).contains(&y) {
+                [v, v, v, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let mut overlays = HashMap::new();
+        overlays.insert((2, 239, 356), png_356);
+        overlays.insert((2, 239, 357), png_357);
+
+        let mut cfg = MinimapTrackerConfig::production_defaults();
+        cfg.enable_interframe_sobel = false;
+        cfg.enable_auto_layer = false;
+
+        let mut tracker = HybridMinimapTracker::new(cache, cfg)
+            .unwrap()
+            .with_multimap_db(db)
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays }));
+        tracker
+            .set_map_m_anchor(2, 1024.0, 1024.0, true, Some(357), "B3", Some(10.0))
+            .unwrap();
+        let _ = tracker.pause(Some(10.5), "map_m_open", 0.0).unwrap();
+        let _ = tracker.pause(Some(12.5), "loading_screen", 0.0).unwrap();
+        assert!(tracker.long_pause_pending);
+
+        let (patch_356, _, _) =
+            tracker.extract_ug_composite_patch(2, 356, 1353.0, 1012.0, 90.0, 1.0);
+        let mm_tp = resize_u8(patch_356.unwrap().view(), 218, 218, Interpolation::Linear).unwrap();
+        let mm_tp_bgr = make_circular_minimap_from_gray(mm_tp.view());
+
+        let p_reloc = tracker
+            .step_array3(Some(mm_tp_bgr.view()), Some(13.0), None)
+            .unwrap();
+        assert_eq!(p_reloc.match_method, "ug_wp_relocate");
+        assert!(p_reloc.is_underground);
+        assert_eq!(p_reloc.floor_id, Some(356));
+        assert!(!tracker.long_pause_pending);
+        assert!(p_reloc.should_broadcast_web);
+        let err = (p_reloc.world_x.unwrap() - 1353.0).hypot(p_reloc.world_y.unwrap() - 1012.0);
+        assert!(err < 6.0, "expected <6w error on UG WP relocate, got {err:.2}w");
+    }
+
+    #[test]
+    fn ug_wp_relocate_rejects_surface_matching_overlay_via_eligible_from_surface() {
+        let tmp = TempDirGuard::new("gh_mt_5d_ug_wp_surf_veto");
+        let pat_world = |wx: f64, wy: f64| -> u8 {
+            let v = 128.0
+                + 65.0 * (wx * 0.14).sin() * (wy * 0.11).cos()
+                + 35.0 * (wx * 0.07 + wy * 0.09 + 1.3).sin();
+            v.clamp(20.0, 240.0).round() as u8
+        };
+        let surf_raster = Array2::from_shape_fn((1024, 1024), |(y, x)| {
+            pat_world(x as f64 * 2.0, y as f64 * 2.0)
+        });
+        let mut terrain = BTreeMap::new();
+        terrain.insert(
+            2,
+            Arc::new(TerrainRaster {
+                gray: surf_raster,
+                meta: [0.0, 0.0, -1.0, 0.0, 0.0],
+            }),
+        );
+        let cache = Arc::new(
+            LruTerrainTileCache::from_config(TileCacheConfig {
+                max_tiles: 16,
+                tile_size: 256,
+                npz_path: None,
+                use_default_npz: false,
+                disk_cache_dir: Some(tmp.0.join("tiles")),
+                terrain_data: terrain,
+                tile_provider: None,
+                async_fetch: false,
+            })
+            .unwrap(),
+        );
+        let mm_json = r#"{
+            "version": "4.0.0",
+            "maps": {
+                "2": {
+                    "id": 2,
+                    "name": "Teyvat",
+                    "point_groups": [{
+                        "id": 239,
+                        "map_id": 2,
+                        "name": "Crystal-Tree Grotto",
+                        "floors": [
+                            {
+                                "id": 356,
+                                "floor_name": "B2",
+                                "floor_short": "B2",
+                                "index": 0,
+                                "overlay": {"url": "https://x/356.png", "l_x": 1127.0, "l_y": 800.0, "r_x": 1575.0, "r_y": 1248.0}
+                            },
+                            {
+                                "id": 357,
+                                "floor_name": "B3",
+                                "floor_short": "B3",
+                                "index": 1,
+                                "overlay": {"url": "https://x/357.png", "l_x": 800.0, "l_y": 800.0, "r_x": 1248.0, "r_y": 1248.0}
+                            }
+                        ]
+                    }],
+                    "waypoints": [{
+                        "id": 106195,
+                        "label_id": 3,
+                        "is_primary": true,
+                        "x_pos": 1351.0,
+                        "y_pos": 1024.0,
+                        "area_id": 0,
+                        "map_id": 2,
+                        "z_level": 0,
+                        "icon_sign": 0,
+                        "point_group": {"group_id": 239, "floor_id": 356}
+                    }]
+                }
+            }
+        }"#;
+        let db = Arc::new(MultimapDb::from_json_str(mm_json).unwrap());
+        let png_356 = make_rgba_png_from_fn(448, 448, |x, y| {
+            let v = pat_world(1127.0 + x as f64, 800.0 + y as f64);
+            if (96..=352).contains(&x) && (96..=352).contains(&y) {
+                [v, v, v, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let pat_357 = build_textured_gray(448, 448, 0.08, 0.19, 0.4);
+        let png_357 = make_rgba_png_from_fn(448, 448, |x, y| {
+            let v = pat_357[[y as usize, x as usize]];
+            if (96..=352).contains(&x) && (96..=352).contains(&y) {
+                [v, v, v, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let mut overlays = HashMap::new();
+        overlays.insert((2, 239, 356), png_356);
+        overlays.insert((2, 239, 357), png_357);
+
+        let mut cfg = MinimapTrackerConfig::production_defaults();
+        cfg.enable_interframe_sobel = false;
+        cfg.enable_auto_layer = false;
+
+        let mut tracker = HybridMinimapTracker::new(cache, cfg)
+            .unwrap()
+            .with_multimap_db(db)
+            .with_ug_provider(Arc::new(MockUgFloorProvider { overlays }));
+        tracker
+            .set_map_m_anchor(2, 1024.0, 1024.0, true, Some(357), "B3", Some(10.0))
+            .unwrap();
+        let _ = tracker.pause(Some(10.5), "map_m_open", 0.0).unwrap();
+        let _ = tracker.pause(Some(12.5), "loading_screen", 0.0).unwrap();
+        assert!(tracker.long_pause_pending);
+
+        let (patch_356, _, _) =
+            tracker.extract_ug_composite_patch(2, 356, 1353.0, 1012.0, 90.0, 1.0);
+        let mm_tp = resize_u8(patch_356.unwrap().view(), 218, 218, Interpolation::Linear).unwrap();
+        let mm_tp_bgr = make_circular_minimap_from_gray(mm_tp.view());
+
+        let p_hold = tracker
+            .step_array3(Some(mm_tp_bgr.view()), Some(13.0), None)
+            .unwrap();
+        assert_eq!(p_hold.match_method, "relocating_hold");
+        assert!(tracker.long_pause_pending);
+    }
+
+    #[test]
+    fn ug_step5d_relocating_hold_times_out_to_lost_instead_of_freezing_forever() {
+        let tmp = TempDirGuard::new("gh_mt_5d_reloc_timeout");
+        let cache = make_empty_cache(&tmp.0);
+        let mut cfg = MinimapTrackerConfig::production_defaults();
+        cfg.relocating_hold_timeout_seconds = 3.0;
+        cfg.enable_interframe_sobel = false;
+        cfg.enable_auto_layer = false;
+
+        let mut tracker = HybridMinimapTracker::new(cache, cfg)
+            .unwrap()
+            .with_ug_provider(Arc::new(MockUgFloorProvider {
+                overlays: HashMap::new(),
+            }));
+        tracker
+            .set_map_m_anchor(2, 1024.0, 1024.0, true, Some(357), "B3", Some(10.0))
+            .unwrap();
+        let _ = tracker.pause(Some(10.5), "map_m_open", 0.0).unwrap();
+        let _ = tracker.pause(Some(12.5), "map_m_open", 0.0).unwrap();
+        assert!(tracker.long_pause_pending);
+
+        let mm_wrong = Array2::from_shape_fn((218, 218), |(y, x)| {
+            if (x as isize - 109).abs() < 42 && (y as isize - 109).abs() < 42 {
+                215
+            } else {
+                35
+            }
+        });
+        let mm_wrong_bgr = make_circular_minimap_from_gray(mm_wrong.view());
+
+        for (i, ts) in [13.0_f64, 13.5, 14.0, 14.5, 15.0].into_iter().enumerate() {
+            let p = tracker
+                .step_array3(Some(mm_wrong_bgr.view()), Some(ts), None)
+                .unwrap();
+            assert_eq!(
+                p.match_method, "relocating_hold",
+                "frame {i} before timeout must hold"
+            );
+            assert!(!p.should_broadcast_web);
+        }
+
+        let p_timeout = tracker
+            .step_array3(Some(mm_wrong_bgr.view()), Some(16.5), None)
+            .unwrap();
+        assert_eq!(p_timeout.match_method, "relocating_hold_timeout");
+        assert_eq!(p_timeout.state, TrackerState::Lost);
+        assert!(!tracker.long_pause_pending);
+        assert!(!p_timeout.is_underground);
+        assert!(!p_timeout.should_broadcast_web);
     }
 
     #[test]

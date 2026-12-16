@@ -87,6 +87,7 @@ pub const NAV_MARK_CONFIRM_DIST_M: f64 = 25.0;
 pub const REPLAY_DISPATCHABLE_HOTKEYS: &[&str] = &[
     "nav_next",
     "nav_unlock",
+    "nav_detour",
     "nav_guide",
     "nav_layout",
     "nav_toggle",
@@ -157,6 +158,7 @@ pub fn dispatch_hotkey_action(state: &Arc<AppState>, action: &str) {
         "nav_layout" => state.handle_nav_layout_hotkey(),
         "nav_toggle" => state.handle_nav_toggle_hotkey(),
         "nav_unlock" => state.handle_nav_unlock_hotkey(),
+        "nav_detour" => state.handle_nav_detour_hotkey(),
         "radar_toggle" => state.handle_radar_toggle_hotkey(),
         "route_prev" => state.handle_route_prev_hotkey(),
         "route_next" => state.handle_route_next_hotkey(),
@@ -491,6 +493,7 @@ pub fn get_hotkey_field(cfg: &AppConfig, action: &str) -> String {
         "nav_layout" => cfg.hotkey_nav_layout.clone(),
         "nav_toggle" => cfg.hotkey_nav_toggle.clone(),
         "nav_unlock" => cfg.hotkey_nav_unlock.clone(),
+        "nav_detour" => cfg.hotkey_nav_detour.clone(),
         "radar_toggle" => cfg.hotkey_radar_toggle.clone(),
         "route_prev" => cfg.hotkey_route_prev.clone(),
         "route_next" => cfg.hotkey_route_next.clone(),
@@ -518,6 +521,7 @@ pub fn set_hotkey_field(cfg: &mut AppConfig, action: &str, new_hk: &str) -> bool
         "nav_layout" => cfg.hotkey_nav_layout = norm,
         "nav_toggle" => cfg.hotkey_nav_toggle = norm,
         "nav_unlock" => cfg.hotkey_nav_unlock = norm,
+        "nav_detour" => cfg.hotkey_nav_detour = norm,
         "radar_toggle" => cfg.hotkey_radar_toggle = norm,
         "route_prev" => cfg.hotkey_route_prev = norm,
         "route_next" => cfg.hotkey_route_next = norm,
@@ -1488,7 +1492,51 @@ impl AppState {
         nav.active_route_doc().map_or(2, |(d, _)| d.map_id)
     }
 
+    pub fn sync_tracker_ug_route_hints(&self) {
+        let hints: Vec<(i32, f64, f64, Option<i32>)> = {
+            let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out: Vec<(i32, f64, f64, Option<i32>)> = Vec::new();
+            if let Some((doc, active_sec)) = nav.active_route_doc() {
+                let mut push_anchor = |lat: f64, lng: f64, is_ug: bool, fid: Option<&str>| {
+                    if (!is_ug && fid.is_none()) || !lat.is_finite() || !lng.is_finite() || out.len() >= 16 {
+                        return;
+                    }
+                    let parsed_fid = fid
+                        .and_then(|s| s.split(':').next_back())
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .filter(|&v| v > 0);
+                    if is_ug || parsed_fid.is_some() {
+                        out.push((doc.map_id, lat, lng, parsed_fid));
+                    }
+                };
+                if let Some(sec) = doc.sections.get(active_sec) {
+                    if let Some(ref anc) = sec.anchor_teleport {
+                        push_anchor(anc.lat, anc.lng, anc.is_underground, anc.floor_id.as_deref());
+                    }
+                    for st in &sec.stops {
+                        if st.is_underground {
+                            push_anchor(st.lat, st.lng, true, st.floor_id.as_deref());
+                        }
+                    }
+                }
+                for (idx, sec) in doc.sections.iter().enumerate() {
+                    if idx == active_sec {
+                        continue;
+                    }
+                    if let Some(ref anc) = sec.anchor_teleport {
+                        push_anchor(anc.lat, anc.lng, anc.is_underground, anc.floor_id.as_deref());
+                    }
+                }
+            }
+            out
+        };
+        if let Some((ref mut tr, _)) = *self.tracker.lock().unwrap_or_else(|e| e.into_inner()) {
+            tr.set_route_ug_anchor_hints(hints);
+        }
+    }
+
     pub fn push_route_state_update(&self, status_json: &Value) {
+        self.sync_tracker_ug_route_hints();
         self.lan_companion.update_route_snapshot(status_json.clone());
         self.push_lan_snapshot(true);
         let mut bcast = status_json.as_object().cloned().unwrap_or_default();
@@ -1573,14 +1621,14 @@ impl AppState {
         if let Some(legacy) = self.paths.legacy_routes_dir() {
             let _ = migrate_legacy_routes_dir(&legacy, &self.paths.routes_dir());
         }
-        let auto_pass = self
-            .config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .route_auto_pass_farm;
+        let (auto_pass, auto_detour) = {
+            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+            (cfg.route_auto_pass_farm, cfg.route_auto_detour_nearby)
+        };
         {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
             nav.set_auto_pass_farm_collectibles(auto_pass);
+            nav.set_auto_detour_nearby(auto_detour);
         }
 
         let loaded = load_persisted_route_state(&self.paths.route_state_path());
@@ -1631,6 +1679,8 @@ impl AppState {
                 nav.route_status_json()
             };
             self.push_route_state_update(&st);
+        } else {
+            self.sync_tracker_ug_route_hints();
         }
     }
 
@@ -2106,6 +2156,25 @@ impl AppState {
                 }
                 Ok(json!({
                     "auto_pass_farm": enabled,
+                    "route": st_opt.unwrap_or(Value::Null),
+                }))
+            }
+            "set_auto_detour" => {
+                let enabled = json_truthy(req.get("enabled"), false);
+                let (_, _, save_res) = self.mutate_and_save_config(|cfg| {
+                    cfg.route_auto_detour_nearby = enabled;
+                });
+                save_res?;
+                let st_opt = {
+                    let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    nav.set_auto_detour_nearby(enabled);
+                    nav.active_route_doc().map(|_| nav.route_status_json())
+                };
+                if let Some(ref st) = st_opt {
+                    self.push_route_state_update(st);
+                }
+                Ok(json!({
+                    "auto_detour_nearby": enabled,
                     "route": st_opt.unwrap_or(Value::Null),
                 }))
             }
@@ -4544,6 +4613,35 @@ impl AppState {
         } else {
             // Nothing was locked: say so instead of staying silent.
             self.nav_flash("hud.flash.no_lock", HudPalette::Info, 1.8, &[]);
+        }
+    }
+
+    pub fn handle_nav_detour_hotkey(&self) {
+        if !self.engine_active.load(Ordering::Acquire) {
+            return;
+        }
+        let res = {
+            let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            nav.detour_lock_or_cycle_nearby_pin()
+        };
+        match res {
+            gh_core::nav_controller::DetourLockResult::Locked(pin)
+            | gh_core::nav_controller::DetourLockResult::Cycled(pin) => {
+                let name = pin.display_name().to_owned();
+                self.nav_flash(
+                    "hud.flash.detour_locked",
+                    HudPalette::Info,
+                    2.8,
+                    &[("name", &name)],
+                );
+                self.audio.play("info", false);
+                self.broadcast_target_lock_state();
+                self.push_lan_snapshot(true);
+                self.broadcast_active_target_state(false);
+            }
+            gh_core::nav_controller::DetourLockResult::NoNearbyOffRoute => {
+                self.nav_flash("hud.flash.detour_none", HudPalette::Info, 2.0, &[]);
+            }
         }
     }
 
@@ -8032,6 +8130,28 @@ mod tests {
         assert_eq!(st2["title"], "My Custom TSP Route");
         assert_eq!(st2["route_done"], 1);
         assert_eq!(st2["auto_pass_farm"], false, "persisted config auto_pass_farm");
+        let ad = state2
+            .handle_route_command(&json!({ "action": "set_auto_detour", "enabled": true }))
+            .expect("set_auto_detour true");
+        assert_eq!(ad["auto_detour_nearby"], true);
+        assert_eq!(
+            state2.handle_route_command(&json!({ "action": "status" })).unwrap()["auto_detour_nearby"],
+            true
+        );
+
+        let root_det = std::path::PathBuf::from(&root);
+        let state_det = make_test_state_with_db(&root_det, None, None, None);
+        state_det.init_route_persistence();
+        assert_eq!(
+            state_det.handle_route_command(&json!({ "action": "status" })).unwrap()["auto_detour_nearby"],
+            true,
+            "persisted config auto_detour_nearby"
+        );
+        state_det.nav_hud.close();
+        state_det.hud_toast.close();
+        state_det.guide_fetcher.stop();
+        state_det.audio.close();
+        state_det.capturer.close();
 
         // reset_saved zeroes active progress
         let rst = state2

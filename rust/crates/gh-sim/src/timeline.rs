@@ -367,6 +367,7 @@ mod tests {
             "radar_toggle",
             "route_prev",
             "route_next",
+            "nav_detour",
         ] {
             assert!(
                 gh_app::is_replay_dispatchable_hotkey(allowed),

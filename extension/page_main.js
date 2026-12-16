@@ -230,6 +230,9 @@
     let popupNavDebounceTimer = null;
     let lastOpenedPopupRef = null;
     let lastEnabledCatSig = null;
+    const preRoutePinSnapshotByMap = new Map();
+    let routeDetailWasOpen = false;
+    let routeOverlayRedrawTimers = [];
     let filterRefreshTimer = null;
     try {
         const savedSync = localStorage.getItem('gh_hotkey_sync_display') || localStorage.getItem('gh_hotkey_display');
@@ -6823,6 +6826,104 @@
         return out;
     }
 
+    function _isHoyolabRouteDetailActive(ctx = null) {
+        try {
+            if (typeof document !== 'undefined' && document.querySelector && document.querySelector('.route-detail')) {
+                return true;
+            }
+            const curCtx = ctx || (typeof findMapContext === 'function' ? findMapContext() : null);
+            const gisVm = (curCtx && typeof resolveGisVm === 'function') ? resolveGisVm(curCtx) : null;
+            if (gisVm && gisVm.$store && gisVm.$store.state && gisVm.$store.state.routeState === 'detail') {
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function _extractRichMarkerEntries(ctx, markers, markedSet, lookup = null, limit = 4000) {
+        const out = [];
+        if (!Array.isArray(markers) || markers.length === 0) return out;
+        const resolvedLookup = lookup || _getMarkerMetaLookup(ctx);
+        const seenIds = new Set();
+        for (let i = 0; i < markers.length; i++) {
+            const m = markers[i];
+            const ll = (m && typeof m.getLatLng === 'function') ? m.getLatLng() : null;
+            if (!ll || !Number.isFinite(ll.lat) || !Number.isFinite(ll.lng)) continue;
+            const meta = _resolveRichPinItem(null, m, resolvedLookup);
+            if (!meta || meta.id === null || meta.id === undefined) continue;
+            if (_isNavLandmarkPin(meta.raw, m)) continue;
+            const pid = String(meta.id);
+            if (!pid || seenIds.has(pid)) continue;
+            seenIds.add(pid);
+
+            const lid = Number(meta.labelId || 0);
+            const lname = String(meta.labelName || _labelNameFor(lid) || meta.name || lid || '').trim();
+            const fid = (meta.floorId !== null && meta.floorId !== undefined && String(meta.floorId).trim() !== '' && String(meta.floorId) !== '0')
+                ? String(meta.floorId)
+                : null;
+            const plid = (meta.parentLabelId !== null && meta.parentLabelId !== undefined && Number.isFinite(Number(meta.parentLabelId)))
+                ? Number(meta.parentLabelId)
+                : null;
+            const marked = (markedSet && _isPinMarked(meta.raw, m, markedSet)) ? 1 : 0;
+            out.push({
+                id: pid,
+                lat: Number(ll.lat.toFixed(2)),
+                lng: Number(ll.lng.toFixed(2)),
+                labelId: Number.isFinite(lid) ? lid : 0,
+                parentLabelId: plid,
+                labelName: lname,
+                iconUrl: (meta.iconUrl && meta.iconUrl.startsWith('https://')) ? meta.iconUrl : '',
+                floorId: fid,
+                floorName: meta.floorName || '',
+                isUnderground: Boolean(meta.isUnderground),
+                isUg: meta.isUnderground ? 1 : 0,
+                iconSign: Number(meta.iconSign || 0) || 0,
+                zLevel: Number(meta.zLevel || 0) || 0,
+                name: String(meta.name || lname || ''),
+                imageUrl: meta.imageUrl || '',
+                description: meta.description || '',
+                marked
+            });
+            if (out.length >= limit) break;
+        }
+        return out;
+    }
+
+    function _capturePreRoutePinSnapshot(ctx, mapId = null) {
+        try {
+            const curCtx = ctx || (typeof findMapContext === 'function' ? findMapContext() : null);
+            if (!curCtx) return false;
+            if (_isHoyolabRouteDetailActive(curCtx)) return false;
+            const resolvedMapId = (mapId !== null && mapId !== undefined && !isNaN(Number(mapId)))
+                ? parseInt(mapId, 10)
+                : getCurrentWebMapId();
+            const fpVm = resolveFilterPanelVm(curCtx);
+            const hasAuthoritativeFlatCfg = Boolean(fpVm && _getFilterPanelFlatConfig(fpVm));
+            let markers = _collectIndividualMarkers(curCtx);
+            if (!hasAuthoritativeFlatCfg && markers.length === 0 && typeof _collectAllCandidateMarkers === 'function') {
+                markers = _collectAllCandidateMarkers(curCtx);
+            }
+            if (markers.length === 0) {
+                if (hasAuthoritativeFlatCfg) {
+                    preRoutePinSnapshotByMap.delete(resolvedMapId);
+                }
+                return false;
+            }
+            const markedSet = _collectMarkedPinIds(curCtx);
+            const entries = _extractRichMarkerEntries(curCtx, markers, markedSet);
+            if (entries.length > 0) {
+                preRoutePinSnapshotByMap.set(resolvedMapId, entries);
+                return true;
+            }
+            if (hasAuthoritativeFlatCfg) {
+                preRoutePinSnapshotByMap.delete(resolvedMapId);
+            }
+            return false;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function queryNearbyUncollectedPins(lat, lng, radius = 150, limit = 25) {
         try {
             if (typeof lat !== 'number' || !Number.isFinite(lat) || typeof lng !== 'number' || !Number.isFinite(lng)) {
@@ -6884,11 +6985,60 @@
             // HoYoLAB clusters pins (MarkerCluster): the icon-layer tree holds CLUSTERS at low zoom,
             // whose centroid is not a real pin. Read the individual markers from the cluster group.
             const individual = _collectIndividualMarkers(ctx);
-            for (const m of individual) {
-                const ll = (m && typeof m.getLatLng === 'function') ? m.getLatLng() : null;
-                if (!ll) continue;
-                if (Math.abs(ll.lat - lat) > r || Math.abs(ll.lng - lng) > r) continue;
-                pushPin(null, m, ll.lat, ll.lng);
+            const curMapId = getCurrentWebMapId();
+            if (individual.length > 0) {
+                for (const m of individual) {
+                    const ll = (m && typeof m.getLatLng === 'function') ? m.getLatLng() : null;
+                    if (!ll) continue;
+                    if (Math.abs(ll.lat - lat) > r || Math.abs(ll.lng - lng) > r) continue;
+                    pushPin(null, m, ll.lat, ll.lng);
+                }
+                if (!_isHoyolabRouteDetailActive(ctx) && !preRoutePinSnapshotByMap.has(curMapId)) {
+                    _capturePreRoutePinSnapshot(ctx, curMapId);
+                }
+            } else if (_isHoyolabRouteDetailActive(ctx)) {
+                const snap = preRoutePinSnapshotByMap.get(curMapId);
+                if (Array.isArray(snap)) {
+                    for (let i = 0; i < snap.length; i++) {
+                        const rec = snap[i];
+                        if (!rec || typeof rec.lat !== 'number' || typeof rec.lng !== 'number') continue;
+                        if (Math.abs(rec.lat - lat) > r || Math.abs(rec.lng - lng) > r) continue;
+                        const ov = _getLocalMarkOverride(curMapId, rec.id);
+                        const isMarked = ov !== null ? ov : markedSet.has(String(rec.id));
+                        if (isMarked) continue;
+                        const dLat = rec.lat - lat;
+                        const dLng = rec.lng - lng;
+                        const dist = Math.hypot(dLat, dLng);
+                        if (dist > r) continue;
+                        const dedupKey = rec.id !== null && rec.id !== undefined
+                            ? `id:${rec.id}`
+                            : `${rec.lat.toFixed(2)},${rec.lng.toFixed(2)}`;
+                        if (seenKeys.has(dedupKey)) continue;
+                        seenKeys.add(dedupKey);
+                        const bearingRad = Math.atan2(dLng, -dLat);
+                        const bearingDeg = ((bearingRad * 180 / Math.PI) + 360) % 360;
+                        results.push({
+                            id: rec.id,
+                            labelId: rec.labelId,
+                            label_id: rec.labelId,
+                            parentLabelId: rec.parentLabelId,
+                            parent_label_id: rec.parentLabelId,
+                            name: rec.name,
+                            label_name: rec.labelName || '',
+                            lat: rec.lat,
+                            lng: rec.lng,
+                            distance: Number(dist.toFixed(2)),
+                            bearing: Number(bearingDeg.toFixed(1)),
+                            floorId: rec.floorId,
+                            floor_id: rec.floorId,
+                            floorName: rec.floorName || null,
+                            floor_name: rec.floorName || '',
+                            is_underground: Boolean(rec.isUnderground),
+                            image_url: rec.imageUrl || '',
+                            description: rec.description || ''
+                        });
+                    }
+                }
             }
 
             results.sort((a, b) => a.distance - b.distance);
@@ -6937,13 +7087,14 @@
 
             _ensureLabelNames(resolvedMapId);
             const curCtxForSig = findMapContext();
+            const inRouteDetail = _isHoyolabRouteDetailActive(curCtxForSig);
             const curCatSig = _getEnabledCategorySignature(curCtxForSig, resolvedMapId);
             let autoFilterChanged = false;
-            if (curCatSig !== null && curCatSig !== lastEnabledCatSig) {
+            if (!inRouteDetail && curCatSig !== null && curCatSig !== lastEnabledCatSig) {
                 lastEnabledCatSig = curCatSig;
                 autoFilterChanged = true;
             }
-            const filterChanged = Boolean((opts && opts.filterChanged) || autoFilterChanged);
+            const filterChanged = Boolean(((opts && opts.filterChanged) && !inRouteDetail) || autoFilterChanged);
 
             const bridge = window.__GH_BRIDGE__;
             const nearbyRaw = (bridge && typeof bridge.queryNearbyUncollectedPins === 'function')
@@ -7089,50 +7240,38 @@
                 : getCurrentWebMapId();
             _ensureLabelNames(resolvedMapId);
 
+            const inRouteDetail = _isHoyolabRouteDetailActive(curCtx);
             const fpVm = resolveFilterPanelVm(curCtx);
             const hasAuthoritativeFlatCfg = Boolean(fpVm && _getFilterPanelFlatConfig(fpVm));
             let markers = _collectIndividualMarkers(curCtx);
             if (!hasAuthoritativeFlatCfg && markers.length === 0) {
                 markers = _collectAllCandidateMarkers(curCtx);
             }
-            if (!hasAuthoritativeFlatCfg && (!markers || markers.length === 0)) return false;
 
             const markedSet = _collectMarkedPinIds(curCtx);
-            const lookup = _getMarkerMetaLookup(curCtx);
-            const seenIds = new Set();
-            const entries = [];
-
-            for (let i = 0; i < markers.length; i++) {
-                const m = markers[i];
-                const ll = (m && typeof m.getLatLng === 'function') ? m.getLatLng() : null;
-                if (!ll || !Number.isFinite(ll.lat) || !Number.isFinite(ll.lng)) continue;
-                const meta = _resolveRichPinItem(null, m, lookup);
-                if (!meta || meta.id === null || meta.id === undefined) continue;
-                if (_isNavLandmarkPin(meta.raw, m)) continue;
-                const pid = String(meta.id);
-                if (!pid || seenIds.has(pid)) continue;
-                seenIds.add(pid);
-
-                const lid = Number(meta.labelId || 0);
-                const lname = String(meta.labelName || _labelNameFor(lid) || meta.name || lid || '').trim();
-                const fid = (meta.floorId !== null && meta.floorId !== undefined && String(meta.floorId).trim() !== '' && String(meta.floorId) !== '0')
-                    ? String(meta.floorId)
-                    : null;
-                const marked = _isPinMarked(meta.raw, m, markedSet) ? 1 : 0;
-                entries.push({
-                    id: pid,
-                    lat: Number(ll.lat.toFixed(2)),
-                    lng: Number(ll.lng.toFixed(2)),
-                    labelId: Number.isFinite(lid) ? lid : 0,
-                    labelName: lname,
-                    iconUrl: (meta.iconUrl && meta.iconUrl.startsWith('https://')) ? meta.iconUrl : '',
-                    floorId: fid,
-                    marked,
-                    name: String(meta.name || lname || ''),
-                    isUg: meta.isUnderground ? 1 : 0,
-                    iconSign: Number(meta.iconSign || 0) || 0,
-                    zLevel: Number(meta.zLevel || 0) || 0
-                });
+            let entries = null;
+            if (markers && markers.length > 0) {
+                const lookup = _getMarkerMetaLookup(curCtx);
+                entries = _extractRichMarkerEntries(curCtx, markers, markedSet, lookup);
+                if (!inRouteDetail && entries.length > 0) {
+                    preRoutePinSnapshotByMap.set(resolvedMapId, entries.map((item) => ({ ...item })));
+                }
+            } else if (inRouteDetail) {
+                const snap = preRoutePinSnapshotByMap.get(resolvedMapId);
+                if (Array.isArray(snap) && snap.length > 0) {
+                    entries = snap.map((rec) => {
+                        const ov = _getLocalMarkOverride(resolvedMapId, rec.id);
+                        const marked = (ov !== null ? ov : markedSet.has(String(rec.id))) ? 1 : 0;
+                        return { ...rec, marked };
+                    });
+                }
+            }
+            if (!entries) {
+                if (!inRouteDetail && hasAuthoritativeFlatCfg) {
+                    preRoutePinSnapshotByMap.delete(resolvedMapId);
+                }
+                if (!hasAuthoritativeFlatCfg) return false;
+                entries = [];
             }
 
             if (entries.length > 2000) {
@@ -8936,6 +9075,35 @@
         }
     }
 
+    function _clearRouteOverlayRedrawTimers() {
+        for (const tid of routeOverlayRedrawTimers) {
+            try { clearTimeout(tid); } catch (e) {}
+        }
+        routeOverlayRedrawTimers = [];
+    }
+
+    function _schedulePostRouteCloseOverlayRedraw() {
+        _clearRouteOverlayRedrawTimers();
+        for (const delay of [60, 260]) {
+            const tid = setTimeout(() => {
+                routeOverlayRedrawTimers = routeOverlayRedrawTimers.filter((id) => id !== tid);
+                try {
+                    if (typeof document !== 'undefined' && document.querySelector && !document.querySelector('.route-detail')) {
+                        routeDetailWasOpen = false;
+                        if (activeWebRoute && activeWebRoute.active) {
+                            renderRouteBar(activeWebRoute);
+                            renderWebRouteOverlay(activeWebRoute);
+                        }
+                        if (typeof scheduleFilterPinRefresh === 'function') {
+                            scheduleFilterPinRefresh(false, false);
+                        }
+                    }
+                } catch (e) {}
+            }, delay);
+            routeOverlayRedrawTimers.push(tid);
+        }
+    }
+
     function installRouteDetailDomObserver() {
         routeDomClickHandler = (ev) => {
             try {
@@ -8951,6 +9119,7 @@
                         renderRouteBar(activeWebRoute);
                         renderWebRouteOverlay(activeWebRoute);
                     }
+                    _schedulePostRouteCloseOverlayRedraw();
                     return;
                 }
                 const secEl = target.closest('.route-detail__section');
@@ -8967,15 +9136,18 @@
                     }
                     return;
                 }
-                // User clicked a route card/item/tab in HoYoLAB's Route drawer: clear any manual
-                // stop suppression and schedule Vue/cache inspection in case HoYoLAB serves the
-                // selected route from memory without issuing a fresh XHR.
+                // User clicked a route card/item/tab in HoYoLAB's Route drawer: snapshot active
+                // pre-route filter markers before Vue hides them, then schedule route capture.
                 const routeUiHit = target.closest(
                     '[class*="route-item"], [class*="route-card"], [class*="route-list"], ' +
                     '[class*="path-item"], [class*="path-card"], [class*="path-list"], ' +
                     '[class*="route-panel"], [class*="recommend-route"], .route-detail'
                 );
                 if (routeUiHit) {
+                    const preCtx = findMapContext();
+                    if (!_isHoyolabRouteDetailActive(preCtx)) {
+                        _capturePreRoutePinSnapshot(preCtx, getCurrentWebMapId());
+                    }
                     userClearedRouteSig = '';
                     scheduleRouteDomCapture({ force: true, silent: true });
                 }
@@ -8991,11 +9163,23 @@
                     try {
                         const detailEl = document.querySelector('.route-detail');
                         if (!detailEl) {
-                            if (lastObservedRouteDomFp) {
+                            if (routeDetailWasOpen || lastObservedRouteDomFp) {
+                                routeDetailWasOpen = false;
                                 lastObservedRouteDomFp = '';
                                 userClearedRouteSig = '';
+                                if (activeWebRoute && activeWebRoute.active) {
+                                    renderRouteBar(activeWebRoute);
+                                    renderWebRouteOverlay(activeWebRoute);
+                                }
+                                scheduleFilterPinRefresh(false, false);
                             }
                             return;
+                        }
+                        if (!routeDetailWasOpen) {
+                            routeDetailWasOpen = true;
+                            if (activeWebRoute && activeWebRoute.active && activeWebRoute.provider === 'hoyolab') {
+                                renderWebRouteOverlay(activeWebRoute);
+                            }
                         }
                         const fp = _readRouteDetailDomFp(detailEl);
                         if (fp && fp !== lastObservedRouteDomFp) {
@@ -9318,7 +9502,7 @@
     _refreshMarkedPinIds(getCurrentWebMapId(), false);
     syncInitialRouteState();
     tryCaptureOpenRouteFromVue();
-    const scheduleFilterPinRefresh = (userInitiated = true) => {
+    const scheduleFilterPinRefresh = (userInitiated = true, filterChanged = true) => {
         if (filterRefreshTimer) clearTimeout(filterRefreshTimer);
         filterRefreshTimer = setTimeout(() => {
             filterRefreshTimer = null;
@@ -9331,7 +9515,7 @@
                         playerLastState.lng,
                         midNow,
                         playerLastState.floor_id !== undefined ? playerLastState.floor_id : (playerLastState.floor_short || null),
-                        { force: true, userInitiated: Boolean(userInitiated), filterChanged: true }
+                        { force: true, userInitiated: Boolean(userInitiated), filterChanged: Boolean(filterChanged) }
                     );
                 } else {
                     pushLanPinsSnapshot(c, midNow, true, Boolean(userInitiated));
@@ -9380,6 +9564,9 @@
         try { window.__ghOnHoyolabRouteApi = null; } catch (e) {}
         lastOpenedPopupRef = null;
         lastEnabledCatSig = null;
+        preRoutePinSnapshotByMap.clear();
+        routeDetailWasOpen = false;
+        _clearRouteOverlayRedrawTimers();
         try {
             if (popupNavObserver) {
                 popupNavObserver.disconnect();

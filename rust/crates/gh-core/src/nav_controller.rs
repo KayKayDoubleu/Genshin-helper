@@ -22,6 +22,19 @@ pub const TELEPORT_JUMP_M: f64 = 50.0;
 pub const LOCK_ON_ANGLE_DEG: f64 = 12.0;
 pub const BEHIND_ANGLE_DEG: f64 = 135.0;
 pub const NAV_MARK_CONFIRM_DIST_M: f64 = 25.0;
+pub const AUTO_DETOUR_ENTER_M: f64 = 15.0;
+pub const AUTO_DETOUR_EXIT_M: f64 = 20.0;
+pub const AUTO_DETOUR_ROUTE_CLEARANCE_ENTER_M: f64 = 25.0;
+pub const AUTO_DETOUR_ROUTE_CLEARANCE_EXIT_M: f64 = 22.0;
+pub const AUTO_DETOUR_DISMISS_RESET_M: f64 = 40.0;
+pub const MANUAL_DETOUR_RADIUS_M: f64 = 150.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DetourLockResult {
+    Locked(NavPin),
+    Cycled(NavPin),
+    NoNearbyOffRoute,
+}
 
 pub const HEADING_BONUS_MAX_M: f64 = 8.0;
 pub const HEADING_ALIGN_FULL_DEG: f64 = 35.0;
@@ -1275,6 +1288,10 @@ pub struct NavigationController {
     manual_section_anchor: Option<(i32, f64, f64)>,
     manual_section_pending_anchor: bool,
     auto_pass_farm_collectibles: bool,
+    auto_detour_nearby: bool,
+    auto_detour_pin_id: Option<String>,
+    auto_detour_dismissed: HashSet<String>,
+    detour_cycle_order: Option<(SpaceKey, Vec<String>)>,
 
     history: Vec<HistoryEntry>,
     selection_ready: bool,
@@ -1359,6 +1376,10 @@ impl NavigationController {
             manual_section_anchor: None,
             manual_section_pending_anchor: false,
             auto_pass_farm_collectibles: false,
+            auto_detour_nearby: false,
+            auto_detour_pin_id: None,
+            auto_detour_dismissed: HashSet::new(),
+            detour_cycle_order: None,
             history: Vec::new(),
             selection_ready: true,
             last_guidance: None,
@@ -1687,6 +1708,9 @@ impl NavigationController {
                 keep.insert(pid.clone());
             }
         }
+        if let Some(ref det_id) = self.auto_detour_pin_id {
+            keep.insert(det_id.clone());
+        }
         if let Some(ref locked) = self.target_lock_pin {
             keep.insert(locked.id.clone());
         }
@@ -1936,6 +1960,9 @@ impl NavigationController {
         self.target_lock_pin = None;
         self.user_locked_id = None;
         self.closer_candidate = None;
+        self.auto_detour_pin_id = None;
+        self.auto_detour_dismissed.clear();
+        self.detour_cycle_order = None;
         self.route_queue = None;
         self.route_index = 0;
         self.last_guidance = None;
@@ -2045,7 +2072,14 @@ impl NavigationController {
         let cleared_target = self.clear_target_lock();
         let cleared_user = self.user_locked_id.take().is_some();
         let cleared_override = self.pinned_override_id.take().is_some();
-        let cleared = cleared_target || cleared_user || cleared_override;
+        let cleared_auto_detour = if let Some(det_id) = self.auto_detour_pin_id.take() {
+            self.auto_detour_dismissed.insert(det_id);
+            true
+        } else {
+            false
+        };
+        let had_cycle = self.detour_cycle_order.take().is_some();
+        let cleared = cleared_target || cleared_user || cleared_override || cleared_auto_detour || had_cycle;
         if cleared {
             self.closer_candidate = None;
             self.cycle_order = None;
@@ -2098,6 +2132,9 @@ impl NavigationController {
             }
             self.passed_waypoint_ids.clear();
             self.clear_target_lock();
+            self.auto_detour_pin_id = None;
+            self.auto_detour_dismissed.clear();
+            self.detour_cycle_order = None;
             self.manual_section_anchor = None;
             self.manual_section_pending_anchor = false;
             self.active_section_idx = 0;
@@ -2143,6 +2180,18 @@ impl NavigationController {
 
     pub fn auto_pass_farm_collectibles(&self) -> bool {
         self.auto_pass_farm_collectibles
+    }
+
+    pub fn set_auto_detour_nearby(&mut self, enabled: bool) {
+        self.auto_detour_nearby = enabled;
+        if !enabled {
+            self.auto_detour_pin_id = None;
+            self.auto_detour_dismissed.clear();
+        }
+    }
+
+    pub fn auto_detour_nearby(&self) -> bool {
+        self.auto_detour_nearby
     }
 
     pub fn export_route_progress(&self) -> Option<ExportedRouteProgress> {
@@ -2219,6 +2268,9 @@ impl NavigationController {
         self.active_section_idx = 0;
         self.manual_section_anchor = None;
         self.manual_section_pending_anchor = false;
+        self.auto_detour_pin_id = None;
+        self.auto_detour_dismissed.clear();
+        self.detour_cycle_order = None;
         self.passed_waypoint_ids.clear();
         self.clear_route_queue();
     }
@@ -2282,6 +2334,9 @@ impl NavigationController {
         initially_marked_ids: &[String],
     ) -> Option<usize> {
         self.clear_target_lock();
+        self.auto_detour_pin_id = None;
+        self.auto_detour_dismissed.clear();
+        self.detour_cycle_order = None;
         self.manual_section_anchor = None;
         self.manual_section_pending_anchor = false;
         for raw_id in initially_marked_ids {
@@ -2337,6 +2392,9 @@ impl NavigationController {
                     .map(|(sp, &(lat, lng))| (sp.map_id, lat, lng))
             });
         self.clear_target_lock();
+        self.auto_detour_pin_id = None;
+        self.auto_detour_dismissed.clear();
+        self.detour_cycle_order = None;
         self.manual_section_anchor = anchor;
         self.manual_section_pending_anchor = anchor.is_none();
         self.install_active_route_section(section_idx);
@@ -2861,6 +2919,7 @@ impl NavigationController {
             "route_done": route_done,
             "route_total": route_total,
             "auto_pass_farm": self.auto_pass_farm_collectibles,
+            "auto_detour_nearby": self.auto_detour_nearby,
             "is_repeatable_farm": Self::is_repeatable_farm_route(doc),
             "anchor_teleport": cur_sec.and_then(|s| s.anchor_teleport.as_ref()),
             "next_section_start": next_section_start,
@@ -3019,6 +3078,14 @@ impl NavigationController {
         let excluded = self.excluded_ids();
 
         if self.route_queue.is_some() {
+            if self.auto_detour_nearby
+                && let Some(ref det_id) = self.auto_detour_pin_id
+                && !excluded.contains(det_id)
+                && let Some(det_pin) = self.pins_by_id.get(det_id).cloned()
+                && det_pin.map_id == space_key.map_id
+            {
+                return Some(det_pin);
+            }
             let pin = self.sync_route_index_forward();
             if let Some(ref p) = pin {
                 self.selected_by_space
@@ -3067,6 +3134,14 @@ impl NavigationController {
         if let Some(ref locked) = self.target_lock_pin {
             return self.pins_by_id.get(&locked.id).or(Some(locked));
         }
+        if self.route_queue.is_some()
+            && self.auto_detour_nearby
+            && let Some(ref det_id) = self.auto_detour_pin_id
+            && !self.excluded_ids().contains(det_id)
+            && let Some(pin) = self.pins_by_id.get(det_id)
+        {
+            return Some(pin);
+        }
         if let Some(ref rq) = self.route_queue {
             for pid in rq.iter().skip(self.route_index) {
                 if !self.is_route_stop_done(pid)
@@ -3098,6 +3173,13 @@ impl NavigationController {
             return self.pins_by_id.get(&locked.id).or(Some(locked));
         }
         if self.route_queue.is_some() {
+            if self.auto_detour_nearby
+                && let Some(ref det_id) = self.auto_detour_pin_id
+                && !self.excluded_ids().contains(det_id)
+                && self.pins_by_id.contains_key(det_id)
+            {
+                return self.pins_by_id.get(det_id);
+            }
             let mut hit_id: Option<String> = None;
             if let Some(ref rq) = self.route_queue
                 && self.route_index < rq.len()
@@ -3434,7 +3516,14 @@ impl NavigationController {
     /// pin guidance already shows; while locked it moves the lock to the next pin. In route mode,
     /// or before the first pin list is ready, it only steps like [`Self::next_target`].
     pub fn lock_or_cycle_target(&mut self) -> Option<NavPin> {
-        if self.route_queue.is_some() || !self.selection_ready {
+        if self.route_queue.is_some() {
+            if self.target_lock_pin.is_some() || self.auto_detour_pin_id.is_some() {
+                self.clear_user_locks();
+                return self.current_target().cloned();
+            }
+            return self.next_target().cloned();
+        }
+        if !self.selection_ready {
             return self.next_target().cloned();
         }
         if self.target_lock_pin.is_none() {
@@ -3443,6 +3532,178 @@ impl NavigationController {
         }
         // `step_target` moves the lock with the pick.
         self.next_target().cloned()
+    }
+
+    fn is_active_route_stop_id(&self, id: &str) -> bool {
+        if self
+            .route_queue
+            .as_ref()
+            .is_some_and(|rq| rq.iter().any(|s| s == id))
+        {
+            return true;
+        }
+        self.active_route.as_ref().is_some_and(|doc| {
+            doc.sections
+                .iter()
+                .any(|sec| sec.stops.iter().any(|st| st.id == id))
+        })
+    }
+
+    fn eligible_off_route_pins(
+        &self,
+        space_key: &SpaceKey,
+        player_pos: (f64, f64),
+        max_radius_m: f64,
+        same_floor_only: bool,
+    ) -> Vec<NavPin> {
+        let excluded = self.excluded_ids();
+        let (plat, plng) = player_pos;
+        let in_route = self.is_route_mode();
+        let mut cands: Vec<(f64, NavPin)> = self
+            .pins()
+            .into_iter()
+            .filter(|pin| {
+                if pin.map_id != space_key.map_id || excluded.contains(&pin.id) {
+                    return false;
+                }
+                if same_floor_only && !is_same_floor_for_space(pin, space_key) {
+                    return false;
+                }
+                if in_route && (pin.stop_kind.is_some() || self.is_active_route_stop_id(&pin.id)) {
+                    return false;
+                }
+                let d = (pin.lat - plat).hypot(pin.lng - plng);
+                d.is_finite() && d <= max_radius_m
+            })
+            .map(|pin| ((pin.lat - plat).hypot(pin.lng - plng), (*pin).clone()))
+            .collect();
+        cands.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        cands.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// Manual Quick Detour hotkey (`Alt+V`): locks the nearest off-route collectible within 150 m
+    /// via `target_lock_pin` (without touching `route_index`); repeated presses cycle through
+    /// nearby off-route pins. Marking with `Alt+F` or unlocking with `Alt+F2`/`Alt+E` returns
+    /// cleanly to the active route stop.
+    pub fn detour_lock_or_cycle_nearby_pin(&mut self) -> DetourLockResult {
+        let space_key = if let Some(sp) = self.active_space.clone() {
+            sp
+        } else if let Some((mid, fl)) = self.last_player_floor.clone() {
+            SpaceKey::new(mid, fl.as_deref(), fl.is_some())
+        } else {
+            return DetourLockResult::NoNearbyOffRoute;
+        };
+        let player_pos = self
+            .last_pos_by_space
+            .get(&space_key)
+            .copied()
+            .or_else(|| {
+                self.last_route_player_pos
+                    .filter(|(m, _, _)| *m == space_key.map_id)
+                    .map(|(_, lat, lng)| (lat, lng))
+            });
+        let Some(pos) = player_pos else {
+            return DetourLockResult::NoNearbyOffRoute;
+        };
+
+        let excluded = self.excluded_ids();
+        if let Some(locked_id) = self.target_lock_pin.as_ref().map(|p| p.id.clone())
+            && let Some((ref cy_space, ref cy_ids)) = self.detour_cycle_order
+            && *cy_space == space_key
+            && cy_ids.contains(&locked_id)
+        {
+            let active_ids: Vec<String> = cy_ids
+                .iter()
+                .filter(|id| {
+                    !excluded.contains(*id)
+                        && self.pins_by_id.contains_key(*id)
+                        && (!self.is_route_mode() || !self.is_active_route_stop_id(id))
+                })
+                .cloned()
+                .collect();
+            if let Some(idx) = active_ids.iter().position(|id| id == &locked_id)
+                && !active_ids.is_empty()
+            {
+                let next_id = &active_ids[(idx + 1) % active_ids.len()];
+                if let Some(pin) = self.pins_by_id.get(next_id).cloned() {
+                    self.auto_detour_pin_id = None;
+                    let locked = self.lock_target_pin(pin);
+                    return DetourLockResult::Cycled(locked);
+                }
+            }
+        }
+
+        let mut cands = self.eligible_off_route_pins(&space_key, pos, MANUAL_DETOUR_RADIUS_M, true);
+        if cands.is_empty() {
+            cands = self.eligible_off_route_pins(&space_key, pos, MANUAL_DETOUR_RADIUS_M, false);
+        }
+        let Some(first) = cands.first().cloned() else {
+            self.detour_cycle_order = None;
+            return DetourLockResult::NoNearbyOffRoute;
+        };
+        self.detour_cycle_order = Some((space_key, cands.iter().map(|p| p.id.clone()).collect()));
+        self.auto_detour_pin_id = None;
+        let locked = self.lock_target_pin(first);
+        DetourLockResult::Locked(locked)
+    }
+
+    fn update_auto_detour(&mut self, space_key: &SpaceKey, player_pos: (f64, f64)) {
+        if !self.auto_detour_nearby || self.route_queue.is_none() || self.target_lock_pin.is_some() {
+            if !self.auto_detour_nearby || self.route_queue.is_none() {
+                self.auto_detour_pin_id = None;
+            }
+            return;
+        }
+        let (plat, plng) = player_pos;
+        let excluded = self.excluded_ids();
+        self.auto_detour_dismissed.retain(|pid| {
+            !excluded.contains(pid)
+                && self.pins_by_id.get(pid).is_some_and(|p| {
+                    p.map_id == space_key.map_id
+                        && (p.lat - plat).hypot(p.lng - plng) <= AUTO_DETOUR_DISMISS_RESET_M
+                })
+        });
+
+        let route_stop = self.sync_route_index_forward();
+        let (route_far_enter, route_far_keep) = match route_stop {
+            Some(ref stop) => {
+                let d = (stop.lat - plat).hypot(stop.lng - plng);
+                let diff_floor = !is_same_floor_for_space(stop, space_key);
+                (
+                    diff_floor || d > AUTO_DETOUR_ROUTE_CLEARANCE_ENTER_M,
+                    diff_floor || d > AUTO_DETOUR_ROUTE_CLEARANCE_EXIT_M,
+                )
+            }
+            None => (true, true),
+        };
+
+        if let Some(cur_id) = self.auto_detour_pin_id.clone() {
+            let keep = !excluded.contains(&cur_id)
+                && !self.auto_detour_dismissed.contains(&cur_id)
+                && route_far_keep
+                && self.pins_by_id.get(&cur_id).is_some_and(|p| {
+                    p.map_id == space_key.map_id
+                        && is_same_floor_for_space(p, space_key)
+                        && !self.is_active_route_stop_id(&p.id)
+                        && p.stop_kind.is_none()
+                        && (p.lat - plat).hypot(p.lng - plng) <= AUTO_DETOUR_EXIT_M
+                });
+            if keep {
+                return;
+            }
+            self.auto_detour_pin_id = None;
+        }
+
+        if !route_far_enter {
+            return;
+        }
+        let near = self.eligible_off_route_pins(space_key, player_pos, AUTO_DETOUR_ENTER_M, true);
+        if let Some(pick) = near
+            .into_iter()
+            .find(|p| !self.auto_detour_dismissed.contains(&p.id))
+        {
+            self.auto_detour_pin_id = Some(pick.id);
+        }
     }
 
     fn proximity_takeover(
@@ -3591,6 +3852,8 @@ impl NavigationController {
         self.selected_by_space.remove(space_key);
         self.orders.remove(space_key);
         self.closer_candidate = None;
+        self.auto_detour_pin_id = None;
+        self.detour_cycle_order = None;
     }
 
     fn advance_after_removal(
@@ -3599,6 +3862,12 @@ impl NavigationController {
         space_key: &SpaceKey,
         prefer_nearest: bool,
     ) -> Option<String> {
+        if self.auto_detour_pin_id.as_deref() == Some(removed_id) {
+            self.auto_detour_pin_id = None;
+        }
+        if let Some((_, ref mut cy_ids)) = self.detour_cycle_order {
+            cy_ids.retain(|id| id != removed_id);
+        }
         if self
             .target_lock_pin
             .as_ref()
@@ -4083,15 +4352,22 @@ impl NavigationController {
             let target = self.current_target().cloned();
             let rp = self.route_progress();
             let remaining = self.summary().remaining;
+            let is_off_route_detour = self.is_route_mode()
+                && target.as_ref().is_some_and(|t| {
+                    t.stop_kind.is_none() && !self.is_active_route_stop_id(&t.id)
+                });
             let stop_kind = target
                 .as_ref()
                 .and_then(|t| t.stop_kind.clone())
                 .unwrap_or_default();
-            let sec_label = self
-                .active_route
-                .as_ref()
-                .map(|_doc| format!("S{}", self.active_section_idx + 1))
-                .unwrap_or_default();
+            let sec_label = if is_off_route_detour {
+                String::new()
+            } else {
+                self.active_route
+                    .as_ref()
+                    .map(|_doc| format!("S{}", self.active_section_idx + 1))
+                    .unwrap_or_default()
+            };
             let target_mid = self
                 .target_lock_pin
                 .as_ref()
@@ -4126,8 +4402,8 @@ impl NavigationController {
                 show_spot_card: false,
                 is_locked_on: false,
                 is_behind: false,
-                route_step: rp.map(|r| r.0),
-                route_total: rp.map(|r| r.1),
+                route_step: if is_off_route_detour { None } else { rp.map(|r| r.0) },
+                route_total: if is_off_route_detour { None } else { rp.map(|r| r.1) },
                 remaining_count: remaining,
                 player_floor_name: norm_p_floor_name,
                 route_target_map_id: target_mid,
@@ -4280,6 +4556,8 @@ impl NavigationController {
             eff_heading = self.last_heading_by_space.get(&space_key).copied();
         }
 
+        self.update_auto_detour(&space_key, player_pos);
+
         let mut target = self.resolve_target(&space_key, Some(player_pos), eff_heading);
         if let Some(t) = target {
             target = Some(self.proximity_takeover(&space_key, t, player_pos, eff_heading));
@@ -4380,6 +4658,24 @@ impl NavigationController {
             .target_lock_pin
             .as_ref()
             .is_some_and(|p| p.id == target.id);
+        let is_off_route_detour = self.is_route_mode()
+            && target.stop_kind.is_none()
+            && !self.is_active_route_stop_id(&target.id);
+        let eff_sec_label = if is_off_route_detour {
+            String::new()
+        } else {
+            sec_label
+        };
+        let eff_route_step = if is_off_route_detour {
+            None
+        } else {
+            rp.map(|r| r.0)
+        };
+        let eff_route_total = if is_off_route_detour {
+            None
+        } else {
+            rp.map(|r| r.1)
+        };
 
         let guidance = NavGuidance {
             state,
@@ -4403,12 +4699,12 @@ impl NavigationController {
             show_spot_card,
             is_locked_on,
             is_behind,
-            route_step: rp.map(|r| r.0),
-            route_total: rp.map(|r| r.1),
+            route_step: eff_route_step,
+            route_total: eff_route_total,
             remaining_count: remaining,
             player_floor_name: norm_p_floor_name,
             route_target_map_id: None,
-            route_section_label: sec_label,
+            route_section_label: eff_sec_label,
             route_stop_kind: stop_kind,
             is_single_pin_locked,
             route_section_done,
@@ -6616,5 +6912,136 @@ mod tests {
         let over_ids: Vec<String> = (0..(MAX_COLLECTED_IDS + 200)).map(|i| format!("c_{i}")).collect();
         let nav_col = NavigationController::new().with_collected_ids(over_ids);
         assert!(nav_col.collected_ids.len() <= MAX_COLLECTED_IDS);
+    }
+
+    #[test]
+    fn route_manual_detour_locks_cycles_and_returns_to_exact_route_stop() {
+        let mut nav = NavigationController::new();
+        let route_doc = RouteDocument {
+            map_id: 2,
+            map_name: "Teyvat".to_owned(),
+            sections: vec![crate::route_doc::RouteSection {
+                index: 0,
+                name: "Sec 1".to_owned(),
+                stops: vec![
+                    crate::route_doc::RouteStop {
+                        id: "r1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 100.0,
+                        lng: 100.0,
+                        name: "Route Flower 1".to_owned(),
+                        ..Default::default()
+                    },
+                    crate::route_doc::RouteStop {
+                        id: "r2".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 160.0,
+                        lng: 100.0,
+                        name: "Route Flower 2".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        nav.load_route_document(route_doc, None, &[]);
+        nav.set_pins(
+            vec![
+                make_pin("chest_1", "Luxurious Chest", 10.0, 6.0),
+                make_pin("chest_2", "Exquisite Chest", 15.0, 20.0),
+            ],
+            false,
+            None,
+        );
+
+        let g0 = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g0.target.as_ref().unwrap().id, "r1");
+        assert_eq!(g0.route_section_label, "S1");
+        assert_eq!(g0.route_step, Some(1));
+
+        // 1. Alt+V locks nearest off-route chest without disturbing route stop index or prefixing S1.
+        let r1 = nav.detour_lock_or_cycle_nearby_pin();
+        assert!(matches!(r1, DetourLockResult::Locked(ref p) if p.id == "chest_1"));
+        let g1 = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g1.target.as_ref().unwrap().id, "chest_1");
+        assert!(g1.is_single_pin_locked);
+        assert_eq!(g1.route_section_label, "");
+        assert_eq!(g1.route_step, None);
+        assert_eq!(g1.route_total, None);
+
+        // 2. Second Alt+V cycles to second nearby chest; Alt+E cleanly returns to paused r1.
+        let r2 = nav.detour_lock_or_cycle_nearby_pin();
+        assert!(matches!(r2, DetourLockResult::Cycled(ref p) if p.id == "chest_2"));
+        let ret = nav.lock_or_cycle_target().unwrap();
+        assert_eq!(ret.id, "r1");
+        assert!(nav.locked_target_pin().is_none());
+
+        // 3. Re-detour to chest_1, mark collected (Alt+F): returns straight to r1 (still step 1/2!).
+        assert!(matches!(
+            nav.detour_lock_or_cycle_nearby_pin(),
+            DetourLockResult::Locked(ref p) if p.id == "chest_1"
+        ));
+        assert_eq!(nav.current_target().unwrap().id, "chest_1");
+        nav.mark_collected(None);
+        assert!(nav.collected_ids.contains("chest_1"));
+        let g_back = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g_back.target.as_ref().unwrap().id, "r1");
+        assert_eq!(g_back.route_section_label, "S1");
+        assert_eq!(g_back.route_step, Some(1));
+    }
+
+    #[test]
+    fn route_auto_detour_hysteresis_dismissal_and_route_clearance() {
+        let mut nav = NavigationController::new();
+        nav.set_auto_detour_nearby(true);
+        let route_doc = RouteDocument {
+            map_id: 2,
+            map_name: "Teyvat".to_owned(),
+            sections: vec![crate::route_doc::RouteSection {
+                index: 0,
+                name: "Sec 1".to_owned(),
+                stops: vec![crate::route_doc::RouteStop {
+                    id: "r_far".to_owned(),
+                    kind: RouteStopKind::Collectible,
+                    lat: 35.0,
+                    lng: 0.0,
+                    name: "Route Stop".to_owned(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        nav.load_route_document(route_doc, None, &[]);
+        nav.set_pins(
+            vec![make_pin("chest_near", "Common Chest", 0.0, 12.0)],
+            false,
+            None,
+        );
+
+        // Route stop is at x=35 (35m > 25m clearance) and chest is 12m (<= 15m enter): detours.
+        let g1 = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g1.target.as_ref().unwrap().id, "chest_near");
+        assert_eq!(g1.route_section_label, "");
+        assert_eq!(nav.current_target().unwrap().id, "chest_near");
+
+        // Walking out to 18m from chest (dist=18 <= 20m exit hysteresis, route=39.2m): keeps chest.
+        let g_keep = nav.compute_guidance(0.0, -6.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g_keep.target.as_ref().unwrap().id, "chest_near");
+
+        // Alt+F2 dismisses chest_near cleanly without re-attaching while still nearby.
+        assert!(nav.clear_user_locks());
+        let g_dism = nav.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g_dism.target.as_ref().unwrap().id, "r_far");
+
+        // Walk > 40m away from chest_near to reset dismissal, then walk back within 15m -> re-arms.
+        let _ = nav.compute_guidance(-45.0, 12.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        let g_re = nav.compute_guidance(0.0, 2.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g_re.target.as_ref().unwrap().id, "chest_near");
+
+        // Walking close to route stop (<= 22m, e.g. lat=20, lng=12 -> dist_route=19.2m <= 22m): clears back to route.
+        let g_rt = nav.compute_guidance(20.0, 12.0, Some(0.0), 2, None, false, "TRACKING", "G");
+        assert_eq!(g_rt.target.as_ref().unwrap().id, "r_far");
     }
 }

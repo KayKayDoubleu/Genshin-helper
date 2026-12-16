@@ -56,6 +56,11 @@ pub trait TileProvider: Send + Sync {
 /// and consumed by `gh-cv::tile_cache` / `gh-cv::minimap_tracker`.
 pub trait UndergroundOverlaySource: Send + Sync {
     fn get_overlay_bytes(&self, map_id: i32, floor_id: &str, async_fetch: bool) -> Option<Vec<u8>>;
+
+    /// Local-only lookup (memory LRU + disk cache) without queueing HTTP fetches.
+    fn get_cached_overlay_bytes(&self, _map_id: i32, _floor_id: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Hotkey conflict analyzer and external remapper implemented by `gh-win32::hotkey_conflicts`

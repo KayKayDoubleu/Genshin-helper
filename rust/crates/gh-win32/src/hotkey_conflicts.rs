@@ -2697,10 +2697,11 @@ mod tests {
             "nav_unlock": "alt+f2",
             "radar_toggle": "alt+`",
             "route_prev": "alt+f5",
-            "route_next": "alt+f6"
+            "route_next": "alt+f6",
+            "nav_detour": "alt+v"
         });
         let actions: Vec<String> = defaults.as_object().unwrap().keys().cloned().collect();
-        let menu_keys = ["nav_layout", "nav_unlock", "route_prev", "route_next"];
+        let menu_keys = ["nav_layout", "nav_unlock", "route_prev", "route_next", "nav_detour"];
 
         let on = advisor
             .check_conflicts(&json!({"bindings": defaults, "lang": "vi", "suppress_enabled": true}))

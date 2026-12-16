@@ -186,6 +186,7 @@
   const activeRouteVal = document.getElementById('active-route-val');
   const activeRouteScopeBadge = document.getElementById('active-route-scope-badge');
   const chkRouteAutoPass = document.getElementById('chk-route-auto-pass');
+  const chkRouteAutoDetour = document.getElementById('chk-route-auto-detour');
   const btnResetActiveTop = document.getElementById('btn-reset-active-top');
   const btnSaveActiveTop = document.getElementById('btn-save-active-top');
   const btnExportActiveTop = document.getElementById('btn-export-active-top');
@@ -241,6 +242,16 @@
       chkRouteAutoPass.checked = autoPass;
       chkRouteAutoPass.disabled = !online;
     }
+    if (chkRouteAutoDetour) {
+      let autoDetour = false;
+      if (activeRouteStatus && typeof activeRouteStatus.auto_detour_nearby === 'boolean') {
+        autoDetour = activeRouteStatus.auto_detour_nearby;
+      } else if (stRes && stRes.ok && stRes.data && typeof stRes.data.route_auto_detour_nearby === 'boolean') {
+        autoDetour = stRes.data.route_auto_detour_nearby;
+      }
+      chkRouteAutoDetour.checked = autoDetour;
+      chkRouteAutoDetour.disabled = !online;
+    }
     if (btnResetActiveTop) btnResetActiveTop.disabled = !hasRoute;
     if (btnSaveActiveTop) btnSaveActiveTop.disabled = !hasRoute;
     if (btnExportActiveTop) btnExportActiveTop.disabled = !hasRoute;
@@ -290,6 +301,22 @@
         refreshStatus();
       } else {
         chkRouteAutoPass.checked = !enabled;
+        showToast(formatApiError(res && res.error), 'err');
+      }
+    });
+  }
+
+  if (chkRouteAutoDetour) {
+    chkRouteAutoDetour.addEventListener('change', async () => {
+      const enabled = chkRouteAutoDetour.checked;
+      chkRouteAutoDetour.disabled = true;
+      const res = await apiRequest('/route', 'POST', { action: 'set_auto_detour', enabled });
+      chkRouteAutoDetour.disabled = false;
+      if (res && res.ok) {
+        showToast(t(enabled ? 'routes.autodetr.updated_on' : 'routes.autodetr.updated_off'), 'ok', 2400);
+        refreshStatus();
+      } else {
+        chkRouteAutoDetour.checked = !enabled;
         showToast(formatApiError(res && res.error), 'err');
       }
     });
