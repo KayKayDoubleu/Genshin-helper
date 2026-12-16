@@ -285,6 +285,7 @@ jobs:
               if (-not $SignedXpi) {
                 throw "web-ext sign did not produce an .xpi artifact under dist/firefox-signed/"
               }
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestPath) | Out-Null
               Copy-Item -LiteralPath $SignedXpi.FullName -Destination $DestPath -Force
               $XpiStaged = $true
             } else {

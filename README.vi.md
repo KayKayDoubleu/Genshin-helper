@@ -19,7 +19,7 @@
     <sub><em>Đồng bộ Web Map 60 Hz · Phủ tuyến lên Map (M) · Live Radar &amp; Thẻ Hướng Dẫn · LAN Companion Điện thoại · Chứng minh 100% CV (~2% CPU)</em></sub>
   </p>
   <p>
-    <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><strong>⬇ Tải Bộ cài v5.10.0 (~8.6 MB)</strong></a>
+    <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><strong>⬇ Tải Bộ cài v5.10.0 (~8.9 MB)</strong></a>
     &nbsp;·&nbsp;
     <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=vi"><strong>📖 Bách khoa Toàn thư</strong></a>
     &nbsp;·&nbsp;
@@ -55,11 +55,12 @@
 
 **Genshin-Helper** là công cụ đồng bộ bản đồ chạy cục bộ hoàn toàn bằng **Thị giác Máy tính (Computer Vision) thụ động 100%** cho **Genshin Impact (Windows 10/11 64-bit)** — viết thuần Rust (`0` DLL ngoài, `~2%` CPU, `0%` khi Standby), không đọc RAM, không inject DLL và không gửi phím giả vào game.
 
-- **Hỗ trợ Đa bản đồ, Tâm ngắm 4 góc & Khóa tầng thủ công:** Đồng bộ 60 Hz mượt mà trên HoYoLAB, AppSample & Kongying Tavern, hiển thị tâm ngắm 4 góc quanh ghim đang khóa và **`Shift + Chuột phải`** (hoặc nút *Đặt vị trí*) để đặt lại vị trí / khóa tầng hang ngầm thủ công.
-- **Bản đồ nổi Live Radar 60 fps (``Alt + ` ``) & Phủ Tuyến lên Map (`M`):** Radar mặc định TẮT (`0%` CPU/RAM) với icon ghim chính chủ, nón camera 360°, đồng bộ bộ lọc & đường nối chặng; bản đồ lớn (`M`) vẽ trực tiếp tuyến đường đang farm ngay trong game.
+- **Hỗ trợ Đa bản đồ, Đủ `VI / EN / JA` & Khóa tầng thủ công:** Đồng bộ 60 Hz trên HoYoLAB, AppSample & Kongying Tavern với giao diện, khay hệ thống và tên ghim chuẩn Tiếng Việt / Tiếng Anh / Tiếng Nhật (ngay cả khi web HoYoLAB mở ngôn ngữ khác), tâm ngắm 4 góc và **`Shift + Chuột phải`** để đặt vị trí / khóa tầng.
+- **Bản đồ nổi Live Radar 60 fps (``Alt + ` ``) & Phủ Tuyến lên Map (`M`):** Radar mặc định TẮT (`0%` CPU/RAM) với icon ghim chính chủ, badge tầng `▲`/`▼`/`↕` tương phản cao, nón camera 360°, đồng bộ bộ lọc & đường nối chặng; bản đồ lớn (`M`) vẽ trực tiếp tuyến đường đang farm ngay trong game.
+- **Trung tâm Tuyến, Rẽ ngang (`Alt + V` / `Alt + F7`) & Paimon.moe 1 Chạm:** Tìm tuyến thông minh hỗ trợ viết tắt EN/JA/IME/yomigana, auto-pass tuyến farm mặc định TẮT (`~5m` khi bật), rẽ ngang nhặt rương/Thần Đồng ngoài route không mất tiến độ, `Alt + F7` dừng tuyến tức thì và nhập lịch sử Cầu Nguyện Paimon.moe 1 chạm.
 - **Mini-HUD 360° & Thẻ Hướng Dẫn đổi nhiều mẹo (`Alt + H` / `Alt + N`):** Mini-HUD xuyên chuột & Thẻ Hướng Dẫn gần nhất (bấm `Alt + N` để lướt các bài/ảnh hướng dẫn khác nhau trên mọi bản đồ), có công tắc hiện/ẩn khi quay OBS / chụp ảnh / NVIDIA `Alt + F9`.
 - **Hỗ trợ Tay Cầm / Gamepad (Xbox, PlayStation & Switch):** Đọc trực tiếp `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`), tự nhận diện HUD tay cầm thu gọn (`~0.835×`), hỗ trợ Map (`M`) trên tay cầm và gán tổ hợp phím ngay tại **Popup → Tab 3 → Tay cầm**.
-- **Tự động hỗ trợ Windows HDR & Theo dõi Hang ngầm 60 Hz:** Tự nhận diện màn HDR (`IDXGIOutput6` + tone-map WGC 16-bit float, tự lùi GDI `SRCCOPY` trên SDR), kết hợp SIFT + tương quan pha Wiener + kiểm tra tầng Mặt Đất ↔ Hang Ngầm 0.5× và định vị lại toàn Teyvat bằng RootSIFT offline.
+- **Tự động hỗ trợ Windows HDR & Theo dõi Hang ngầm 60 Hz:** Tự nhận diện màn HDR (`IDXGIOutput6` + tone-map WGC 16-bit float, tự lùi GDI `SRCCOPY` trên SDR), kết hợp SIFT + tương quan pha Wiener + kiểm tra tầng Mặt Đất ↔ Hang Ngầm 0.5×, bắt lại vị trí sau dịch chuyển hang ngầm và RootSIFT toàn Teyvat offline.
 - **LAN Companion Điện thoại (`:8766`), Firefox `.xpi` đã ký & Tự cập nhật SHA-256:** Quét QR Wi-Fi xem bản đồ 1:1 + đánh dấu trên điện thoại; gói `.xpi` đã được Mozilla ký cho Firefox 140+; xác thực `SHA256SUMS.txt` (FIPS 180-4) + chứng thực build GitHub và tác vụ nâng quyền không hiện UAC.
 
 | Mini-HUD, Thẻ Hướng Dẫn & Live Radar theo Tuyến | Bằng chứng 100% CV Thụ động (~2% CPU · 181 MB RAM) |
@@ -87,7 +88,7 @@
 
 > 📖 **Mới dùng lần đầu hoặc chuyển tiến độ từ map khác?** Mở **[Bách khoa Toàn thư Có Ảnh Minh Họa](https://tuanminh26596.github.io/Genshin-helper/?lang=vi)** để xem hướng dẫn trực quan từng tính năng (Control Deck, Live Radar, Tuyến Map `M`, Hang ngầm, Đồng bộ 6 chiều, Tay cầm & LAN Companion).
 
-1. **Cài Desktop App:** Tải **`GenshinHelper-Setup-v5.10.0.exe`** (`~8.6 MB`, `0` DLL ngoài) tại [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) và chạy với quyền **Administrator** *(bắt buộc do Windows UIPI để phím tắt/HUD hiện được đè lên game)*. `GenshinHelper.exe` **không có cửa sổ chính** — app chạy gọn trong **Khay hệ thống** (mũi tên `^` gần đồng hồ) và tự tải dữ liệu bản đồ công khai (~15 MB) một lần ở lần chạy đầu (~10–20 giây).
+1. **Cài Desktop App:** Tải **`GenshinHelper-Setup-v5.10.0.exe`** (`~8.9 MB`, `0` DLL ngoài) tại [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) và chạy với quyền **Administrator** *(bắt buộc do Windows UIPI để phím tắt/HUD hiện được đè lên game)*. `GenshinHelper.exe` **không có cửa sổ chính** — app chạy gọn trong **Khay hệ thống** (mũi tên `^` gần đồng hồ) và tự tải dữ liệu bản đồ công khai (~15 MB) một lần ở lần chạy đầu (~10–20 giây).
 2. **Cài Browser Extension (Chỉ làm 1 lần):** Khi cài xong, bộ cài tự mở trang **Hướng dẫn Extension** (`install_extension.html`) *(có thể mở lại bất kỳ lúc nào qua **Start Menu → Genshin Helper → Hướng dẫn cài đặt Extension trình duyệt**)*.
    - **Chrome / Microsoft Edge / Brave:** Mở `chrome://extensions` (hoặc `edge://extensions` / `brave://extensions`) → bật **Developer mode** → bấm **Load unpacked** → chọn đúng **thư mục `extension`** trong thư mục cài đặt (mặc định `C:\Program Files\Genshin Helper\extension` — chọn chính thư mục đó, **không** chọn file lẻ bên trong) → ghim biểu tượng la bàn lên thanh công cụ.
    - **Firefox (140+):** Tải file **`GenshinHelper-Firefox-v5.10.0.xpi`** đã được Mozilla ký từ [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) → kéo thả vào Firefox (hoặc `about:addons` → bánh răng → *Install Add-on From File...*). Bộ cài đã đăng ký sẵn Native Messaging để nút Nguồn (Power) hoạt động ngay.
@@ -135,6 +136,7 @@ Tổ hợp `Alt` tay trái không dùng `Shift/Ctrl` — tùy chỉnh trực ti�
 | **Thẻ Hướng Dẫn / Đổi mẹo** | `Alt + H` / `Alt + N` | Bật/tắt bảng ảnh & ghi chú hướng dẫn / lướt sang bài & ảnh hướng dẫn khác trên mọi bản đồ. |
 | **Khóa mục tiêu / Hủy khóa** | `Alt + E` / `Alt + F2` | Khóa dẫn đường vào ghim đang hiện như nút Dẫn đường trên web, giữ khóa tới khi ghim xong. Bấm tiếp để chuyển khóa: ghim phía trước camera trước (gần → xa), rồi tới ghim xung quanh. Xoay camera giữa các lần bấm để nhắm; mỗi vòng mỗi ghim chỉ gặp một lần / bỏ khóa và quay về ghim gần nhất. |
 | **Chặng Route trước / sau** | `Alt + F5` / `Alt + F6` | Chuyển sang đoạn trước hoặc đoạn kế tiếp trong tuyến farm đang chạy (tự quay vòng). |
+| **Rẽ ngang ghim gần / Tắt Route** | `Alt + V` / `Alt + F7` | Khóa/chuyển nhanh rương hoặc Thần Đồng gần ngoài tuyến (không mất tiến độ route) / tắt và xóa gọn tuyến đang chạy. |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Bật/tắt Bản đồ nổi Live Radar 60 fps (mặc định TẮT) / ẩn hoặc hiện Mini-HUD. |
 | **Chỉnh bố cục / Đảo cửa sổ** | `Alt + F3` / `Alt + Q` | Kéo thả vị trí & đổi cỡ Mini-HUD + Radar (dùng được ngay cả khi chưa có vị trí) / đảo nhanh Game ↔ Web Map. |
 | **Sync Map (`M`) / Báo lỗi** | `Alt + F11` / `Alt + F12` | Chụp Map (`M`) & ghim gần nhất (<60 m) / tạo gói chẩn đoán `.zip` đã che UID. |

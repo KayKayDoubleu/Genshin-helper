@@ -19,7 +19,7 @@
     <sub><em>60 Hz Web Map Sync · M-Map Route Overlay · Live Radar &amp; Guide Card · Mobile LAN Companion · ~2% CPU 100% Passive CV</em></sub>
   </p>
   <p>
-    <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><strong>⬇ Download Setup v5.10.0 (~8.6 MB)</strong></a>
+    <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><strong>⬇ Download Setup v5.10.0 (~8.9 MB)</strong></a>
     &nbsp;·&nbsp;
     <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=en"><strong>📖 Illustrated Encyclopedia</strong></a>
     &nbsp;·&nbsp;
@@ -55,11 +55,12 @@
 
 **Genshin-Helper** is a local-only, **100% passive Computer Vision** companion for **Genshin Impact (Windows 10/11 x64)** — pure Rust (`0` external DLLs, `~2%` CPU, `0%` in Standby) that tracks your real-time position & 360° camera without reading game memory, injecting DLLs, or sending fake inputs.
 
-- **Multi-Map Live Sync, 4-Corner Target Reticle & Manual Floor Lock:** Instant 60 Hz sync across HoYoLAB, AppSample & Kongying Tavern with a crisp 4-corner target reticle on the locked pin and **`Shift + Right-Click`** (or *Set location* button) to snap position / lock underground floors manually.
-- **Floating Live Radar (60 fps, ``Alt + ` ``) & M-Map Route Overlay:** Radar is default OFF (`0%` CPU/RAM) with official pin icons, 360° camera cone, filter sync, and colored route polylines; M-Map projects active farming routes directly onto fullscreen in-game Map (`M`).
+- **Multi-Map Live Sync, Full `VI / EN / JA` Localization & Manual Floor Lock:** Instant 60 Hz sync across HoYoLAB, AppSample & Kongying Tavern with full Vietnamese/English/Japanese UI and pin localization (even when the web map uses another language), a crisp 4-corner target reticle, and **`Shift + Right-Click`** to snap position / lock underground floors.
+- **Floating Live Radar (60 fps, ``Alt + ` ``) & M-Map Route Overlay:** Radar is default OFF (`0%` CPU/RAM) with official pin icons, high-contrast floor badges (`▲`/`▼`/`↕`), 360° camera cone, filter sync, and colored route polylines; M-Map projects active farming routes directly onto fullscreen in-game Map (`M`).
+- **Route Center, Off-Route Detour (`Alt + V` / `Alt + F7`) & 1-Tap Paimon.moe Wishes:** Smart EN/JA/IME/yomigana route search & community packs, manual-first farm auto-pass (default OFF, `~5m` when enabled), off-route chest/oculus detour without losing route progress, `Alt + F7` instant route stop, and 1-tap Paimon.moe wish history import.
 - **Capture-Ready Mini-HUD & Multi-Tip Guide Card (`Alt + H` / `Alt + N`):** 360° click-through Mini-HUD and proximity Guide Card (press `Alt + N` to cycle multiple community tips & screenshots on every map) with OBS / Screenshot / NVIDIA `Alt + F9` visibility toggle.
 - **Controller / Gamepad Support (Xbox, PlayStation & Switch):** Read-only `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`) with auto-detected shrunk controller HUD (`~0.835×`), M-Map controller parity, and live combo recording in **Popup → Tab 3 → Controller**.
-- **Automatic Windows HDR Capture & 60 Hz Multi-Floor Tracking:** Auto-detects HDR displays (`IDXGIOutput6` + 16-bit WGC tonemapping, GDI `SRCCOPY` fallback on SDR), hybrid SIFT + Wiener phase correlation + 0.5× structural Surface ↔ Underground detection, and offline RootSIFT full-Teyvat relocation.
+- **Automatic Windows HDR Capture & 60 Hz Multi-Floor Tracking:** Auto-detects HDR displays (`IDXGIOutput6` + 16-bit WGC tonemapping, GDI `SRCCOPY` fallback on SDR), hybrid SIFT + Wiener phase correlation + 0.5× structural Surface ↔ Underground detection, post-teleport underground relocation, and offline RootSIFT full-Teyvat relocation.
 - **Mobile LAN Companion (`:8766`), Signed Firefox `.xpi` & Verified Updater:** Scan Wi-Fi QR for 1:1 mobile map + quick mark; Mozilla-signed `.xpi` for Firefox 140+; FIPS 180-4 `SHA256SUMS.txt` + GitHub build-provenance attestation and zero-UAC Scheduled Task (`GenshinHelper_Elevated`).
 
 | In-Game Mini-HUD, Guide Card & Live Radar Route | 100% Passive CV Proof (~2% CPU · 181 MB RAM) |
@@ -87,7 +88,7 @@
 
 > 📖 **New here or migrating from another map?** Open the **[Illustrated Web Encyclopedia](https://tuanminh26596.github.io/Genshin-helper/?lang=en)** for visual step-by-step screenshots of every feature (Control Deck, Live Radar, M-Map Routes, Underground Auto-Track, Cross-Map 6-Way Sync, Controller Combos & LAN Companion).
 
-1. **Install the Desktop App:** Download **`GenshinHelper-Setup-v5.10.0.exe`** (`~8.6 MB`, `0` external DLLs) from [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) and run it as **Administrator** *(required by Windows UIPI so hotkeys & HUD overlays work over Genshin)*. `GenshinHelper.exe` has **no main window** — it runs quietly in the **Windows System Tray** (`^` near clock) and auto-downloads public HoYoLAB map metadata (~15 MB) once on first launch (~10–20s).
+1. **Install the Desktop App:** Download **`GenshinHelper-Setup-v5.10.0.exe`** (`~8.9 MB`, `0` external DLLs) from [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) and run it as **Administrator** *(required by Windows UIPI so hotkeys & HUD overlays work over Genshin)*. `GenshinHelper.exe` has **no main window** — it runs quietly in the **Windows System Tray** (`^` near clock) and auto-downloads public HoYoLAB map metadata (~15 MB) once on first launch (~10–20s).
 2. **Install the Browser Extension (1-Time Setup):** Setup automatically opens the **Extension Setup Guide** (`install_extension.html`) when finished *(reopen anytime via **Start Menu → Genshin Helper → Browser Extension Setup Guide**)*.
    - **Chrome / Microsoft Edge / Brave:** Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`) → enable **Developer mode** → click **Load unpacked** → select the **`extension` folder** inside your install directory (default `C:\Program Files\Genshin Helper\extension` — select the folder itself, **not** `manifest.json` inside it) → pin the compass icon to your toolbar.
    - **Firefox (140+):** Download the Mozilla-signed **`GenshinHelper-Firefox-v5.10.0.xpi`** from [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) → drag & drop it into Firefox (or `about:addons` → gear icon → *Install Add-on From File...*). Setup pre-registers Native Messaging so the Power button works automatically.
@@ -135,6 +136,7 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 | **Guide Card / Cycle Tips** | `Alt + H` / `Alt + N` | Toggles community tips & screenshot card / cycles to next tip or photo on any map. |
 | **Lock Target / Cancel Lock** | `Alt + E` / `Alt + F2` | Locks navigation on the pin shown, like the web map's Navigate; held until you mark it. Press again to move the lock: pins in front of the camera first (near to far), then the pins around. Turn the camera between presses to aim; each pin comes up once per round / clears the lock and returns to the nearest pin. |
 | **Prev / Next Route Section** | `Alt + F5` / `Alt + F6` | Switches to the previous or next section in the active farming route (wraps around). |
+| **Detour Nearby Pin / Stop Route** | `Alt + V` / `Alt + F7` | Temporarily locks/cycles nearby off-route chests or oculi without losing route progress / clears active route immediately. |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Toggles 60 fps Floating Live Radar (default OFF) / shows or hides Mini-HUD. |
 | **Edit Layout / Switch Window** | `Alt + F3` / `Alt + Q` | Drag/resize Mini-HUD & Radar layout (works even before first sync) / switches focus Game ↔ Map tab. |
 | **Sync Map (`M`) / Bug Report** | `Alt + F11` / `Alt + F12` | Sync Map (`M`) & mark nearest (<60 m) / creates UID-blurred diagnostic `.zip`. |

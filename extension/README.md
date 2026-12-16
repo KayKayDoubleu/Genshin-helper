@@ -6,9 +6,9 @@
 
 ## English
 
-Manifest V3 extension for **Google Chrome**, **Microsoft Edge**, **Brave**, and **Firefox** (`140+` signed `.xpi`). Acts as the Control Center, **6-Way Cross-Map Progress Importer** (`HoYoLAB ↔ AppSample ↔ Kongying`), and live bridge across **HoYoLAB Interactive Map**, **AppSample Genshin Map**, and **Kongying Tavern v3**:
+Manifest V3 extension (`VI | EN | JA`) for **Google Chrome**, **Microsoft Edge**, **Brave**, and **Firefox** (`140+` signed `.xpi`). Acts as the Control Center, **Route Center**, **1-Tap Paimon.moe Wish Importer**, **6-Way Cross-Map Progress Importer** (`HoYoLAB ↔ AppSample ↔ Kongying`), and live bridge across **HoYoLAB Interactive Map**, **AppSample Genshin Map**, and **Kongying Tavern v3**:
 
-- **Zero-Clutter Map Surface:** All controls, toggles, keyboard + controller hotkey customization, cross-map importer, and diagnostics live inside the **Extension Popup**. Only the dual-rotation player arrow, 4-corner target reticle, manual location controls, auto-fading mini-toasts, and diagnostic modal render over the map.
+- **Zero-Clutter Map Surface:** All controls, toggles, keyboard + controller hotkey customization, Route Center, 1-tap Paimon.moe wish import, cross-map importer, and diagnostics live inside the **Extension Popup**. Only the dual-rotation player arrow, 4-corner target reticle, manual location controls, auto-fading mini-toasts, and diagnostic modal render over the map.
 - **Zero-Throttle Background Sync:** `/poll?since=<seq>` runs inside the MV3 background context (`background.js`; a Service Worker in Chromium and a non-persistent event page in Firefox), keeping position sync and Mini-HUD updates responsive even when the browser tab is hidden behind the game.
 - **Power Badge States:**
   - `ON` (Green): Desktop engine active.
@@ -33,9 +33,9 @@ The Firefox add-on ID is `genshin-helper@tuanminh26596.github.io` (declared in `
 
 ## Tiếng Việt
 
-Tiện ích mở rộng Manifest V3 cho **Google Chrome**, **Microsoft Edge**, **Brave** và **Firefox** (`140+` bản `.xpi` đã ký), đóng vai trò trung tâm điều khiển (**Control Center**), **Đồng bộ tiến độ 6 chiều** (`HoYoLAB ↔ AppSample ↔ Kongying`) và cầu nối trực tiếp cho **HoYoLAB Interactive Map**, **AppSample Genshin Map** & **Kongying Tavern v3**:
+Tiện ích mở rộng Manifest V3 (`VI | EN | JA`) cho **Google Chrome**, **Microsoft Edge**, **Brave** và **Firefox** (`140+` bản `.xpi` đã ký), đóng vai trò trung tâm điều khiển (**Control Center**), **Trung tâm Tuyến đường**, **Nhập Cầu Nguyện Paimon.moe 1 chạm**, **Đồng bộ tiến độ 6 chiều** (`HoYoLAB ↔ AppSample ↔ Kongying`) và cầu nối trực tiếp cho **HoYoLAB Interactive Map**, **AppSample Genshin Map** & **Kongying Tavern v3**:
 
-- **Bề mặt bản đồ sạch 100%:** Toàn bộ công tắc, phím tắt bàn phím + tay cầm chống xung đột, công cụ đồng bộ đa bản đồ và chẩn đoán đều nằm gọn trong **Extension Popup**.
+- **Bề mặt bản đồ sạch 100%:** Toàn bộ công tắc, phím tắt bàn phím + tay cầm chống xung đột, Trung tâm Tuyến, nhập Cầu Nguyện Paimon.moe, công cụ đồng bộ đa bản đồ và chẩn đoán đều nằm gọn trong **Extension Popup**.
 - **Chạy ngầm không giảm nhịp:** Vòng lặp `/poll?since=<seq>` chạy trong background MV3 (`background.js`; Service Worker trên Chromium và event page trên Firefox), nên vẫn đồng bộ tức thời ngay cả khi tab bản đồ bị cửa sổ game che khuất trên 1 màn hình.
 - **Các trạng thái nguồn trên thanh công cụ:**
   - `ON` (Xanh lá): Desktop Engine đang chạy bình thường.
