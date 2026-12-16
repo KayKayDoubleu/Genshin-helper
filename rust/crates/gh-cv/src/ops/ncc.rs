@@ -950,6 +950,75 @@ pub(crate) fn prepare_ccoeff_template_fft_u8_hwc(
     }))
 }
 
+/// Computes channel `c` integral images (`int_i`, `int_i2`) and transposed 2D forward FFT
+/// (`at[..fh * fw]`) into caller-supplied scratch buffers.
+#[allow(clippy::too_many_arguments)]
+fn fill_hwc_channel_fft_and_integrals(
+    img: ArrayView3<'_, u8>,
+    img_slice: Option<&[u8]>,
+    c: usize,
+    ih: usize,
+    iw: usize,
+    fh: usize,
+    fw: usize,
+    stride_int: usize,
+    row_fwd: &Arc<dyn Fft<f64>>,
+    col_fwd: &Arc<dyn Fft<f64>>,
+    a: &mut [Complex<f64>],
+    at: &mut [Complex<f64>],
+    int_i: &mut [f64],
+    int_i2: &mut [f64],
+    fft_scratch: &mut Vec<Complex<f64>>,
+) {
+    let n_fft = fh * fw;
+    if let Some(s) = img_slice {
+        for y in 0..ih {
+            let mut rs1 = 0.0f64;
+            let mut rs2 = 0.0f64;
+            let srow = &s[y * iw * 3..(y + 1) * iw * 3];
+            let arow = &mut a[y * fw..(y + 1) * fw];
+            let prev_int_row = y * stride_int;
+            let cur_int_row = (y + 1) * stride_int;
+            int_i[cur_int_row] = 0.0;
+            int_i2[cur_int_row] = 0.0;
+            for x in 0..iw {
+                let v = srow[x * 3 + c] as f64;
+                arow[x] = Complex::new(v, 0.0);
+                rs1 += v;
+                rs2 += v * v;
+                let xi = x + 1;
+                int_i[cur_int_row + xi] = int_i[prev_int_row + xi] + rs1;
+                int_i2[cur_int_row + xi] = int_i2[prev_int_row + xi] + rs2;
+            }
+            arow[iw..].fill(Complex::new(0.0, 0.0));
+        }
+    } else {
+        for y in 0..ih {
+            let mut rs1 = 0.0f64;
+            let mut rs2 = 0.0f64;
+            let arow = &mut a[y * fw..(y + 1) * fw];
+            let prev_int_row = y * stride_int;
+            let cur_int_row = (y + 1) * stride_int;
+            int_i[cur_int_row] = 0.0;
+            int_i2[cur_int_row] = 0.0;
+            for x in 0..iw {
+                let v = img[[y, x, c]] as f64;
+                arow[x] = Complex::new(v, 0.0);
+                rs1 += v;
+                rs2 += v * v;
+                let xi = x + 1;
+                int_i[cur_int_row + xi] = int_i[prev_int_row + xi] + rs1;
+                int_i2[cur_int_row + xi] = int_i2[prev_int_row + xi] + rs2;
+            }
+            arow[iw..].fill(Complex::new(0.0, 0.0));
+        }
+    }
+    a[ih * fw..n_fft].fill(Complex::new(0.0, 0.0));
+    process_rows_fft_with_scratch(&mut a[..ih * fw], fw, row_fwd, fft_scratch);
+    transpose_blocked(&a[..n_fft], &mut at[..n_fft], fh, fw);
+    process_rows_fft_with_scratch(&mut at[..n_fft], fh, col_fwd, fft_scratch);
+}
+
 /// Computes `(max_val, (max_x, max_y))` of 3-channel HWC `TM_CCOEFF_NORMED` using cached
 /// [`PreparedTemplateHwcFft`], matching [`match_template_u8_hwc`] bit-for-bit on the FFT branch.
 pub(crate) fn match_template_u8_hwc_ccoeff_prepared_argmax(
@@ -1005,55 +1074,25 @@ pub(crate) fn match_template_u8_hwc_ccoeff_prepared_argmax(
         } = &mut *sc;
 
         let img_slice = img.as_slice();
-        for c in 0..3 {
-            if let Some(s) = img_slice {
-                for y in 0..ih {
-                    let mut rs1 = 0.0f64;
-                    let mut rs2 = 0.0f64;
-                    let srow = &s[y * iw * 3..(y + 1) * iw * 3];
-                    let arow = &mut a[y * fw..(y + 1) * fw];
-                    let prev_int_row = y * stride_int;
-                    let cur_int_row = (y + 1) * stride_int;
-                    int_i[cur_int_row] = 0.0;
-                    int_i2[cur_int_row] = 0.0;
-                    for x in 0..iw {
-                        let v = srow[x * 3 + c] as f64;
-                        arow[x] = Complex::new(v, 0.0);
-                        rs1 += v;
-                        rs2 += v * v;
-                        let xi = x + 1;
-                        int_i[cur_int_row + xi] = int_i[prev_int_row + xi] + rs1;
-                        int_i2[cur_int_row + xi] = int_i2[prev_int_row + xi] + rs2;
-                    }
-                    arow[iw..].fill(Complex::new(0.0, 0.0));
-                }
-            } else {
-                for y in 0..ih {
-                    let mut rs1 = 0.0f64;
-                    let mut rs2 = 0.0f64;
-                    let arow = &mut a[y * fw..(y + 1) * fw];
-                    let prev_int_row = y * stride_int;
-                    let cur_int_row = (y + 1) * stride_int;
-                    int_i[cur_int_row] = 0.0;
-                    int_i2[cur_int_row] = 0.0;
-                    for x in 0..iw {
-                        let v = img[[y, x, c]] as f64;
-                        arow[x] = Complex::new(v, 0.0);
-                        rs1 += v;
-                        rs2 += v * v;
-                        let xi = x + 1;
-                        int_i[cur_int_row + xi] = int_i[prev_int_row + xi] + rs1;
-                        int_i2[cur_int_row + xi] = int_i2[prev_int_row + xi] + rs2;
-                    }
-                    arow[iw..].fill(Complex::new(0.0, 0.0));
-                }
-            }
-            a[ih * fw..n_fft].fill(Complex::new(0.0, 0.0));
-
-            process_rows_fft_with_scratch(&mut a[..ih * fw], fw, &row_fwd, fft_scratch);
-            transpose_blocked(&a[..n_fft], &mut at[..n_fft], fh, fw);
-            process_rows_fft_with_scratch(&mut at[..n_fft], fh, &col_fwd, fft_scratch);
-            for (va, &vb) in at[..n_fft].iter_mut().zip(prep.bt_conj[c].iter()) {
+        for (c, bt_conj_c) in prep.bt_conj.iter().enumerate() {
+            fill_hwc_channel_fft_and_integrals(
+                img,
+                img_slice,
+                c,
+                ih,
+                iw,
+                fh,
+                fw,
+                stride_int,
+                &row_fwd,
+                &col_fwd,
+                &mut a[..n_fft],
+                &mut at[..n_fft],
+                int_i,
+                int_i2,
+                fft_scratch,
+            );
+            for (va, &vb) in at[..n_fft].iter_mut().zip(bt_conj_c.iter()) {
                 *va *= vb;
             }
             process_rows_fft_with_scratch(&mut at[..n_fft], fh, &col_inv, fft_scratch);
@@ -1102,6 +1141,154 @@ pub(crate) fn match_template_u8_hwc_ccoeff_prepared_argmax(
         (max_val, max_loc)
     });
     Ok((max_val, max_loc))
+}
+
+/// Computes `TM_CCOEFF_NORMED` response maps for multiple identically sized 3-channel HWC
+/// templates against the same `(ih, iw, 3)` image, computing each image channel's integral images
+/// and forward 2D FFT only once across all templates.
+pub(crate) fn match_template_u8_hwc_ccoeff_prepared_batch(
+    img: ArrayView3<'_, u8>,
+    preps: &[Arc<PreparedTemplateHwcFft>],
+) -> CvResult<Vec<Array2<f32>>> {
+    if preps.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (ih, iw, ic) = img.dim();
+    let first = &preps[0];
+    if ih != first.ih || iw != first.iw || ic != 3 {
+        return Err(CvError::ShapeMismatch(
+            "image dimensions or channels differ from PreparedTemplateHwcFft batch".into(),
+        ));
+    }
+    let (kh, kw, fh, fw) = (first.kh, first.kw, first.fh, first.fw);
+    for p in preps.iter().skip(1) {
+        if (p.ih, p.iw, p.kh, p.kw, p.fh, p.fw) != (ih, iw, kh, kw, fh, fw) {
+            return Err(CvError::ShapeMismatch(
+                "all PreparedTemplateHwcFft entries in batch must share identical dims".into(),
+            ));
+        }
+    }
+
+    let oh = ih - kh + 1;
+    let ow = iw - kw + 1;
+    let out_cells = oh * ow;
+    let n_tpl = (kh * kw) as f64;
+    let n_fft = fh * fw;
+    let stride_int = iw + 1;
+    let int_len = (ih + 1) * stride_int;
+    let norm = 1.0 / (n_fft as f64);
+    let (row_fwd, row_inv) = plan_fft_pair_f64(fw);
+    let (col_fwd, col_inv) = plan_fft_pair_f64(fh);
+
+    let mut num_sums = vec![vec![0.0f64; out_cells]; preps.len()];
+    let var_i_sum = NCC_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        sc.int_i.resize(int_len, 0.0);
+        sc.int_i2.resize(int_len, 0.0);
+        sc.a.resize(n_fft, Complex::new(0.0, 0.0));
+        sc.at.resize(n_fft, Complex::new(0.0, 0.0));
+        sc.b.resize(n_fft, Complex::new(0.0, 0.0));
+        sc.var_i_sum.resize(out_cells, 0.0);
+        sc.var_i_sum[..out_cells].fill(0.0);
+        sc.int_i[..stride_int].fill(0.0);
+        sc.int_i2[..stride_int].fill(0.0);
+
+        let NccScratch {
+            a,
+            at,
+            b,
+            int_i,
+            int_i2,
+            fft_scratch,
+            var_i_sum,
+            ..
+        } = &mut *sc;
+
+        let img_slice = img.as_slice();
+        for c in 0..3 {
+            fill_hwc_channel_fft_and_integrals(
+                img,
+                img_slice,
+                c,
+                ih,
+                iw,
+                fh,
+                fw,
+                stride_int,
+                &row_fwd,
+                &col_fwd,
+                &mut a[..n_fft],
+                &mut at[..n_fft],
+                int_i,
+                int_i2,
+                fft_scratch,
+            );
+            b[..n_fft].copy_from_slice(&at[..n_fft]);
+
+            for oy in 0..oh {
+                let y0 = oy * stride_int;
+                let y1 = (oy + kh) * stride_int;
+                let vs_row = &mut var_i_sum[oy * ow..(oy + 1) * ow];
+                for (ox, vs_cell) in vs_row.iter_mut().enumerate().take(ow) {
+                    let x0 = ox;
+                    let x1 = ox + kw;
+                    let s1 = int_i[y1 + x1] - int_i[y0 + x1] - int_i[y1 + x0] + int_i[y0 + x0];
+                    let s2 = int_i2[y1 + x1] - int_i2[y0 + x1] - int_i2[y1 + x0] + int_i2[y0 + x0];
+                    *vs_cell += (s2 - (s1 * s1) / n_tpl).max(0.0);
+                }
+            }
+
+            for (t_idx, prep) in preps.iter().enumerate() {
+                if prep.t_sq_total <= 1e-12 || prep.bt_conj[c].is_empty() {
+                    continue;
+                }
+                for ((dst, &src_v), &bt_v) in at[..n_fft]
+                    .iter_mut()
+                    .zip(b[..n_fft].iter())
+                    .zip(prep.bt_conj[c].iter())
+                {
+                    *dst = src_v * bt_v;
+                }
+                process_rows_fft_with_scratch(&mut at[..n_fft], fh, &col_inv, fft_scratch);
+                transpose_blocked_cols(&at[..n_fft], &mut a[..n_fft], fw, fh, oh);
+                process_rows_fft_with_scratch(&mut a[..oh * fw], fw, &row_inv, fft_scratch);
+
+                let ns = &mut num_sums[t_idx];
+                for oy in 0..oh {
+                    let a_row = &a[oy * fw..oy * fw + ow];
+                    let ns_row = &mut ns[oy * ow..(oy + 1) * ow];
+                    for ox in 0..ow {
+                        ns_row[ox] += a_row[ox].re * norm;
+                    }
+                }
+            }
+        }
+        let var_out = var_i_sum[..out_cells].to_vec();
+        sc.trim_if_huge();
+        var_out
+    });
+
+    let mut maps = Vec::with_capacity(preps.len());
+    for (t_idx, prep) in preps.iter().enumerate() {
+        if prep.t_sq_total <= 1e-12 || prep.bt_conj[0].is_empty() {
+            maps.push(Array2::<f32>::zeros((oh, ow)));
+            continue;
+        }
+        let mut out = Array2::<f32>::zeros((oh, ow));
+        let out_s = out.as_slice_mut().expect("contiguous batch output");
+        let ns = &num_sums[t_idx];
+        for idx in 0..out_cells {
+            let denom = (var_i_sum[idx] * prep.t_sq_total).sqrt();
+            let val = if denom <= 1e-12 || var_i_sum[idx] <= 1e-12 * n_tpl * 3.0 {
+                0.0
+            } else {
+                (ns[idx] / denom).clamp(-1.0, 1.0)
+            };
+            out_s[idx] = if val.is_finite() { val as f32 } else { 0.0 };
+        }
+        maps.push(out);
+    }
+    Ok(maps)
 }
 
 /// Unmasked 1-channel `match_template` on `u8` grayscale images.
@@ -1657,6 +1844,43 @@ mod tests {
                 ref_v.to_bits(),
                 "score mismatch for ({ih},{iw}): got={got_v} ref={ref_v}"
             );
+        }
+    }
+
+    #[test]
+    fn match_template_u8_hwc_ccoeff_prepared_batch_matches_single_calls() {
+        let (ih, iw, k) = (446usize, 40usize, 24usize);
+        let mut img = ndarray::Array3::<u8>::zeros((ih, iw, 3));
+        for y in 0..ih {
+            for x in 0..iw {
+                for c in 0..3 {
+                    img[[y, x, c]] = (((y * 29 + x * 53 + c * 71 + y * x * 3) % 220) + 15) as u8;
+                }
+            }
+        }
+        let tpls = [
+            img.slice(ndarray::s![12..12 + k, 4..4 + k, ..]).to_owned(),
+            img.slice(ndarray::s![120..120 + k, 8..8 + k, ..]).to_owned(),
+            img.slice(ndarray::s![260..260 + k, 12..12 + k, ..]).to_owned(),
+            img.slice(ndarray::s![380..380 + k, 6..6 + k, ..]).to_owned(),
+        ];
+        let preps: Vec<Arc<PreparedTemplateHwcFft>> = tpls
+            .iter()
+            .map(|t| prepare_ccoeff_template_fft_u8_hwc(t.view(), ih, iw).unwrap())
+            .collect();
+        let batch_maps =
+            match_template_u8_hwc_ccoeff_prepared_batch(img.view(), &preps).unwrap();
+        assert_eq!(batch_maps.len(), 4);
+        for (idx, (tpl, batch_map)) in tpls.iter().zip(batch_maps.iter()).enumerate() {
+            let single_map =
+                match_template_u8_hwc(img.view(), tpl.view(), TemplateMatchMode::CcoeffNormed)
+                    .unwrap();
+            assert_eq!(batch_map.dim(), single_map.dim());
+            let mut max_d = 0.0f32;
+            for (&a, &b) in batch_map.iter().zip(single_map.iter()) {
+                max_d = max_d.max((a - b).abs());
+            }
+            assert!(max_d < 1e-5, "tpl {idx}: max_abs_diff={max_d}");
         }
     }
 }

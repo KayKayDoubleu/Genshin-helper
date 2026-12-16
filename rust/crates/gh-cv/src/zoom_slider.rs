@@ -10,7 +10,7 @@ use crate::ops::ncc::{
 use crate::ops::resize::resize_u8_hwc;
 use crate::ops::{Interpolation, Point2i};
 use gh_core::frame::FrameView;
-use gh_core::ui_layout::{inv_ui_scale_1440, ui_scale_1440, ultrawide_hud_inset_x_px};
+use gh_core::ui_layout::{inv_map_scale_1440, ui_scale_1440, ultrawide_hud_inset_x_px};
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, s};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -282,7 +282,7 @@ impl ZoomSliderDetector {
             return None;
         }
         let scale_ui = ui_scale_1440(full_w, full_h);
-        let fw_ratio = inv_ui_scale_1440(full_w, full_h);
+        let map_ratio = inv_map_scale_1440(full_h);
 
         let tpl_w = ((31.0 * scale_ui).round_ties_even() as isize).max(15) as usize;
         let tpl_h = ((31.0 * scale_ui).round_ties_even() as isize).max(15) as usize;
@@ -321,7 +321,7 @@ impl ZoomSliderDetector {
         let ratio_t = ((rho - RHO_MIN) / RHO_SPAN).clamp(0.0, 1.0);
 
         let scale_1440p = SCALE_T0_1440P + (SCALE_T1_1440P - SCALE_T0_1440P) * ratio_t;
-        let scale_current = scale_1440p * fw_ratio;
+        let scale_current = scale_1440p * map_ratio;
 
         let box_coords = [
             (thumb_cx - 22.0 * scale_ui).round_ties_even() as i32,
@@ -373,11 +373,12 @@ impl ZoomSliderDetector {
     }
 
     /// Computes world-units-per-screen-pixel map scale for arbitrary `(frame_w, frame_h)`
-    /// aspects (16:9, 21:9, 32:9, 16:10, 4:3) using Unity Expand `min(w/2560, h/1440)` scaling.
+    /// aspects (16:9, 21:9, 32:9, 16:10, 4:3) using Genshin's height-locked M-Map camera
+    /// scale (`1440 / frame_h`).
     pub fn get_map_scale_for_dims(
         slider_res: Option<&ZoomSliderResult>,
         map_id: i32,
-        frame_w: usize,
+        _frame_w: usize,
         frame_h: usize,
     ) -> Option<f64> {
         let res = slider_res?;
@@ -385,18 +386,18 @@ impl ZoomSliderDetector {
             return None;
         }
         let t = res.ratio_t.clamp(0.0, 1.0);
-        let inv_ui = inv_ui_scale_1440(frame_w, frame_h);
+        let inv_map = inv_map_scale_1440(frame_h);
         if map_id == 40 {
             let s_40 = (MAP40_SCALE_MID_1440P - MAP40_SCALE_SLOPE_1440P * (t - 0.50))
                 .clamp(MAP40_SCALE_MIN_1440P, MAP40_SCALE_MAX_1440P);
-            return Some(s_40 * inv_ui);
+            return Some(s_40 * inv_map);
         }
         if map_id == 7 {
             let s_7 = (MAP7_SCALE_MID_1440P - MAP7_SCALE_SLOPE_1440P * (t - 0.50))
                 .clamp(MAP7_SCALE_MIN_1440P, MAP7_SCALE_MAX_1440P);
-            return Some(s_7 * inv_ui);
+            return Some(s_7 * inv_map);
         }
-        let s_m2 = (SCALE_T0_1440P + (SCALE_T1_1440P - SCALE_T0_1440P) * t) * inv_ui;
+        let s_m2 = (SCALE_T0_1440P + (SCALE_T1_1440P - SCALE_T0_1440P) * t) * inv_map;
         Some(s_m2 * map_scale_multiplier(map_id))
     }
 
@@ -603,11 +604,14 @@ mod tests {
             ZoomSliderDetector::get_map_scale_for_dims(Some(&r0), 2, 2560, 1080).unwrap();
         let s_1920x1200 =
             ZoomSliderDetector::get_map_scale_for_dims(Some(&r0), 2, 1920, 1200).unwrap();
+        let s_1440x900 =
+            ZoomSliderDetector::get_map_scale_for_dims(Some(&r0), 2, 1440, 900).unwrap();
         assert!((s_2560x1080 - s_1080).abs() < 1e-9);
-        assert!((s_1920x1200 - s_1080).abs() < 1e-9);
+        assert!((s_1920x1200 - s_1440 * (1440.0 / 1200.0)).abs() < 1e-9);
+        assert!((s_1440x900 - s_1440 * (1440.0 / 900.0)).abs() < 1e-9);
 
         let s_4x3 = ZoomSliderDetector::get_map_scale_for_dims(Some(&r0), 2, 1600, 1200).unwrap();
-        assert!((s_4x3 - s_1440 * 1.6).abs() < 1e-9);
+        assert!((s_4x3 - s_1440 * (1440.0 / 1200.0)).abs() < 1e-9);
 
         // Synthetic 3440x1440 (21:9 with ultrawide safe inset, t=0.5 -> rho=0.5 -> py0=388)
         let tpl = base_template();
@@ -641,6 +645,12 @@ mod tests {
             (res_1610.ratio_t - 0.5).abs() < 0.05,
             "16:10 ratio_t={}",
             res_1610.ratio_t
+        );
+        assert!(
+            (res_1610.scale - 1.1214 * 1.2).abs() < 0.05,
+            "16:10 scale={} (expected ~{})",
+            res_1610.scale,
+            1.1214 * 1.2
         );
     }
 }

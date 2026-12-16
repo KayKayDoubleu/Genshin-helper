@@ -3,8 +3,10 @@
 pub mod capturer;
 pub mod compact;
 pub mod compositor;
+pub mod frame_cache;
 pub mod frames;
 pub mod import_diag;
+pub mod ocr_cache;
 pub mod qa;
 pub mod qa_cache;
 pub mod replay;

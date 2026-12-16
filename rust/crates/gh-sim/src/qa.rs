@@ -21,7 +21,7 @@ use crate::replay::{
 };
 use crate::scenario::{
     DEFAULT_SCENARIOS_DIR, ScenarioFile, ScenarioResult, ScenarioSummary, format_scenario_line,
-    load_scenarios_from_dir, run_scenario_with_context_and_threads,
+    load_scenarios_from_dir, run_scenario_with_context_and_meta,
 };
 use crate::timeline::InputReplayReport;
 use crate::truth_oracle::{TruthSummary, evaluate_truth_oracle, format_truth_col};
@@ -260,6 +260,8 @@ pub struct QaOptions {
     pub jobs: Option<usize>,
     /// Disable input-keyed disk result cache for this run.
     pub no_cache: bool,
+    /// Bypass reading/writing the `.ghfc` decoded-frame cache and OCR cache for this run.
+    pub no_frame_cache: bool,
     /// Optional override directory for the QA disk cache.
     pub cache_dir: Option<PathBuf>,
     /// Optional directory where per-session `<session>.jsonl` `ObservedFrame` poses are written.
@@ -1601,6 +1603,94 @@ pub fn compute_auto_jobs(
     cpu_bound.min(mem_bound).clamp(1, work_items.max(1))
 }
 
+/// Computes bounded worker count when all pending video sessions hit the `.ghfc` frame cache:
+/// decoded-frame playback needs minimal RAM (~300 MiB/worker) and zero FFmpeg processes, so we
+/// scale up to `min(cpus - 4, 18)` (or `cpus` when `<= 8`) while leaving headroom for shared CV.
+pub fn compute_auto_jobs_cached(
+    logical_cpus: usize,
+    avail_ram_mb: Option<u64>,
+    total_ram_mb: Option<u64>,
+    work_items: usize,
+) -> usize {
+    let cpus = logical_cpus.max(1);
+    let cpu_bound = if cpus <= 8 {
+        cpus
+    } else {
+        cpus.saturating_sub(4).clamp(8, 18)
+    };
+    let ram_budget_mb = match (avail_ram_mb, total_ram_mb) {
+        (Some(avail), Some(total)) => avail.min((total * 3) / 4),
+        (Some(avail), None) => avail,
+        (None, Some(total)) => (total * 3) / 4,
+        (None, None) => 8192,
+    };
+    let mem_bound = (ram_budget_mb.saturating_sub(2048) / 384).max(1) as usize;
+    cpu_bound.min(mem_bound).clamp(1, work_items.max(1))
+}
+
+/// Estimates relative LPT scheduling weight when reading `.ghfc` cache (zero FFmpeg decode cost).
+pub fn estimate_cached_work_weight(frames_to_run: usize) -> usize {
+    frames_to_run.saturating_mul(10)
+}
+
+fn read_video_cache_probe(sdir: &Path) -> Option<(PathBuf, u32, u32, usize)> {
+    let vpath = if sdir.join("video.mkv").is_file() {
+        sdir.join("video.mkv")
+    } else if sdir.join("video.mp4").is_file() {
+        sdir.join("video.mp4")
+    } else {
+        return None;
+    };
+    let meta_path = sdir.join("meta.jsonl");
+    let f = std::fs::File::open(&meta_path).ok()?;
+    let reader = std::io::BufReader::new(f);
+    let mut lines_count = 0usize;
+    let mut dims: Option<(u32, u32)> = None;
+    for line in std::io::BufRead::lines(reader).map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if dims.is_none()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        {
+            let w = val.get("frame_w").and_then(serde_json::Value::as_i64).unwrap_or(0);
+            let h = val.get("frame_h").and_then(serde_json::Value::as_i64).unwrap_or(0);
+            if w > 0 && h > 0 {
+                dims = Some((w as u32, h as u32));
+            }
+        }
+        lines_count += 1;
+    }
+    let (vw, vh) = dims?;
+    Some((vpath, vw, vh, lines_count))
+}
+
+fn session_has_valid_frame_cache(
+    probe: Option<&(PathBuf, u32, u32, usize)>,
+    frame_cache_dir: &Path,
+    ffmpeg_sha256: Option<&str>,
+    frames_needed: Option<usize>,
+) -> bool {
+    let Some((vpath, vw, vh, meta_lines)) = probe else {
+        return true;
+    };
+    let min_frames = frames_needed.unwrap_or(*meta_lines).min(*meta_lines);
+    let Some((key_sha, key_hex)) =
+        crate::frame_cache::frame_cache_key(vpath, ffmpeg_sha256, *vw, *vh)
+    else {
+        return false;
+    };
+    crate::frame_cache::FrameCacheReader::has_valid_cache(
+        frame_cache_dir,
+        &key_sha,
+        &key_hex,
+        *vw,
+        *vh,
+        min_frames,
+    )
+}
+
 /// Computes per-worker FFmpeg decoder threads without oversubscribing logical CPUs:
 /// stays `3` at `jobs=8` on 24 CPUs, and scales up to `8` for `-QaOnly` or partial cache runs.
 pub fn compute_per_job_ffmpeg_threads(logical_cpus: usize, effective_jobs: usize) -> usize {
@@ -1616,6 +1706,41 @@ pub fn compute_worker_cv_threads(logical_cpus: usize, effective_jobs: usize) -> 
         cpus.clamp(1, 8)
     } else {
         (cpus / jobs).clamp(1, 4)
+    }
+}
+
+/// Distributes exact remaining CPU headroom (`cpus - base * jobs`) across the lowest worker IDs
+/// (which pick up the largest LPT-ordered sessions first) without exceeding 4 Rayon threads/worker.
+pub fn compute_slot_cv_threads(
+    logical_cpus: usize,
+    effective_jobs: usize,
+    worker_id: usize,
+) -> usize {
+    let cpus = logical_cpus.max(1);
+    let jobs = effective_jobs.max(1);
+    if jobs == 1 {
+        return cpus.clamp(1, 8);
+    }
+    let base = (cpus / jobs).clamp(1, 4);
+    let extra = if base < 4 {
+        cpus.saturating_sub(base * jobs)
+    } else {
+        0
+    };
+    if worker_id < extra {
+        (base + 1).min(4)
+    } else {
+        base
+    }
+}
+
+fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_owned()
     }
 }
 
@@ -2079,6 +2204,11 @@ struct QaContextResolver<'a> {
     persistent_reloc_dirs: BTreeSet<PathBuf>,
     dir_key_cache: HashMap<PathBuf, (DatasetKey, DatasetFingerprint)>,
     ctx_by_key: BTreeMap<DatasetKey, Arc<ReplaySharedContext>>,
+    ffmpeg_sha256: Option<String>,
+    use_frame_and_ocr_cache: bool,
+    frame_cache_dir: Option<PathBuf>,
+    ocr_cache_path: Option<PathBuf>,
+    ocr_cache: Option<Arc<crate::ocr_cache::OcrCacheStore>>,
 }
 
 impl<'a> QaContextResolver<'a> {
@@ -2101,6 +2231,30 @@ impl<'a> QaContextResolver<'a> {
             persistent_reloc_dirs: BTreeSet::new(),
             dir_key_cache: HashMap::new(),
             ctx_by_key: BTreeMap::new(),
+            ffmpeg_sha256: None,
+            use_frame_and_ocr_cache: false,
+            frame_cache_dir: None,
+            ocr_cache_path: None,
+            ocr_cache: None,
+        }
+    }
+
+    fn configure_runtime_caches(
+        &mut self,
+        use_cache: bool,
+        ffmpeg_sha256: Option<String>,
+        frame_cache_dir: Option<PathBuf>,
+    ) {
+        self.ffmpeg_sha256 = ffmpeg_sha256;
+        self.use_frame_and_ocr_cache = use_cache;
+        self.frame_cache_dir = frame_cache_dir;
+        if use_cache {
+            let path = crate::ocr_cache::default_ocr_cache_path();
+            self.ocr_cache = Some(crate::ocr_cache::OcrCacheStore::load_or_empty(&path));
+            self.ocr_cache_path = Some(path);
+        } else {
+            self.ocr_cache = None;
+            self.ocr_cache_path = None;
         }
     }
 
@@ -2237,6 +2391,10 @@ impl<'a> QaContextResolver<'a> {
             dataset_fingerprint: spec.ds_fp,
             engine_unchanged_cache: Arc::clone(&self.engine_unchanged_cache),
             ffmpeg_threads: None,
+            ffmpeg_sha256: self.ffmpeg_sha256.clone(),
+            no_frame_cache: !self.use_frame_and_ocr_cache,
+            frame_cache_dir: self.frame_cache_dir.clone(),
+            ocr_cache: self.ocr_cache.clone(),
         });
         self.ctx_by_key.insert(spec.ds_key, Arc::clone(&ctx));
         ctx
@@ -2388,6 +2546,14 @@ impl<'a> QaContextResolver<'a> {
 
     fn finish(self, phases: &mut QaPhaseTimings) {
         let cl_t0 = Instant::now();
+        if let Some(ref store) = self.ocr_cache {
+            let (hits, misses) = store.stats();
+            phases.ocr_cache_hits = hits;
+            phases.ocr_cache_misses = misses;
+            if let Some(ref path) = self.ocr_cache_path {
+                store.save_if_dirty(path);
+            }
+        }
         for dir in &self.persistent_reloc_dirs {
             record_relocator_cache_checksums(dir);
         }
@@ -2401,6 +2567,7 @@ enum QaWorkItem<'a> {
         idx: usize,
         weight: usize,
         ffmpeg_threads: usize,
+        is_video: bool,
         sdir: &'a PathBuf,
         session_name: String,
         codec: String,
@@ -2412,6 +2579,7 @@ enum QaWorkItem<'a> {
         idx: usize,
         weight: usize,
         ffmpeg_threads: usize,
+        is_video: bool,
         scenario: &'a ScenarioFile,
         sdir: PathBuf,
         cache_key: Option<String>,
@@ -2446,6 +2614,7 @@ struct QaItemTiming {
     ffmpeg_threads: Option<usize>,
     cv_threads: Option<usize>,
     cached: bool,
+    frame_cache_hit: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2461,6 +2630,10 @@ struct QaPhaseTimings {
     scheduling_s: f64,
     replay_wall_s: f64,
     cleanup_s: f64,
+    frame_cache_hits: usize,
+    frame_cache_total: usize,
+    ocr_cache_hits: u64,
+    ocr_cache_misses: u64,
 }
 
 fn print_qa_timing_breakdown(
@@ -2470,7 +2643,7 @@ fn print_qa_timing_breakdown(
 ) {
     println!("=== QA Timing Breakdown ===");
     println!(
-        "Phases: run={:.2}s | startup={:.2}s | cache_lookup={:.2}s | dataset_hash={:.2}s | dataset_load={:.2}s ({} sets) | relocator_index={:.2}s (hit {}/{}) | scheduling={:.2}s | replay_wall={:.2}s | cleanup={:.2}s",
+        "Phases: run={:.2}s | startup={:.2}s | cache_lookup={:.2}s | dataset_hash={:.2}s | dataset_load={:.2}s ({} sets) | relocator_index={:.2}s (hit {}/{}) | scheduling={:.2}s | replay_wall={:.2}s | cleanup={:.2}s | frame_cache={}/{} | ocr_cache={}/{} (h/m)",
         total_run_s,
         phases.startup_s,
         phases.cache_lookup_s,
@@ -2482,7 +2655,11 @@ fn print_qa_timing_breakdown(
         phases.relocator_total,
         phases.scheduling_s,
         phases.replay_wall_s,
-        phases.cleanup_s
+        phases.cleanup_s,
+        phases.frame_cache_hits,
+        phases.frame_cache_total,
+        phases.ocr_cache_hits,
+        phases.ocr_cache_misses
     );
     items.sort_by(|a, b| {
         b.worker_wall_s
@@ -2502,21 +2679,30 @@ fn print_qa_timing_breakdown(
             .replay_s
             .map(|r| format!("  loop={r:>5.2}s"))
             .unwrap_or_else(|| "             ".to_owned());
-        let ff_part = it
-            .ffmpeg_threads
-            .map(|n| format!("ff={n}"))
-            .unwrap_or_else(|| "ff=-".to_owned());
+        let ff_part = if it.frame_cache_hit == Some(true) {
+            "ff=cache".to_owned()
+        } else {
+            it.ffmpeg_threads
+                .map(|n| format!("ff={n}"))
+                .unwrap_or_else(|| "ff=-".to_owned())
+        };
         let cv_part = it
             .cv_threads
             .map(|n| format!("cv={n}"))
-            .unwrap_or_else(|| "cv=global".to_owned());
+            .unwrap_or_else(|| {
+                if it.cached {
+                    "cv=-".to_owned()
+                } else {
+                    "cv=pool".to_owned()
+                }
+            });
         let tail = if it.cached {
             "[cached]".to_owned()
         } else {
             format!("span={:.1}..{:.1}s", it.start_s, it.end_s)
         };
         println!(
-            "  {:<8} {:<44} wall={:>6.2}s{}  {:>4}f ({:>5.1} fps)  {:<5} {:<9} {}",
+            "  {:<8} {:<44} wall={:>6.2}s{}  {:>4}f ({:>5.1} fps)  {:<8} {:<8} {}",
             it.kind, it.name, it.worker_wall_s, loop_part, it.frames, fps, ff_part, cv_part, tail
         );
     }
@@ -2601,6 +2787,8 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
         .cache_dir
         .clone()
         .unwrap_or_else(default_qa_cache_dir);
+    let use_frame_and_ocr_cache = !opts.no_frame_cache && !crate::replay::env_no_frame_cache();
+    let frame_cache_dir = crate::frame_cache::default_frame_cache_dir();
 
     let (current_commit, repo_root) = resolve_current_git_commit_and_root(BUILD_GIT_COMMIT);
     let env_fp = if cache_enabled {
@@ -2614,6 +2802,10 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
     } else {
         None
     };
+    let ffmpeg_sha256 = opts
+        .ffmpeg_path
+        .as_deref()
+        .and_then(crate::replay::sha256_file_hex);
 
     let total_t0 = Instant::now();
     let header = format_qa_header();
@@ -2655,6 +2847,11 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             &opts.gt_file,
             &current_commit,
             &repo_root,
+        );
+        ctx_resolver.configure_runtime_caches(
+            use_frame_and_ocr_cache,
+            ffmpeg_sha256.clone(),
+            Some(frame_cache_dir.clone()),
         );
         let mut ser_results = Vec::with_capacity(session_dirs.len());
         let mut ds_fp_cache = HashMap::new();
@@ -2705,6 +2902,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                     ffmpeg_threads: None,
                     cv_threads: None,
                     cached: true,
+                    frame_cache_hit: None,
                 });
                 println!("{}", format_qa_row(&cached));
                 let _ = std::io::stdout().flush();
@@ -2744,9 +2942,12 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                 render_out: None,
                 out_report: None,
                 video: None,
+                no_frame_cache: !use_frame_and_ocr_cache,
+                frame_cache_dir: Some(frame_cache_dir.clone()),
             };
             let replay_out =
                 worker_pool.install(|| run_replay_with_context(&replay_opts, None, Some(&ctx)))?;
+            let fc_hit = replay_out.frame_cache_hit;
             let base_entry = baseline.sessions.get(&session_name).cloned();
             let (result, blessed_entry) = worker_pool.install(|| {
                 finalize_session_result(
@@ -2780,6 +2981,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                 ffmpeg_threads: Some(ff_threads),
                 cv_threads: Some(worker_cv_threads),
                 cached: false,
+                frame_cache_hit: (vid_bytes > 0).then_some(fc_hit),
             });
             println!("{}", format_qa_row(&result));
             let _ = std::io::stdout().flush();
@@ -2827,6 +3029,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                     ffmpeg_threads: None,
                     cv_threads: None,
                     cached: true,
+                    frame_cache_hit: None,
                 });
                 println!("{}", format_scenario_line(&cached));
                 let _ = std::io::stdout().flush();
@@ -2849,8 +3052,8 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                 cpus,
                 1,
             );
-            let sc_res = worker_pool.install(|| {
-                run_scenario_with_context_and_threads(
+            let (sc_res, fc_hit) = worker_pool.install(|| {
+                run_scenario_with_context_and_meta(
                     sc,
                     sdir,
                     &opts.data_dir,
@@ -2877,6 +3080,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                 ffmpeg_threads: Some(ff_threads),
                 cv_threads: Some(worker_cv_threads),
                 cached: false,
+                frame_cache_hit: (vid_bytes > 0).then_some(fc_hit),
             });
             println!("{}", format_scenario_line(&sc_res));
             let _ = std::io::stdout().flush();
@@ -2941,6 +3145,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                     ffmpeg_threads: None,
                     cv_threads: None,
                     cached: true,
+                    frame_cache_hit: None,
                 });
                 coord.push_session(idx, cached, None);
                 continue;
@@ -2980,6 +3185,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                     ffmpeg_threads: None,
                     cv_threads: None,
                     cached: true,
+                    frame_cache_hit: None,
                 });
                 coord.push_scenario(idx, cached);
                 continue;
@@ -2994,22 +3200,54 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             let cpus = std::thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(1);
+            let mut video_probe_cache: HashMap<PathBuf, Option<(PathBuf, u32, u32, usize)>> =
+                HashMap::new();
+            let mut is_item_frame_cached = |sdir: &Path, frames_needed: Option<usize>| -> bool {
+                if !use_frame_and_ocr_cache {
+                    return false;
+                }
+                let probe = video_probe_cache
+                    .entry(sdir.to_path_buf())
+                    .or_insert_with(|| read_video_cache_probe(sdir))
+                    .as_ref();
+                session_has_valid_frame_cache(
+                    probe,
+                    &frame_cache_dir,
+                    ffmpeg_sha256.as_deref(),
+                    frames_needed,
+                )
+            };
+            let all_frame_cached = use_frame_and_ocr_cache
+                && pending_sessions
+                    .iter()
+                    .all(|(_, sdir, _, _)| is_item_frame_cached(sdir, None))
+                && pending_scenarios
+                    .iter()
+                    .all(|(_, sc, sdir, _)| is_item_frame_cached(sdir, Some(sc.last_needed_frame())));
             effective_jobs = match opts.jobs {
                 Some(n) => n.min(uncached_count.max(1)),
                 None => {
                     let (total_mb, avail_mb) = gh_win32::sys_info::query_system_memory_mb()
                         .map(|(t, a)| (Some(t), Some(a)))
                         .unwrap_or((None, None));
-                    compute_auto_jobs(cpus, avail_mb, total_mb, uncached_count)
+                    if all_frame_cached {
+                        compute_auto_jobs_cached(cpus, avail_mb, total_mb, uncached_count)
+                    } else {
+                        compute_auto_jobs(cpus, avail_mb, total_mb, uncached_count)
+                    }
                 }
             };
-            let worker_cv_threads = compute_worker_cv_threads(cpus, effective_jobs);
 
             let mut ctx_resolver = QaContextResolver::new(
                 &opts.data_dir,
                 &opts.gt_file,
                 &current_commit,
                 &repo_root,
+            );
+            ctx_resolver.configure_runtime_caches(
+                use_frame_and_ocr_cache,
+                ffmpeg_sha256.clone(),
+                Some(frame_cache_dir.clone()),
             );
             ctx_resolver.seed_from_cache_fingerprints(&ds_fp_cache);
             let preload_targets: Vec<&Path> = pending_sessions
@@ -3032,7 +3270,12 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             let mut work_items: Vec<QaWorkItem<'_>> = Vec::with_capacity(uncached_count);
             for (idx, sdir, session_name, cache_key) in pending_sessions {
                 let (meta_lines, vid_bytes) = get_session_stats(sdir);
-                let weight = estimate_work_weight(meta_lines, meta_lines, vid_bytes);
+                let fc_ready = is_item_frame_cached(sdir, None);
+                let weight = if fc_ready {
+                    estimate_cached_work_weight(meta_lines)
+                } else {
+                    estimate_work_weight(meta_lines, meta_lines, vid_bytes)
+                };
                 let ffmpeg_threads = compute_session_ffmpeg_threads(
                     compute_mb_per_frame(vid_bytes, meta_lines),
                     cpus,
@@ -3045,6 +3288,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                     idx,
                     weight,
                     ffmpeg_threads,
+                    is_video: vid_bytes > 0,
                     sdir,
                     session_name,
                     codec,
@@ -3056,7 +3300,12 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             for (idx, sc, sdir, cache_key) in pending_scenarios {
                 let (meta_lines, vid_bytes) = get_session_stats(&sdir);
                 let frames_to_run = sc.last_needed_frame();
-                let weight = estimate_work_weight(frames_to_run, meta_lines, vid_bytes);
+                let fc_ready = is_item_frame_cached(&sdir, Some(frames_to_run));
+                let weight = if fc_ready {
+                    estimate_cached_work_weight(frames_to_run)
+                } else {
+                    estimate_work_weight(frames_to_run, meta_lines, vid_bytes)
+                };
                 let ffmpeg_threads = compute_session_ffmpeg_threads(
                     compute_mb_per_frame(vid_bytes, meta_lines),
                     cpus,
@@ -3068,6 +3317,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                     idx,
                     weight,
                     ffmpeg_threads,
+                    is_video: vid_bytes > 0,
                     scenario: sc,
                     sdir,
                     cache_key,
@@ -3077,7 +3327,11 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             work_items.sort_by_key(|w| (w.sort_key(), w.weight()));
             phases.scheduling_s = (prep_t0.elapsed().as_secs_f64() - ctx_total_s).max(0.0);
 
-            let queue = Mutex::new(VecDeque::from(work_items));
+            let mut work_iter = work_items.into_iter();
+            let initial_items: Vec<Option<QaWorkItem<'_>>> = (0..effective_jobs)
+                .map(|_| work_iter.next())
+                .collect();
+            let queue = Mutex::new(VecDeque::from_iter(work_iter));
             let coord_mutex = Mutex::new(coord);
             let timings_mutex = Mutex::new(item_timings);
             let abort = AtomicBool::new(false);
@@ -3093,9 +3347,12 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             let baseline_sessions_ref = &baseline.sessions;
             let eff_thresholds_ref = &eff_thresholds;
             let replay_t0_ref = &replay_t0;
+            let frame_cache_dir_ref = &frame_cache_dir;
 
             std::thread::scope(|scope| {
-                for worker_id in 0..effective_jobs {
+                for (worker_id, mut first_item) in initial_items.into_iter().enumerate() {
+                    let worker_cv_threads =
+                        compute_slot_cv_threads(cpus, effective_jobs, worker_id);
                     scope.spawn(move || {
                         let worker_pool = gh_cv::rayon::ThreadPoolBuilder::new()
                             .num_threads(worker_cv_threads)
@@ -3111,10 +3368,10 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                             if abort_ref.load(Ordering::Acquire) {
                                 break;
                             }
-                            let next = {
+                            let next = first_item.take().or_else(|| {
                                 let mut q = queue_ref.lock().unwrap_or_else(|e| e.into_inner());
                                 q.pop_front()
-                            };
+                            });
                             let Some(item) = next else {
                                 break;
                             };
@@ -3124,6 +3381,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                                 QaWorkItem::Session {
                                     idx,
                                     ffmpeg_threads,
+                                    is_video,
                                     sdir,
                                     session_name,
                                     codec,
@@ -3147,28 +3405,46 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                                         render_out: None,
                                         out_report: None,
                                         video: None,
+                                        no_frame_cache: !use_frame_and_ocr_cache,
+                                        frame_cache_dir: Some(frame_cache_dir_ref.clone()),
                                     };
-                                    let outcome = worker_pool.install(|| {
-                                        run_replay_with_context(&replay_opts, None, Some(&ctx))
-                                            .and_then(|replay_out| {
-                                                let base_sess =
-                                                    baseline_sessions_ref.get(&session_name);
-                                                finalize_session_result(
-                                                    sdir,
-                                                    session_name,
-                                                    codec,
-                                                    color_safe,
-                                                    replay_out,
-                                                    opts,
-                                                    eff_thresholds_ref,
-                                                    base_sess,
+                                    let outcome = match std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            worker_pool.install(|| {
+                                                run_replay_with_context(
+                                                    &replay_opts,
+                                                    None,
+                                                    Some(&ctx),
                                                 )
+                                                .and_then(|replay_out| {
+                                                    let fc_hit = replay_out.frame_cache_hit;
+                                                    let base_sess =
+                                                        baseline_sessions_ref.get(&session_name);
+                                                    finalize_session_result(
+                                                        sdir,
+                                                        session_name,
+                                                        codec,
+                                                        color_safe,
+                                                        replay_out,
+                                                        opts,
+                                                        eff_thresholds_ref,
+                                                        base_sess,
+                                                    )
+                                                    .map(|(res, blessed)| (res, blessed, fc_hit))
+                                                })
                                             })
-                                    });
+                                        }),
+                                    ) {
+                                        Ok(res) => res,
+                                        Err(payload) => Err(format!(
+                                            "QA worker panicked: {}",
+                                            panic_payload_to_string(payload)
+                                        )),
+                                    };
                                     let item_wall_s = item_t0.elapsed().as_secs_f64();
                                     let item_end_s = replay_t0_ref.elapsed().as_secs_f64();
                                     match outcome {
-                                        Ok((res, blessed_entry)) => {
+                                        Ok((res, blessed_entry, fc_hit)) => {
                                             if let (Some(cdir), Some(key)) =
                                                 (cache_dir_ref, cache_key.as_deref())
                                             {
@@ -3188,6 +3464,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                                                     ffmpeg_threads: Some(ffmpeg_threads),
                                                     cv_threads: Some(worker_cv_threads),
                                                     cached: false,
+                                                    frame_cache_hit: is_video.then_some(fc_hit),
                                                 });
                                             let mut c = coord_ref
                                                 .lock()
@@ -3209,27 +3486,38 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                                 QaWorkItem::Scenario {
                                     idx,
                                     ffmpeg_threads,
+                                    is_video,
                                     scenario,
                                     sdir,
                                     cache_key,
                                     ctx,
                                     ..
                                 } => {
-                                    let outcome = worker_pool.install(|| {
-                                        run_scenario_with_context_and_threads(
-                                            scenario,
-                                            &sdir,
-                                            &opts.data_dir,
-                                            &opts.gt_file,
-                                            opts.ffmpeg_path.as_deref(),
-                                            Some(&ctx),
-                                            Some(ffmpeg_threads),
-                                        )
-                                    });
+                                    let outcome = match std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            worker_pool.install(|| {
+                                                run_scenario_with_context_and_meta(
+                                                    scenario,
+                                                    &sdir,
+                                                    &opts.data_dir,
+                                                    &opts.gt_file,
+                                                    opts.ffmpeg_path.as_deref(),
+                                                    Some(&ctx),
+                                                    Some(ffmpeg_threads),
+                                                )
+                                            })
+                                        }),
+                                    ) {
+                                        Ok(res) => res,
+                                        Err(payload) => Err(format!(
+                                            "QA worker panicked: {}",
+                                            panic_payload_to_string(payload)
+                                        )),
+                                    };
                                     let item_wall_s = item_t0.elapsed().as_secs_f64();
                                     let item_end_s = replay_t0_ref.elapsed().as_secs_f64();
                                     match outcome {
-                                        Ok(sc_res) => {
+                                        Ok((sc_res, fc_hit)) => {
                                             if let (Some(cdir), Some(key)) =
                                                 (cache_dir_ref, cache_key.as_deref())
                                             {
@@ -3249,6 +3537,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
                                                     ffmpeg_threads: Some(ffmpeg_threads),
                                                     cv_threads: Some(worker_cv_threads),
                                                     cached: false,
+                                                    frame_cache_hit: is_video.then_some(fc_hit),
                                                 });
                                             let mut c = coord_ref
                                                 .lock()
@@ -3443,6 +3732,16 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
         phases.cleanup_s += out_t0.elapsed().as_secs_f64();
     }
 
+    for it in &item_timings {
+        if !it.cached
+            && let Some(hit) = it.frame_cache_hit
+        {
+            phases.frame_cache_total += 1;
+            if hit {
+                phases.frame_cache_hits += 1;
+            }
+        }
+    }
     print_qa_timing_breakdown(run_t0.elapsed().as_secs_f64(), &phases, item_timings);
 
     Ok(report)
@@ -3702,6 +4001,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -3742,6 +4042,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -3772,6 +4073,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -4106,6 +4408,7 @@ mod tests {
             },
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -4843,6 +5146,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -4861,6 +5165,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5117,6 +5422,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5226,6 +5532,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5323,6 +5630,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5389,6 +5697,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5417,6 +5726,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5436,6 +5746,22 @@ mod tests {
         assert_eq!(compute_auto_jobs(24, Some(2_048), Some(4_096), 28), 1);
         // Few work items cap workers
         assert_eq!(compute_auto_jobs(24, Some(48_000), Some(65_000), 3), 3);
+    }
+
+    #[test]
+    fn compute_auto_jobs_cached_scales_without_ffmpeg_memory_bottleneck() {
+        assert_eq!(compute_auto_jobs_cached(24, Some(48_000), Some(65_000), 29), 18);
+        assert_eq!(compute_auto_jobs_cached(16, Some(32_000), Some(32_000), 29), 12);
+        assert_eq!(compute_auto_jobs_cached(8, Some(16_000), Some(16_000), 29), 8);
+        assert_eq!(compute_auto_jobs_cached(4, Some(16_000), Some(16_000), 29), 4);
+        assert_eq!(compute_auto_jobs_cached(24, Some(48_000), Some(65_000), 5), 5);
+        assert_eq!(compute_auto_jobs_cached(24, Some(2_048), Some(4_096), 29), 1);
+    }
+
+    #[test]
+    fn estimate_cached_work_weight_ignores_compressed_video_bytes() {
+        assert_eq!(estimate_cached_work_weight(1654), 16_540);
+        assert!(estimate_cached_work_weight(1654) > estimate_cached_work_weight(1340));
     }
 
     #[test]
@@ -5468,6 +5794,26 @@ mod tests {
         assert_eq!(compute_worker_cv_threads(8, 2), 4);
         assert_eq!(compute_worker_cv_threads(4, 1), 4);
         assert_eq!(compute_worker_cv_threads(2, 8), 1);
+    }
+
+    #[test]
+    fn compute_slot_cv_threads_allocates_exact_cpu_budget_to_heaviest_slots() {
+        let sum_24_18: usize = (0..18).map(|w| compute_slot_cv_threads(24, 18, w)).sum();
+        assert_eq!(sum_24_18, 24);
+        assert_eq!(compute_slot_cv_threads(24, 18, 0), 2);
+        assert_eq!(compute_slot_cv_threads(24, 18, 5), 2);
+        assert_eq!(compute_slot_cv_threads(24, 18, 6), 1);
+
+        let sum_24_12: usize = (0..12).map(|w| compute_slot_cv_threads(24, 12, w)).sum();
+        assert_eq!(sum_24_12, 24);
+        assert_eq!(compute_slot_cv_threads(24, 12, 0), 2);
+
+        let sum_16_12: usize = (0..12).map(|w| compute_slot_cv_threads(16, 12, w)).sum();
+        assert_eq!(sum_16_12, 16);
+        assert_eq!(compute_slot_cv_threads(16, 12, 3), 2);
+        assert_eq!(compute_slot_cv_threads(16, 12, 4), 1);
+
+        assert_eq!(compute_slot_cv_threads(24, 1, 0), 8);
     }
 
     #[test]
@@ -5600,6 +5946,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(2),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })
@@ -5621,6 +5968,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(1),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: Some(dump_ser.clone()),
         })
@@ -5639,6 +5987,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(3),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: Some(dump_par.clone()),
         })
@@ -5679,6 +6028,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(2),
             no_cache: false,
+            no_frame_cache: false,
             cache_dir: Some(cache_dir.clone()),
             dump_poses_dir: None,
         })
@@ -5696,6 +6046,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(2),
             no_cache: false,
+            no_frame_cache: false,
             cache_dir: Some(cache_dir),
             dump_poses_dir: None,
         })
@@ -5717,6 +6068,7 @@ mod tests {
             overrides: QaThresholdOverrides::default(),
             jobs: Some(0),
             no_cache: true,
+            no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
         })

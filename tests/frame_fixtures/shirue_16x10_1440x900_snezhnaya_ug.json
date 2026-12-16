@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "name": "shirue_16x10_1440x900_snezhnaya_ug",
+  "description": "1440x900 (16:10) M-Map capture in Snezhnaya Fellfrost Peak Mountain Mansion 3F (Map 2 Area 16 Group 233 Floor 341 L2, 6-floor elevator) where inv_ui_scale_1440 (+11.5% scale error) and unguarded 4-inlier underground matching previously false-locked Mondstadt.",
+  "notes": "Copied from Discord bug report diag_20261216_175348/01_game.png (1440x900). Ground truth fitted from 4 visible waypoints (100707, 100705, 100642, 100641) with WORLD_ANCHOR_Y_OFFSET=-8.5 + player arrow at (719.47, 449.51), giving scale=2.5652 (matching height-locked 1440/900 scale 2.5740 within +0.34%).",
+  "image": "scratch/frame_fixtures/shirue_16x10_1440x900_snezhnaya_ug.png",
+  "width": 1440,
+  "height": 900,
+  "is_gamepad": false,
+  "mmap_locate": {
+    "expected_map_id": 2,
+    "expected_world_x": -6914.76,
+    "expected_world_y": -5947.96,
+    "pos_tolerance_w": 40.0,
+    "perturb_seeds": [
+      175348,
+      275348
+    ]
+  }
+}

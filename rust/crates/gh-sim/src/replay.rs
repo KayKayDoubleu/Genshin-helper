@@ -107,6 +107,18 @@ pub enum SessionKind {
     DiagnosticBundle,
 }
 
+/// Returns `true` when `GH_SIM_NO_FRAME_CACHE` is set to a truthy value (`1`, `true`, `yes`).
+pub fn env_no_frame_cache() -> bool {
+    std::env::var("GH_SIM_NO_FRAME_CACHE")
+        .ok()
+        .is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1"
+                || trimmed.eq_ignore_ascii_case("true")
+                || trimmed.eq_ignore_ascii_case("yes")
+        })
+}
+
 #[derive(Debug, Clone)]
 pub struct ReplayOptions {
     pub source_dir: PathBuf,
@@ -124,6 +136,10 @@ pub struct ReplayOptions {
     pub out_report: Option<PathBuf>,
     /// Burn the Mini-HUD into every frame and write a demo video or PNG sequence.
     pub video: Option<VideoRenderOptions>,
+    /// Bypass reading/writing the `.ghfc` decoded-frame cache for this replay.
+    pub no_frame_cache: bool,
+    /// Optional override for the `.ghfc` cache directory (defaults to [`crate::frame_cache::default_frame_cache_dir`]).
+    pub frame_cache_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -549,12 +565,24 @@ struct VideoPipeDecoder {
 }
 
 impl VideoPipeDecoder {
+    #[cfg(test)]
     fn spawn(
         ffmpeg_abs: &Path,
         video_path: &Path,
         w: u32,
         h: u32,
         ffmpeg_threads: Option<usize>,
+    ) -> Result<Self, String> {
+        Self::spawn_with_pool(ffmpeg_abs, video_path, w, h, ffmpeg_threads, 4)
+    }
+
+    fn spawn_with_pool(
+        ffmpeg_abs: &Path,
+        video_path: &Path,
+        w: u32,
+        h: u32,
+        ffmpeg_threads: Option<usize>,
+        pool_size: usize,
     ) -> Result<Self, String> {
         if !ffmpeg_abs.is_absolute() || !ffmpeg_abs.is_file() {
             return Err(format!(
@@ -581,9 +609,10 @@ impl VideoPipeDecoder {
             .take()
             .ok_or_else(|| "ffmpeg stdout pipe missing".to_owned())?;
 
+        let pool_cap = pool_size.max(4);
         let (frame_tx, frame_rx) = sync_channel::<Result<Option<FrameBuf>, String>>(3);
-        let (recycle_tx, recycle_rx) = sync_channel::<FrameBuf>(4);
-        for _ in 0..4 {
+        let (recycle_tx, recycle_rx) = sync_channel::<FrameBuf>(pool_cap);
+        for _ in 0..pool_cap {
             let _ = recycle_tx.send(FrameBuf::new_zeroed(w, h, PixelFormat::Bgr8));
         }
 
@@ -641,6 +670,10 @@ impl VideoPipeDecoder {
             let _ = tx.try_send(buf);
         }
     }
+
+    fn recycle_sender(&self) -> Option<SyncSender<FrameBuf>> {
+        self.recycle_tx.clone()
+    }
 }
 
 impl Drop for VideoPipeDecoder {
@@ -680,6 +713,7 @@ struct OfflineReplayState {
     sim_clock_bits: Arc<AtomicU64>,
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_offline_replay_state(
     sandbox_root: &Path,
@@ -690,6 +724,31 @@ fn build_offline_replay_state(
     capturer: Arc<ReplayCapturer>,
     enable_mmap_view: bool,
     shared_assets: Option<Arc<SharedTrackingAssets>>,
+) -> Result<OfflineReplayState, String> {
+    build_offline_replay_state_with_ocr_cache(
+        sandbox_root,
+        data_dir,
+        tiles_dir,
+        ug_dir,
+        paimon_cache_path,
+        capturer,
+        enable_mmap_view,
+        shared_assets,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_offline_replay_state_with_ocr_cache(
+    sandbox_root: &Path,
+    data_dir: &Path,
+    tiles_dir: PathBuf,
+    ug_dir: PathBuf,
+    paimon_cache_path: PathBuf,
+    capturer: Arc<ReplayCapturer>,
+    enable_mmap_view: bool,
+    shared_assets: Option<Arc<SharedTrackingAssets>>,
+    ocr_cache: Option<Arc<crate::ocr_cache::OcrCacheStore>>,
 ) -> Result<OfflineReplayState, String> {
     let paths = AppPaths {
         mode: RuntimeMode::Installed,
@@ -725,9 +784,18 @@ fn build_offline_replay_state(
         offline: true,
         async_fetch: false,
         sync_relocator_warmup: true,
-        ocr: WindowsOcrService::try_new()
-            .ok()
-            .map(|s| Arc::new(s) as Arc<dyn OcrProvider>),
+        ocr: WindowsOcrService::try_new().ok().map(|s| {
+            if let Some(ref store) = ocr_cache {
+                let lang = s.recognizer_language_tag().to_owned();
+                Arc::new(crate::ocr_cache::CachingOcrProvider::new(
+                    s,
+                    lang,
+                    Arc::clone(store),
+                )) as Arc<dyn OcrProvider>
+            } else {
+                Arc::new(s) as Arc<dyn OcrProvider>
+            }
+        }),
     })
     .map_err(|e| format!("failed to build shared tracking stack: {e}"))?;
 
@@ -1354,6 +1422,7 @@ pub struct ReplayFullOutput {
     pub nav_snapshots: BTreeMap<usize, NavFrameSnapshot>,
     pub ui_snapshots: BTreeMap<usize, UiFrameSnapshot>,
     pub truth_meta: ReplayTruthMeta,
+    pub frame_cache_hit: bool,
 }
 
 struct ReplayStateCleanupGuard(Arc<AppState>);
@@ -1399,6 +1468,10 @@ pub struct ReplaySharedContext {
     pub dataset_fingerprint: DatasetFingerprint,
     pub engine_unchanged_cache: Arc<Mutex<HashMap<String, Option<bool>>>>,
     pub ffmpeg_threads: Option<usize>,
+    pub ffmpeg_sha256: Option<String>,
+    pub no_frame_cache: bool,
+    pub frame_cache_dir: Option<PathBuf>,
+    pub ocr_cache: Option<Arc<crate::ocr_cache::OcrCacheStore>>,
 }
 
 pub fn run_replay_with_hook(
@@ -1408,11 +1481,73 @@ pub fn run_replay_with_hook(
     run_replay_with_context(opts, hook, None)
 }
 
+struct FrameCacheRunMode {
+    allow_read: bool,
+    allow_write: bool,
+    overwrite_existing: bool,
+    dir: PathBuf,
+}
+
+pub(crate) fn sha256_file_hex(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hasher = gh_core::sha256::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return None,
+        }
+    }
+    Some(hasher.finalize_hex())
+}
+
 pub fn run_replay_with_context(
     opts: &ReplayOptions,
     hook: Option<&ReplayScenarioHook>,
     ctx: Option<&ReplaySharedContext>,
 ) -> Result<ReplayFullOutput, String> {
+    let effective_no_frame_cache = opts.no_frame_cache
+        || ctx.is_some_and(|c| c.no_frame_cache)
+        || env_no_frame_cache();
+    let allow_cache_io = !effective_no_frame_cache
+        && opts.render_out.is_none()
+        && opts.video.is_none();
+    let cache_dir = opts
+        .frame_cache_dir
+        .clone()
+        .or_else(|| ctx.and_then(|c| c.frame_cache_dir.clone()))
+        .unwrap_or_else(crate::frame_cache::default_frame_cache_dir);
+    let mode = FrameCacheRunMode {
+        allow_read: allow_cache_io,
+        allow_write: allow_cache_io,
+        overwrite_existing: false,
+        dir: cache_dir.clone(),
+    };
+    let (out, roi_miss) = run_replay_attempt(opts, hook, ctx, &mode)?;
+    if out.frame_cache_hit && roi_miss {
+        eprintln!(
+            "[frame_cache] roi cache miss during cached replay ({}); retrying with live ffmpeg decode",
+            opts.source_dir.display()
+        );
+        let retry_mode = FrameCacheRunMode {
+            allow_read: false,
+            allow_write: allow_cache_io,
+            overwrite_existing: true,
+            dir: cache_dir,
+        };
+        let (retry_out, _) = run_replay_attempt(opts, hook, ctx, &retry_mode)?;
+        return Ok(retry_out);
+    }
+    Ok(out)
+}
+
+fn run_replay_attempt(
+    opts: &ReplayOptions,
+    hook: Option<&ReplayScenarioHook>,
+    ctx: Option<&ReplaySharedContext>,
+    cache_mode: &FrameCacheRunMode,
+) -> Result<(ReplayFullOutput, bool), String> {
     let kind = detect_session_kind(&opts.source_dir)?;
     let session_name = opts
         .source_dir
@@ -1516,7 +1651,7 @@ pub fn run_replay_with_context(
         tile_cache,
         relocator_ready,
         sim_clock_bits,
-    } = build_offline_replay_state(
+    } = build_offline_replay_state_with_ocr_cache(
         &sandbox.0,
         &effective_data_dir,
         tiles_dir.clone(),
@@ -1525,6 +1660,7 @@ pub fn run_replay_with_context(
         Arc::clone(&capturer),
         enable_mmap_view,
         ctx.map(|c| Arc::clone(&c.tracking_assets)),
+        ctx.and_then(|c| c.ocr_cache.clone()),
     )?;
     let _state_cleanup = ReplayStateCleanupGuard(Arc::clone(&state));
 
@@ -1543,6 +1679,10 @@ pub fn run_replay_with_context(
 
     let mut records: Vec<MetaRecord>;
     let mut video_decoder: Option<VideoPipeDecoder> = None;
+    let mut frame_cache_reader: Option<crate::frame_cache::FrameCacheReader> = None;
+    let mut frame_cache_writer: Option<crate::frame_cache::FrameCacheWriter> = None;
+    let mut frame_cache_hit = false;
+    let mut video_source_info: Option<(PathBuf, PathBuf, u32, u32, Option<usize>)> = None;
 
     match kind {
         SessionKind::MinimapRec => {
@@ -1563,13 +1703,13 @@ pub fn run_replay_with_context(
                 .map(|r| (r.frame_w.max(1) as u32, r.frame_h.max(1) as u32))
                 .ok_or_else(|| "video session meta.jsonl has no records".to_owned())?;
             let ff_threads = opts.ffmpeg_threads.or_else(|| ctx.and_then(|c| c.ffmpeg_threads));
-            video_decoder = Some(VideoPipeDecoder::spawn(
-                ffmpeg_abs,
-                &video_path,
+            video_source_info = Some((
+                video_path,
+                ffmpeg_abs.to_path_buf(),
                 vw,
                 vh,
                 ff_threads,
-            )?);
+            ));
         }
         SessionKind::DiagnosticBundle => {
             let img = load_png_as_bgra(&opts.source_dir.join("01_game.png"))?;
@@ -1602,6 +1742,8 @@ pub fn run_replay_with_context(
         }
     }
 
+    let truncated_by_opts = opts.max_frames.is_some()
+        || hook.and_then(|h| h.stop_at_frame).is_some();
     if let Some(limit) = opts.max_frames {
         records.truncate(limit);
     }
@@ -1609,6 +1751,71 @@ pub fn run_replay_with_context(
         && let Some(cut) = records.iter().position(|r| r.idx > stop_idx)
     {
         records.truncate(cut);
+    }
+
+    if let Some((ref video_path, ref ffmpeg_abs, vw, vh, ff_threads)) = video_source_info {
+        let need_cache_key = cache_mode.allow_read || (cache_mode.allow_write && !truncated_by_opts);
+        let cache_key = if need_cache_key {
+            let ff_sha = ctx
+                .and_then(|c| c.ffmpeg_sha256.clone())
+                .or_else(|| sha256_file_hex(ffmpeg_abs));
+            crate::frame_cache::frame_cache_key(video_path, ff_sha.as_deref(), vw, vh)
+        } else {
+            None
+        };
+
+        if cache_mode.allow_read
+            && let Some((key_sha, ref key_hex)) = cache_key
+            && let Some(reader) = crate::frame_cache::FrameCacheReader::open(
+                &cache_mode.dir,
+                key_sha,
+                key_hex,
+                vw,
+                vh,
+                records.len(),
+            )
+        {
+            frame_cache_reader = Some(reader);
+            frame_cache_hit = true;
+        }
+
+        if frame_cache_reader.is_none() {
+            let want_write = cache_mode.allow_write
+                && !truncated_by_opts
+                && opts.render_out.is_none()
+                && opts.video.is_none();
+            let pool_size = if want_write { 10 } else { 4 };
+            let dec = VideoPipeDecoder::spawn_with_pool(
+                ffmpeg_abs,
+                video_path,
+                vw,
+                vh,
+                ff_threads,
+                pool_size,
+            )?;
+            if want_write && let Some((key_sha, ref key_hex)) = cache_key {
+                let rois = crate::frame_cache::standard_minimap_rois(vw as i32, vh as i32);
+                capturer.set_standard_rois(rois.clone());
+                match crate::frame_cache::FrameCacheWriter::spawn(
+                    cache_mode.dir.clone(),
+                    key_sha,
+                    key_hex,
+                    vw,
+                    vh,
+                    rois,
+                    cache_mode.overwrite_existing,
+                    dec.recycle_sender(),
+                ) {
+                    Ok(writer) => {
+                        frame_cache_writer = Some(writer);
+                    }
+                    Err(e) => {
+                        eprintln!("[frame_cache] writer init skipped: {e}");
+                    }
+                }
+            }
+            video_decoder = Some(dec);
+        }
     }
 
     let loaded_web_inputs = load_web_inputs_jsonl(&opts.source_dir.join(WEB_INPUTS_FILENAME))?;
@@ -1797,7 +2004,9 @@ pub fn run_replay_with_context(
     let wall_t0 = Instant::now();
 
     for rec in &records {
-        let frame_opt = match kind {
+        let mut full_frame_opt: Option<FrameBuf> = None;
+        let mut roi_frame_opt: Option<Vec<(RectI32, FrameBuf)>> = None;
+        match kind {
             SessionKind::MinimapRec => {
                 let p = opts
                     .source_dir
@@ -1806,21 +2015,32 @@ pub fn run_replay_with_context(
                 if !p.is_file() {
                     return Err(format!("missing recorded frame PNG: {}", p.display()));
                 }
-                Some(load_png_as_bgra(&p)?)
+                full_frame_opt = Some(load_png_as_bgra(&p)?);
             }
             SessionKind::VideoSession => {
-                let dec = video_decoder
-                    .as_mut()
-                    .ok_or_else(|| "video decoder not initialized".to_owned())?;
-                dec.read_next_frame()?
+                if let Some(ref mut reader) = frame_cache_reader {
+                    match reader.read_next_frame()? {
+                        Some(crate::frame_cache::CachedFrame::Full(f)) => {
+                            full_frame_opt = Some(f);
+                        }
+                        Some(crate::frame_cache::CachedFrame::MultiRoi(rois)) => {
+                            roi_frame_opt = Some(rois);
+                        }
+                        None => break,
+                    }
+                } else {
+                    let dec = video_decoder
+                        .as_mut()
+                        .ok_or_else(|| "video decoder not initialized".to_owned())?;
+                    match dec.read_next_frame()? {
+                        Some(f) => full_frame_opt = Some(f),
+                        None => break,
+                    }
+                }
             }
             SessionKind::DiagnosticBundle => {
-                Some(load_png_as_bgra(&opts.source_dir.join("01_game.png"))?)
+                full_frame_opt = Some(load_png_as_bgra(&opts.source_dir.join("01_game.png"))?);
             }
-        };
-
-        let Some(frame) = frame_opt else {
-            break;
         };
 
         for ev in timeline.drain_before_frame(rec.ts) {
@@ -1830,21 +2050,28 @@ pub fn run_replay_with_context(
         set_sim_clock(rec.ts);
         let cfg_snap = state.config.read().expect("config lock poisoned").clone();
 
-        let render_clone = if opts.render_out.is_some()
-            && post_tick.rendered_previews < 8
-            && last_rendered_idx.is_none_or(|prev| rec.idx.saturating_sub(prev) >= 100)
-        {
-            Some(frame.clone())
-        } else {
-            None
-        };
-
         let is_hdr = rec
             .capture_path
             .as_deref()
             .is_some_and(|p| p.eq_ignore_ascii_case("wgc_hdr"));
-        let video_src = video_burner.is_some().then(|| frame.clone());
-        capturer.set_frame(Some(frame), 0, 0, rec.frame_w, rec.frame_h, is_hdr);
+        let (render_clone, video_src) = if let Some(frame) = full_frame_opt {
+            let rc = if opts.render_out.is_some()
+                && post_tick.rendered_previews < 8
+                && last_rendered_idx.is_none_or(|prev| rec.idx.saturating_sub(prev) >= 100)
+            {
+                Some(frame.clone())
+            } else {
+                None
+            };
+            let vs = video_burner.is_some().then(|| frame.clone());
+            capturer.set_frame(Some(frame), 0, 0, rec.frame_w, rec.frame_h, is_hdr);
+            (rc, vs)
+        } else if let Some(rois) = roi_frame_opt {
+            capturer.set_multi_roi_frame(rois, rec.frame_w, rec.frame_h, is_hdr);
+            (None, None)
+        } else {
+            break;
+        };
 
         let is_closed = state
             .state_machine
@@ -2106,10 +2333,22 @@ pub fn run_replay_with_context(
 
         tick_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         observed.push(obs);
-        if let Some(used) = capturer.take_frame()
-            && let Some(ref dec) = video_decoder
+        if let Some(used) = capturer.take_frame() {
+            if let Some(ref writer) = frame_cache_writer {
+                let (needed_full, used_roi_mask) = capturer.take_tick_roi_usage();
+                writer.push(used, needed_full, used_roi_mask);
+            } else if let Some(ref reader) = frame_cache_reader {
+                reader.recycle_frame(crate::frame_cache::CachedFrame::Full(used));
+            } else if let Some(ref dec) = video_decoder {
+                dec.recycle_frame(used);
+            }
+        } else if let Some(used_rois) = capturer.take_multi_roi_frame()
+            && let Some(ref reader) = frame_cache_reader
         {
-            dec.recycle_frame(used);
+            reader.recycle_frame(crate::frame_cache::CachedFrame::MultiRoi(used_rois));
+        }
+        if frame_cache_reader.is_some() && capturer.had_roi_cache_miss() {
+            break;
         }
     }
 
@@ -2120,6 +2359,13 @@ pub fn run_replay_with_context(
 
     let wall_elapsed_s = wall_t0.elapsed().as_secs_f64();
     let frames_processed = observed.len();
+    if let Some(writer) = frame_cache_writer
+        && frames_processed == records.len()
+        && let Err(e) = writer.finish(frames_processed)
+    {
+        eprintln!("[frame_cache] failed to finalize {}: {e}", session_name);
+    }
+    let roi_miss = capturer.had_roi_cache_miss();
     let effective_fps = if wall_elapsed_s > 0.0 {
         frames_processed as f64 / wall_elapsed_s
     } else {
@@ -2189,21 +2435,25 @@ pub fn run_replay_with_context(
 
     drop(_state_cleanup);
 
-    if let Some(ref out_path) = opts.out_report {
+    if !roi_miss && let Some(ref out_path) = opts.out_report {
         let val = serde_json::to_value(&report)
             .map_err(|e| format!("failed to serialize report: {e}"))?;
         write_json_atomic(out_path, &val)
             .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
     }
 
-    Ok(ReplayFullOutput {
-        report,
-        observed,
-        map_m_syncs,
-        nav_snapshots,
-        ui_snapshots,
-        truth_meta,
-    })
+    Ok((
+        ReplayFullOutput {
+            report,
+            observed,
+            map_m_syncs,
+            nav_snapshots,
+            ui_snapshots,
+            truth_meta,
+            frame_cache_hit,
+        },
+        roi_miss,
+    ))
 }
 
 fn apply_pose_to_obs(pose: &MinimapPose, obs: &mut ObservedFrame) {
@@ -2267,6 +2517,8 @@ mod tests {
             render_out: None,
             out_report: Some(out_report.clone()),
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         })
         .unwrap();
 
@@ -2359,6 +2611,8 @@ mod tests {
             render_out: None,
             out_report: None,
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         })
         .unwrap();
         assert_eq!(rep_hermetic.provenance.replay_data_source, "session");
@@ -2400,6 +2654,8 @@ mod tests {
             render_out: None,
             out_report: None,
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         })
         .unwrap();
         assert_eq!(rep_mismatch.provenance.replay_data_source, "data_dir");
@@ -2595,6 +2851,8 @@ mod tests {
             render_out: None,
             out_report: None,
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         })
         .unwrap();
         assert_eq!(rep.session_kind, SessionKind::VideoSession);
@@ -2914,6 +3172,8 @@ mod tests {
                 render_out: None,
                 out_report: None,
                 video: None,
+                no_frame_cache: false,
+                frame_cache_dir: None,
             })
             .unwrap()
         };
@@ -3260,6 +3520,8 @@ mod tests {
             render_out: None,
             out_report: None,
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         })
         .unwrap();
         assert!(rep_init.input_replay.initial_state_applied);
@@ -3312,6 +3574,8 @@ mod tests {
             render_out: None,
             out_report: None,
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         })
         .unwrap();
         assert!(!rep_legacy.input_replay.initial_state_applied);
@@ -3550,6 +3814,8 @@ mod tests {
                 render_out: None,
                 out_report: None,
                 video,
+                no_frame_cache: false,
+                frame_cache_dir: None,
             })
             .unwrap()
         };

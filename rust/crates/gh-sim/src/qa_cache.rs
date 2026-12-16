@@ -242,7 +242,7 @@ fn read_chunk_sha256(file: &mut File, offset: u64, len: usize) -> Option<String>
     Some(sha256_hex(&buf[..read_total]))
 }
 
-fn fingerprint_video_file(path: &Path) -> Option<MediaFingerprint> {
+pub(crate) fn fingerprint_video_file(path: &Path) -> Option<MediaFingerprint> {
     let meta = std::fs::metadata(path).ok()?;
     let len = meta.len();
     let mtime_ns = file_mtime_ns(&meta)?;

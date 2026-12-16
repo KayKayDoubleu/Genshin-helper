@@ -23,6 +23,23 @@ pub fn inv_ui_scale_1440(w: usize, h: usize) -> f64 {
     1.0 / ui_scale_1440(w, h).max(1e-9)
 }
 
+/// M-Map world-camera pixel scale relative to 2560x1440: `h / 1440`.
+///
+/// Unity CanvasScaler (`Expand`, `min(w/2560, h/1440)`) governs UI widgets (zoom slider,
+/// layer elevator, icons, minimap), whereas Genshin's orthographic M-Map camera locks its
+/// vertical extent to frame height `h`. Identical to `ui_scale_1440` on `>= 16:9`, and
+/// avoids +11.1% (16:10) / +33.3% (4:3) map-scale over-estimation on `< 16:9`.
+#[inline]
+pub fn map_scale_1440(h: usize) -> f64 {
+    h.max(1) as f64 / REF_MMAP_H
+}
+
+/// Inverse of [`map_scale_1440`]: `1440 / h` (converts 1440p world-units/px to frame height `h`).
+#[inline]
+pub fn inv_map_scale_1440(h: usize) -> f64 {
+    REF_MMAP_H / h.max(1) as f64
+}
+
 /// 9-point Unity CanvasScaler anchor for resolving reference-space ROIs onto arbitrary aspects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Anchor9 {
@@ -1214,6 +1231,15 @@ mod tests {
         assert!((ui_scale_1440(1920, 1200) - 0.75).abs() < 1e-12);
         assert!((ui_scale_1440(1600, 1200) - 0.625).abs() < 1e-12);
         assert!((inv_ui_scale_1440(3440, 1440) - 1.0).abs() < 1e-12);
+
+        assert!((map_scale_1440(1440) - 1.0).abs() < 1e-12);
+        assert!((inv_map_scale_1440(1440) - 1.0).abs() < 1e-12);
+        assert!((map_scale_1440(1080) - 0.75).abs() < 1e-12);
+        assert!((inv_map_scale_1440(1080) - (4.0 / 3.0)).abs() < 1e-12);
+        assert!((map_scale_1440(900) - 0.625).abs() < 1e-12);
+        assert!((inv_map_scale_1440(900) - 1.6).abs() < 1e-12);
+        assert!((map_scale_1440(1200) - (5.0 / 6.0)).abs() < 1e-12);
+        assert!((inv_map_scale_1440(1200) - 1.2).abs() < 1e-12);
 
         let br = ReferenceRect {
             x: 1843.0,

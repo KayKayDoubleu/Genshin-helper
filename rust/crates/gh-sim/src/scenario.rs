@@ -901,6 +901,27 @@ pub fn run_scenario_with_context_and_threads(
     ctx: Option<&ReplaySharedContext>,
     ffmpeg_threads: Option<usize>,
 ) -> Result<ScenarioResult, String> {
+    run_scenario_with_context_and_meta(
+        scenario,
+        session_dir,
+        data_dir,
+        gt_file,
+        ffmpeg_path,
+        ctx,
+        ffmpeg_threads,
+    )
+    .map(|(res, _)| res)
+}
+
+pub(crate) fn run_scenario_with_context_and_meta(
+    scenario: &ScenarioFile,
+    session_dir: &Path,
+    data_dir: &Path,
+    gt_file: &Path,
+    ffmpeg_path: Option<&Path>,
+    ctx: Option<&ReplaySharedContext>,
+    ffmpeg_threads: Option<usize>,
+) -> Result<(ScenarioResult, bool), String> {
     let t0 = Instant::now();
     let hook = ReplayScenarioHook {
         extra_inputs: scenario
@@ -927,16 +948,19 @@ pub fn run_scenario_with_context_and_threads(
         render_out: None,
         out_report: None,
         video: None,
+        no_frame_cache: ctx.is_some_and(|c| c.no_frame_cache),
+        frame_cache_dir: ctx.and_then(|c| c.frame_cache_dir.clone()),
     };
     let out = run_replay_with_context(&opts, Some(&hook), ctx)?;
     let elapsed = t0.elapsed().as_secs_f64();
-    Ok(evaluate_scenario(
+    let res = evaluate_scenario(
         scenario,
         &out.nav_snapshots,
         &out.ui_snapshots,
         out.report.performance.frames_processed,
         elapsed,
-    ))
+    );
+    Ok((res, out.frame_cache_hit))
 }
 
 /// Formats one concise stdout line for a scenario result.

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Unified change-aware verification command for Genshin-Helper.
 
@@ -380,16 +380,23 @@ function Select-CheckPlan {
         }
     )
     # Files replay never executes: the binary entry point and the config watcher (main.rs only),
-    # the minimap recorder (replay leaves AppState::minimap_recorder None), the cross-map
-    # importer, and the translator (toast text only; nextest covers it). diagnostics.rs,
-    # log_buffer.rs and updater.rs stay in: replay builds a DiagnosticManager, reads diagnostic
-    # bundles, replays Alt+F12 and constructs AppUpdater. Keep every other file enabled.
+    # the minimap recorder (replay leaves AppState::minimap_recorder None), the M-Map overlay
+    # guide scene builder (only tracking_loop calls build_mmap_guide_scene), the cross-map
+    # importer, the translator (toast text only; nextest covers it), and offline CLI tools/video
+    # renderers never run by `gh-sim qa` (`render_out` and `video` are always `None` in QA).
+    # diagnostics.rs, log_buffer.rs and updater.rs stay in: replay builds a DiagnosticManager,
+    # reads diagnostic bundles, replays Alt+F12 and constructs AppUpdater. Keep every other file enabled.
     $qaExcludedPaths = @(
         'rust/crates/gh-app/src/config_watcher.rs'
         'rust/crates/gh-app/src/main.rs'
         'rust/crates/gh-app/src/minimap_recorder.rs'
+        'rust/crates/gh-app/src/mmap_guide.rs'
         'rust/crates/gh-core/src/cross_map_import.rs'
         'rust/crates/gh-core/src/i18n.rs'
+        'rust/crates/gh-sim/src/compact.rs'
+        'rust/crates/gh-sim/src/compositor.rs'
+        'rust/crates/gh-sim/src/import_diag.rs'
+        'rust/crates/gh-sim/src/video.rs'
     )
     $qaMatches = @(
         $paths | Where-Object {
@@ -2895,6 +2902,18 @@ function Invoke-SelfTest {
             Name     = 'rust/crates/gh-app/src/minimap_recorder.rs (qa-excluded) -> clippy, nextest, blackbox (no qa)'
             Paths    = @('rust/crates/gh-app/src/minimap_recorder.rs')
             Expected = @('guards', 'audit', 'clippy', 'nextest', 'blackbox')
+            RecWb    = $false
+        }
+        @{
+            Name     = 'rust/crates/gh-app/src/mmap_guide.rs (qa-excluded) -> clippy, nextest, blackbox (no qa)'
+            Paths    = @('rust/crates/gh-app/src/mmap_guide.rs')
+            Expected = @('guards', 'audit', 'clippy', 'nextest', 'blackbox')
+            RecWb    = $false
+        }
+        @{
+            Name     = 'rust/crates/gh-sim/src/video.rs (qa-excluded) -> clippy, nextest, frames (no qa)'
+            Paths    = @('rust/crates/gh-sim/src/video.rs')
+            Expected = @('guards', 'audit', 'clippy', 'nextest', 'frames')
             RecWb    = $false
         }
         @{

@@ -116,6 +116,8 @@ pub fn run_web_scenario(opts: &WebScenarioOptions) -> Result<WebScenarioFile, St
             render_out: None,
             out_report: None,
             video: None,
+            no_frame_cache: false,
+            frame_cache_dir: None,
         };
         let (_report, _poses, map_m_syncs) = run_replay_full(&replay_opts)?;
         for rec in map_m_syncs {

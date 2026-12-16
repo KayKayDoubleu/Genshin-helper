@@ -277,7 +277,7 @@ impl MapLocator {
         {
             let strict_sub = ZoomSliderDetector::get_map_scale_for_dims(slider_res, t_mid, w, h);
             let base_s = strict_sub
-                .unwrap_or_else(|| map_base_scale_cfg(t_mid) * inv_ui_scale_1440(w, h));
+                .unwrap_or_else(|| map_base_scale_cfg(t_mid) * inv_map_scale_1440(h));
             let all_idx: Vec<usize> = (0..mdata.waypoints.len()).collect();
             let lims: &[usize] = if candidates.len() > 12 { &[12, 18] } else { &[12] };
             for &lim in lims {
@@ -418,8 +418,13 @@ impl MapLocator {
             && target_map_id.is_none()
             && target_area_id.is_none()
         {
+            let probe_screen = (w as f64 * 0.5, h as f64 * 0.5);
+            let mut best_c_score = f64::NEG_INFINITY;
             for &mid in &self.shared.map_order {
                 if mid == 2 {
+                    continue;
+                }
+                if is_ug_hint && ug_floors >= 2 && self.groups_for_map(mid).is_empty() {
                     continue;
                 }
                 let Some(mdata) = self.db.map(mid) else {
@@ -444,9 +449,21 @@ impl MapLocator {
                     Some(frame_gray),
                     is_ug_hint,
                     ug_floors,
+                ) && let Some(ts) = self.passes_unhinted_submap_guard(
+                    frame_gray,
+                    mid,
+                    &inl,
+                    sc,
+                    t_vec,
+                    probe_screen,
+                    is_ug_hint,
+                    ug_floors,
                 ) {
-                    best = Some((mdata, inl, sc, t_vec, rmse));
-                    break;
+                    let score = inl.len() as f64 * 150.0 + ts * 400.0 - (rmse * 5.0);
+                    if score > best_c_score {
+                        best_c_score = score;
+                        best = Some((mdata, inl, sc, t_vec, rmse));
+                    }
                 }
             }
         }
@@ -676,8 +693,9 @@ impl MapLocator {
             return None;
         }
         let ui = ui_scale_1440(frame_w, frame_h);
-        let cell = scale * VOTE_CELL_PX_1440 * ui;
-        let tol = scale * VOTE_TOL_PX_1440 * ui;
+        let map_s = map_scale_1440(frame_h);
+        let cell = scale * VOTE_CELL_PX_1440 * map_s;
+        let tol = scale * VOTE_TOL_PX_1440 * map_s;
         let offs: Vec<(f64, f64)> = idx.iter().map(|&i| icon_anchor_offset_px(wps[i].label_id, ui)).collect();
         let mut bins: HashMap<(i64, i64), (u32, f64, f64)> = HashMap::new();
         for c in candidates {
@@ -781,7 +799,7 @@ impl MapLocator {
         }
         let t_med = [median_f64(&mut txs), median_f64(&mut tys)];
 
-        let refine_tol = scale * VOTE_REFINE_TOL_PX_1440 * ui;
+        let refine_tol = scale * VOTE_REFINE_TOL_PX_1440 * map_s;
         let (ref_inl, _) = collect_inliers(t_med, refine_tol);
         if ref_inl.len() < VOTE_MIN_INLIERS {
             return Some((inl, scale, t, rmse));

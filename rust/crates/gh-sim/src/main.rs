@@ -111,6 +111,10 @@ enum Cmd {
         /// Write structured report.json to this path.
         #[arg(long)]
         out: Option<PathBuf>,
+
+        /// Bypass reading/writing the `.ghfc` decoded-frame cache for this replay.
+        #[arg(long)]
+        no_frame_cache: bool,
     },
 
     /// Copy an Alt+F12 diagnostic folder into scratch/diagnostics/ and record human-verified GT in tests/verified_gt.json.
@@ -234,6 +238,10 @@ enum Cmd {
         /// Disable input-keyed QA result caching for this run.
         #[arg(long)]
         no_cache: bool,
+
+        /// Bypass reading/writing the `.ghfc` decoded-frame cache (and OCR cache) for this run.
+        #[arg(long)]
+        no_frame_cache: bool,
 
         /// Optional override directory for QA result cache files.
         #[arg(long)]
@@ -398,6 +406,7 @@ fn main() {
             video_fps,
             video_icons,
             out,
+            no_frame_cache,
         } => {
             let layout = match video_config
                 .as_deref()
@@ -435,6 +444,8 @@ fn main() {
                 render_out,
                 out_report: out.clone(),
                 video,
+                no_frame_cache,
+                frame_cache_dir: None,
             });
             match res {
                 Ok(report) => {
@@ -549,6 +560,7 @@ fn main() {
             bless,
             jobs,
             no_cache,
+            no_frame_cache,
             cache_dir,
             dump_poses_dir,
             pos_threshold_w,
@@ -584,6 +596,7 @@ fn main() {
                 },
                 jobs,
                 no_cache,
+                no_frame_cache,
                 cache_dir,
                 dump_poses_dir,
             });
