@@ -168,6 +168,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const audioVolThumb = document.getElementById('audio-vol-thumb');
   const audioVolumeValue = document.getElementById('audio-volume-value');
   const btnAudioTest = document.getElementById('btn-audio-test');
+  const audioCuesRow = document.getElementById('audio-cues-row');
+  const audioCueButtons = Array.from(document.querySelectorAll('.audio-cue-chip[data-audio-cue]'));
   const toggleRadarEnabled = document.getElementById('toggle-radar-enabled');
   const toggleCompactUi = document.getElementById('toggle-compact-ui');
 
@@ -948,6 +950,12 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (audioVolRow && toggleAudioEnabled) {
         audioVolRow.classList.toggle('is-muted', !toggleAudioEnabled.checked);
+      }
+      if (currentLastStatus.audio_cues && typeof currentLastStatus.audio_cues === 'object') {
+        syncAudioCuesUi(currentLastStatus.audio_cues);
+      }
+      if (audioCuesRow && toggleAudioEnabled) {
+        audioCuesRow.classList.toggle('is-muted', !toggleAudioEnabled.checked);
       }
       if (toggleRadarEnabled && typeof currentLastStatus.radar_enabled === 'boolean') {
         toggleRadarEnabled.checked = currentLastStatus.radar_enabled;
@@ -2418,12 +2426,25 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function syncAudioCuesUi(cuesObj) {
+    const src = cuesObj && typeof cuesObj === 'object' ? cuesObj : {};
+    for (const btn of audioCueButtons) {
+      const key = btn.dataset.audioCue;
+      const on = src[key] !== false;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
   if (toggleAudioEnabled) {
     toggleAudioEnabled.addEventListener('change', async () => {
       const want = Boolean(toggleAudioEnabled.checked);
       showFeedback('');
       if (audioVolRow) {
         audioVolRow.classList.toggle('is-muted', !want);
+      }
+      if (audioCuesRow) {
+        audioCuesRow.classList.toggle('is-muted', !want);
       }
       const res = await apiRequest('/set_audio', 'POST', {
         audio_enabled: want,
@@ -2435,11 +2456,44 @@ document.addEventListener('DOMContentLoaded', () => {
         if (audioVolRow) {
           audioVolRow.classList.toggle('is-muted', !nextVal);
         }
+        if (audioCuesRow) {
+          audioCuesRow.classList.toggle('is-muted', !nextVal);
+        }
+        if (res.data.audio_cues && typeof res.data.audio_cues === 'object') {
+          syncAudioCuesUi(res.data.audio_cues);
+        }
       } else {
         toggleAudioEnabled.checked = !want;
         if (audioVolRow) {
           audioVolRow.classList.toggle('is-muted', want);
         }
+        if (audioCuesRow) {
+          audioCuesRow.classList.toggle('is-muted', want);
+        }
+        showFeedback(t('popup.modes.offline_error'), 'error');
+      }
+    });
+  }
+
+  for (const btn of audioCueButtons) {
+    btn.addEventListener('click', async () => {
+      const cueKey = btn.dataset.audioCue;
+      if (!cueKey) return;
+      const prevVal = btn.getAttribute('aria-pressed') !== 'false';
+      const wantVal = !prevVal;
+      btn.classList.toggle('is-active', wantVal);
+      btn.setAttribute('aria-pressed', wantVal ? 'true' : 'false');
+      showFeedback('');
+      const res = await apiRequest('/set_audio', 'POST', {
+        audio_cues: { [cueKey]: wantVal }
+      });
+      if (res && res.ok && res.data) {
+        if (res.data.audio_cues && typeof res.data.audio_cues === 'object') {
+          syncAudioCuesUi(res.data.audio_cues);
+        }
+      } else {
+        btn.classList.toggle('is-active', prevVal);
+        btn.setAttribute('aria-pressed', prevVal ? 'true' : 'false');
         showFeedback(t('popup.modes.offline_error'), 'error');
       }
     });

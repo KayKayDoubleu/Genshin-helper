@@ -64,6 +64,15 @@
     // Set per SYNC_* event by the app: true = the in-game HUD already gives toast + chime
     // (user cannot see this tab), so the page stays quiet to avoid double feedback.
     let nativeFeedbackActive = false;
+    let audioEnabledState = true;
+    let audioCuesState = { map_sync: true, pin_mark: true, nav: true, alerts: true };
+    function applyAudioSettings(data) {
+        if (!data || typeof data !== 'object') return;
+        if (typeof data.audio_enabled === 'boolean') audioEnabledState = data.audio_enabled;
+        if (data.audio_cues && typeof data.audio_cues === 'object') {
+            audioCuesState = { ...audioCuesState, ...data.audio_cues };
+        }
+    }
     let compactUiEnabled = false;
     let pendingVisibleRefresh = false;
     let lastSyncedView = null;
@@ -3643,6 +3652,7 @@
                     if (data.display_name_debug) updateHotkeyDisplay(data.display_name_debug, 'debug', data.hotkey_debug || null);
                     if (data.display_name_switch) updateHotkeyDisplay(data.display_name_switch, 'switch', data.hotkey_switch || null);
                     if (typeof data.auto_sync_m === 'boolean') setAutoSyncUI(data.auto_sync_m);
+                    applyAudioSettings(data);
                     if (data.language && window.GHI18n && !window.GHI18n.hasExplicitPreference()) {
                         // App language is the default until the user picks VI | EN.
                         window.GHI18n.setLang(data.language, { explicit: false });
@@ -4084,8 +4094,13 @@
             return;
         }
 
+        if (data.type === 'AUDIO_UPDATED') {
+            applyAudioSettings(data);
+            return;
+        }
+
         if (data.type === 'DIAGNOSTIC_CAPTURED') {
-            playBeep();
+            playBeep('alerts');
             const folderName = data.folder_name || 'diagnostics';
             const zipName = data.zip_name || `${folderName}.zip`;
             if (data.has_world_coords) {
@@ -4527,7 +4542,7 @@
             if (data.has_world_coords && targetMapId !== currentMapId) {
                 const mapName = data.map_name || `Map ${targetMapId}`;
                 setLog(tr('page.sync.switching_map', { name: mapName }), '#38bdf8');
-                if (markAfterSync && !nativeFeedbackActive) playBeep();
+                if (markAfterSync && !nativeFeedbackActive) playBeep('pin_mark');
                 const oldMap = quickLeafletMap();
 
                 // Switch route via Vue Router or Hash
@@ -4889,7 +4904,7 @@
                         resolved = true;
                         if (checkInterval) clearInterval(checkInterval);
                         const itemTitle = getPopupTitle();
-                        if (!nativeFeedbackActive) playBeep();
+                        if (!nativeFeedbackActive) playBeep('pin_mark');
                         setLog(tr('page.sync.already_marked_toast'), '#fbbf24');
                         sendActionFeedback('SYNC_AND_MARK', 'already_marked', tr('page.sync.already_marked_title'), itemTitle, eventSeq);
                         return;
@@ -6539,7 +6554,7 @@
     function clickGhimAndNotify(btn, seq = 0, distM = null, ctx = null, marker = null) {
         const itemTitle = getPopupTitle();
         btn.click();
-        if (!nativeFeedbackActive) playBeep();
+        if (!nativeFeedbackActive) playBeep('pin_mark');
         setLog(tr('page.sync.marked_toast', { title: itemTitle }), '#22c55e');
         const distStr = (typeof distM === 'number' && isFinite(distM))
             ? tr('page.sync.marked_dist', { dist: distM.toFixed(1) })
@@ -6579,7 +6594,10 @@
             .catch(() => {});
     }
 
-    function playBeep() {
+    function playBeep(cueKey = null) {
+        if (!audioEnabledState || (cueKey && audioCuesState[cueKey] === false)) {
+            return;
+        }
         try {
             const ctx = new (window.AudioContext || window.webkitAudioContext)();
             const osc = ctx.createOscillator();

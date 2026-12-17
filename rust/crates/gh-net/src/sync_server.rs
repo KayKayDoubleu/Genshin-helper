@@ -4677,6 +4677,7 @@ async fn handle_set_audio(
     let req = parse_lenient_json_map(&body);
     let enabled_in = req.get("audio_enabled").or_else(|| req.get("enabled"));
     let vol_in = req.get("audio_volume").or_else(|| req.get("volume"));
+    let cues_in = req.get("audio_cues").and_then(Value::as_object).cloned();
     let tested = json_truthy(req.get("test"), false);
 
     let mut audio_enabled = enabled_in.is_none_or(|v| json_truthy(Some(v), true));
@@ -4684,6 +4685,11 @@ async fn handle_set_audio(
         Some(f) if f.is_finite() => (f.round() as i64).clamp(0, 100) as i32,
         _ => 50,
     };
+    let mut audio_cues = inner
+        .config
+        .read()
+        .expect("config lock poisoned")
+        .audio_cues;
 
     let cb_opt = inner
         .callbacks
@@ -4703,6 +4709,11 @@ async fn handle_set_audio(
             {
                 audio_volume = (v.round() as i64).clamp(0, 100) as i32;
             }
+            if let Some(cm) = cb_map.get("audio_cues").and_then(Value::as_object) {
+                audio_cues.apply_json_patch(cm);
+            } else if let Some(ref cm) = cues_in {
+                audio_cues.apply_json_patch(cm);
+            }
         }
     } else {
         let mut cfg = inner.config.write().expect("config lock poisoned");
@@ -4716,15 +4727,21 @@ async fn handle_set_audio(
         } else {
             audio_volume = cfg.audio_volume;
         }
+        if let Some(ref cm) = cues_in {
+            cfg.audio_cues.apply_json_patch(cm);
+        }
+        audio_cues = cfg.audio_cues;
         save_standalone_config(&inner, &cfg);
     }
 
+    let cues_json = audio_cues.to_json_value();
     broadcast_inner(
         &inner,
         json!({
             "type": "AUDIO_UPDATED",
             "audio_enabled": audio_enabled,
             "audio_volume": audio_volume,
+            "audio_cues": cues_json,
         }),
         false,
         false,
@@ -4737,6 +4754,7 @@ async fn handle_set_audio(
             "tested": tested,
             "audio_enabled": audio_enabled,
             "audio_volume": audio_volume,
+            "audio_cues": cues_json,
         }),
     )
 }
@@ -10235,6 +10253,65 @@ mod tests {
             );
         }
         drop(held);
+
+        srv.stop().await;
+    }
+
+    #[tokio::test]
+    async fn set_audio_patches_cues_persists_and_broadcasts() {
+        let srv = SyncServer::new(SyncServerConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            ..Default::default()
+        });
+        let port = srv.start().await.expect("start");
+        let base = format!("http://127.0.0.1:{port}");
+        let cli = reqwest::Client::new();
+
+        let seq0 = srv.latest_seq();
+        let res: Value = cli
+            .post(format!("{base}/set_audio"))
+            .json(&json!({"audio_cues": {"map_sync": false}}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(
+            res["audio_cues"],
+            json!({"map_sync": false, "pin_mark": true, "nav": true, "alerts": true})
+        );
+
+        let ev: Value = cli
+            .get(format!("{base}/poll?since={seq0}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ev["type"], "AUDIO_UPDATED");
+        assert_eq!(
+            ev["audio_cues"],
+            json!({"map_sync": false, "pin_mark": true, "nav": true, "alerts": true})
+        );
+
+        let res_keep: Value = cli
+            .post(format!("{base}/set_audio"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res_keep["ok"], true);
+        assert_eq!(
+            res_keep["audio_cues"],
+            json!({"map_sync": false, "pin_mark": true, "nav": true, "alerts": true})
+        );
 
         srv.stop().await;
     }

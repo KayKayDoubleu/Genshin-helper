@@ -4,6 +4,7 @@ use crate::state::{
     AppState, get_hotkey_field, json_f64, json_i64, json_str_trimmed, json_truthy,
     merge_guide_into_pin,
 };
+use gh_core::config::AudioCue;
 use gh_core::i18n::{get_language, t};
 use gh_core::map_bridge::{
     CanonicalAnchor, execute_cross_map_export, execute_provider_calibration,
@@ -499,6 +500,7 @@ impl ServerCallbacks for AppServerCallbacks {
                 "route_auto_detour_nearby".into(),
                 Value::Bool(cfg.route_auto_detour_nearby),
             );
+            m.insert("audio_cues".into(), cfg.audio_cues.to_json_value());
         }
         out
     }
@@ -640,7 +642,7 @@ impl ServerCallbacks for AppServerCallbacks {
                 self.state
                     .nav_hud
                     .flash(&msg, gh_hud::nav_hud::HudPalette::Warning, 3.5);
-                let sound_played = self.state.audio.play("warning", false);
+                let sound_played = self.state.audio.play_cue(AudioCue::Alerts, "warning", false);
                 self.record_in_game_feedback(
                     &event_type,
                     &status,
@@ -691,12 +693,17 @@ impl ServerCallbacks for AppServerCallbacks {
             .state
             .hud_toast
             .show_toast(&title, &detail_raw, kind, duration_ms, rect);
+        let cue = match status.as_str() {
+            "marked" | "already_marked" => AudioCue::PinMark,
+            "synced" => AudioCue::MapSync,
+            _ => AudioCue::Alerts,
+        };
         let already_chimed =
             status == "synced" && sound == "info" && self.state.take_engine_sync_chime(seq);
         let sound_played = if already_chimed {
             true
         } else {
-            self.state.audio.play(sound, false)
+            self.state.audio.play_cue(cue, sound, false)
         };
         self.record_in_game_feedback(
             &event_type,
@@ -769,22 +776,28 @@ impl ServerCallbacks for AppServerCallbacks {
         let req = payload.as_object().cloned().unwrap_or_default();
         let enabled_in = req.get("audio_enabled").or_else(|| req.get("enabled"));
         let vol_in = req.get("audio_volume").or_else(|| req.get("volume"));
+        let cues_in = req.get("audio_cues").and_then(Value::as_object);
         let test = json_truthy(req.get("test"), false);
 
-        let (_, (audio_enabled, audio_volume), _) = self.state.mutate_and_save_config(|cfg| {
-            if let Some(ev) = enabled_in {
-                cfg.audio_enabled = json_truthy(Some(ev), cfg.audio_enabled);
-            }
-            if let Some(fv) = json_f64(vol_in)
-                && fv.is_finite()
-            {
-                cfg.audio_volume = (fv.round() as i64).clamp(0, 100) as i32;
-            }
-            (cfg.audio_enabled, cfg.audio_volume)
-        });
+        let (_, (audio_enabled, audio_volume, audio_cues), _) =
+            self.state.mutate_and_save_config(|cfg| {
+                if let Some(ev) = enabled_in {
+                    cfg.audio_enabled = json_truthy(Some(ev), cfg.audio_enabled);
+                }
+                if let Some(fv) = json_f64(vol_in)
+                    && fv.is_finite()
+                {
+                    cfg.audio_volume = (fv.round() as i64).clamp(0, 100) as i32;
+                }
+                if let Some(cm) = cues_in {
+                    cfg.audio_cues.apply_json_patch(cm);
+                }
+                (cfg.audio_enabled, cfg.audio_volume, cfg.audio_cues)
+            });
 
         self.state.audio.set_enabled(audio_enabled);
         self.state.audio.set_volume(audio_volume);
+        self.state.audio.set_cues(audio_cues);
         if test {
             self.state.audio.play("success", true);
         }
@@ -792,6 +805,7 @@ impl ServerCallbacks for AppServerCallbacks {
         Ok(json!({
             "audio_enabled": audio_enabled,
             "audio_volume": audio_volume,
+            "audio_cues": audio_cues.to_json_value(),
         }))
     }
 
@@ -3653,6 +3667,95 @@ https://gs.hoyoverse.com/gacha?auth_appid=webview_gacha&authkey=TESTKEY333333333
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error_code"], "network_error");
 
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn on_set_audio_patches_cues_and_suppresses_map_sync_chime_only() {
+        let seq_id = CB_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gh_app_cb_audio_cues_{}_{seq_id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        std::fs::create_dir_all(&tmp_root).unwrap();
+
+        let state = make_test_state(&tmp_root);
+        let cb = AppServerCallbacks::new(Arc::clone(&state));
+        let rec = crate::session_recorder::SessionRecorder::new(
+            crate::session_recorder::SessionRecorderConfig {
+                seconds: 0.0,
+                fps: crate::session_recorder::DEFAULT_SESSION_FPS,
+                codec: crate::session_recorder::SessionCodec::Libx264Rgb,
+                ffmpeg_path: std::env::current_exe().unwrap(),
+                out_root: tmp_root.join("out"),
+                tiles_dir: tmp_root.join("tiles"),
+                ug_overlays_dir: tmp_root.join("ug"),
+                paimon_cache_path: tmp_root.join("paimon.npz"),
+                data_dir: tmp_root.join("data"),
+                data_source: "dev".to_owned(),
+                maps_db: Arc::clone(&state.maps_db),
+                max_queue: 16,
+            },
+            None,
+        )
+        .unwrap();
+        *state.session_recorder.lock().unwrap() = Some(Arc::clone(&rec));
+
+        let res = cb
+            .on_set_audio(&json!({
+                "audio_enabled": true,
+                "audio_volume": 50,
+                "audio_cues": { "map_sync": false }
+            }))
+            .unwrap();
+        assert_eq!(res["audio_enabled"], true);
+        assert_eq!(res["audio_volume"], 50);
+        assert_eq!(
+            res["audio_cues"],
+            json!({"map_sync": false, "pin_mark": true, "nav": true, "alerts": true})
+        );
+
+        let overrides = cb.get_status_overrides();
+        assert_eq!(
+            overrides["audio_cues"],
+            json!({"map_sync": false, "pin_mark": true, "nav": true, "alerts": true})
+        );
+
+        // M-Map sync shows toast but plays no sound when `map_sync` is disabled.
+        let _ = cb
+            .on_action_feedback(&json!({
+                "event_type": "SYNC_POSITION_ONLY",
+                "status": "synced",
+                "seq": 201
+            }))
+            .unwrap();
+        // Pin mark still plays sound when `pin_mark` remains enabled.
+        let _ = cb
+            .on_action_feedback(&json!({
+                "event_type": "SYNC_AND_MARK",
+                "status": "marked",
+                "seq": 202
+            }))
+            .unwrap();
+
+        let evs = rec.take_pending_events_for_test();
+        assert_eq!(evs.len(), 4, "events: {evs:?}");
+        assert_eq!(evs[1]["kind"], "hud_feedback");
+        assert_eq!(evs[1]["seq"], 201);
+        assert_eq!(evs[1]["shown"], true);
+        assert_eq!(evs[1]["sound_played"], false);
+        assert_eq!(evs[3]["kind"], "hud_feedback");
+        assert_eq!(evs[3]["seq"], 202);
+        assert_eq!(evs[3]["shown"], true);
+        assert_eq!(evs[3]["sound_played"], true);
+
+        rec.finish();
         state.nav_hud.close();
         state.hud_toast.close();
         state.guide_fetcher.stop();

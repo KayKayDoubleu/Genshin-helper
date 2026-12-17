@@ -5,7 +5,7 @@ use crate::atomic_io;
 use crate::gamepad::{CURRENT_GAMEPAD_PROFILE_VERSION, GamepadConfig};
 use crate::{CoreError, CoreResult};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -289,6 +289,88 @@ impl HoyolabSyncConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Logical sound event categories controlled by `AppConfig::audio_cues`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioCue {
+    /// Opening M-Map auto-sync / manual anchor confirmation chimes.
+    MapSync,
+    /// Marking pins done (`Alt+F` / `Alt+F11`), route stop advance, and undo (`Alt+T`).
+    PinMark,
+    /// Navigation/route state changes, target lock/unlock, HUD & Radar toggles.
+    Nav,
+    /// Warnings, errors, and diagnostic capture (`Alt+F12`).
+    Alerts,
+}
+
+/// Per-category audio chime toggles (`true` by default for backwards compatibility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioCuesConfig {
+    #[serde(default = "default_true")]
+    pub map_sync: bool,
+    #[serde(default = "default_true")]
+    pub pin_mark: bool,
+    #[serde(default = "default_true")]
+    pub nav: bool,
+    #[serde(default = "default_true")]
+    pub alerts: bool,
+}
+
+impl Default for AudioCuesConfig {
+    fn default() -> Self {
+        Self {
+            map_sync: true,
+            pin_mark: true,
+            nav: true,
+            alerts: true,
+        }
+    }
+}
+
+impl AudioCuesConfig {
+    pub fn is_enabled(&self, cue: AudioCue) -> bool {
+        match cue {
+            AudioCue::MapSync => self.map_sync,
+            AudioCue::PinMark => self.pin_mark,
+            AudioCue::Nav => self.nav,
+            AudioCue::Alerts => self.alerts,
+        }
+    }
+
+    pub fn from_json_map(map: &Map<String, Value>) -> Self {
+        let mut cfg = Self::default();
+        cfg.apply_json_patch(map);
+        cfg
+    }
+
+    pub fn apply_json_patch(&mut self, map: &Map<String, Value>) {
+        if let Some(v) = map.get("map_sync") {
+            self.map_sync = parse_bool_or(Some(v), self.map_sync);
+        }
+        if let Some(v) = map.get("pin_mark") {
+            self.pin_mark = parse_bool_or(Some(v), self.pin_mark);
+        }
+        if let Some(v) = map.get("nav") {
+            self.nav = parse_bool_or(Some(v), self.nav);
+        }
+        if let Some(v) = map.get("alerts") {
+            self.alerts = parse_bool_or(Some(v), self.alerts);
+        }
+    }
+
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "map_sync": self.map_sync,
+            "pin_mark": self.pin_mark,
+            "nav": self.nav,
+            "alerts": self.alerts,
+        })
+    }
+}
+
 /// Persisted user configuration (`config.json`, 26 preserved legacy fields + `hoyolab_sync`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppConfig {
@@ -314,6 +396,7 @@ pub struct AppConfig {
     pub hotkey_suppress_conflicts: bool,
     pub audio_enabled: bool,
     pub audio_volume: i32,
+    pub audio_cues: AudioCuesConfig,
     pub chest_search_radius: f64,
     pub ws_port: u16,
     pub auto_sync_m: bool,
@@ -378,6 +461,7 @@ impl Default for AppConfig {
             hotkey_suppress_conflicts: true,
             audio_enabled: true,
             audio_volume: 50,
+            audio_cues: AudioCuesConfig::default(),
             chest_search_radius: 30.0,
             ws_port: crate::DEFAULT_SYNC_PORT,
             auto_sync_m: true,
@@ -520,6 +604,9 @@ impl AppConfig {
         );
         cfg.audio_enabled = parse_bool_or(map.get("audio_enabled"), cfg.audio_enabled);
         cfg.audio_volume = parse_volume(map.get("audio_volume"), cfg.audio_volume);
+        if let Some(cues_obj) = map.get("audio_cues").and_then(Value::as_object) {
+            cfg.audio_cues = AudioCuesConfig::from_json_map(cues_obj);
+        }
         cfg.chest_search_radius =
             parse_positive_f64(map.get("chest_search_radius"), cfg.chest_search_radius);
         cfg.ws_port = parse_port(map.get("ws_port"), cfg.ws_port);
@@ -1322,5 +1409,28 @@ mod tests {
         assert!(!is_trusted_hoyolab_url("https://sg-public-api.hoyolab.com:8443/a", false));
         assert!(!is_trusted_hoyolab_url("http://127.0.0.1:8080/api", false));
         assert!(is_trusted_hoyolab_url("http://127.0.0.1:8080/api", true));
+    }
+
+    #[test]
+    fn audio_cues_default_patch_tolerance_and_roundtrip() {
+        let legacy = AppConfig::from_json_str(r#"{"audio_enabled": true}"#).expect("legacy json");
+        assert_eq!(legacy.audio_cues, AudioCuesConfig::default());
+        assert!(legacy.audio_cues.is_enabled(AudioCue::MapSync));
+        assert!(legacy.audio_cues.is_enabled(AudioCue::PinMark));
+        assert!(legacy.audio_cues.is_enabled(AudioCue::Nav));
+        assert!(legacy.audio_cues.is_enabled(AudioCue::Alerts));
+
+        let partial = AppConfig::from_json_str(
+            r#"{"audio_cues": {"map_sync": false, "pin_mark": "bad", "alerts": null}}"#,
+        )
+        .expect("partial audio_cues");
+        assert!(!partial.audio_cues.map_sync);
+        assert!(partial.audio_cues.pin_mark);
+        assert!(partial.audio_cues.nav);
+        assert!(partial.audio_cues.alerts);
+
+        let serialized = partial.to_json_pretty().expect("serialize");
+        let reparsed = AppConfig::from_json_str(&serialized).expect("reparse");
+        assert_eq!(partial.audio_cues, reparsed.audio_cues);
     }
 }

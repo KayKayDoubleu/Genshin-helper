@@ -437,7 +437,51 @@ class TestTier1SyncRoutes(unittest.TestCase):
         assert_cors_pna_headers(self, resp)
         self.assertEqual(
             resp.json(),
-            {"ok": True, "tested": False, "audio_enabled": False, "audio_volume": 35},
+            {
+                "ok": True,
+                "tested": False,
+                "audio_enabled": False,
+                "audio_volume": 35,
+                "audio_cues": {
+                    "map_sync": True,
+                    "pin_mark": True,
+                    "nav": True,
+                    "alerts": True,
+                },
+            },
+        )
+
+        patch_resp = self.client.post_json(
+            "/set_audio",
+            {"audio_cues": {"map_sync": False}},
+        )
+        self.assertEqual(patch_resp.status, 200)
+        assert_cors_pna_headers(self, patch_resp)
+        self.assertEqual(
+            patch_resp.json(),
+            {
+                "ok": True,
+                "tested": False,
+                "audio_enabled": False,
+                "audio_volume": 35,
+                "audio_cues": {
+                    "map_sync": False,
+                    "pin_mark": True,
+                    "nav": True,
+                    "alerts": True,
+                },
+            },
+        )
+        st = self.client.get("/status")
+        self.assertEqual(st.status, 200)
+        self.assertEqual(
+            st.json()["audio_cues"],
+            {
+                "map_sync": False,
+                "pin_mark": True,
+                "nav": True,
+                "alerts": True,
+            },
         )
 
     def test_20_nearby_pins(self) -> None:

@@ -36,13 +36,16 @@ pub fn apply_reloaded_config(state: &Arc<AppState>, mut new_cfg: AppConfig) -> V
 
     if new_cfg.audio_enabled != old_cfg.audio_enabled
         || new_cfg.audio_volume != old_cfg.audio_volume
+        || new_cfg.audio_cues != old_cfg.audio_cues
     {
         state.audio.set_enabled(new_cfg.audio_enabled);
         state.audio.set_volume(new_cfg.audio_volume);
+        state.audio.set_cues(new_cfg.audio_cues);
         broadcasts.push(json!({
             "type": "AUDIO_UPDATED",
             "audio_enabled": new_cfg.audio_enabled,
             "audio_volume": new_cfg.audio_volume,
+            "audio_cues": new_cfg.audio_cues.to_json_value(),
         }));
     }
 
@@ -396,14 +399,32 @@ mod tests {
         // Write updated valid config -> applies delta
         let mut updated = state.config.read().unwrap().clone();
         updated.audio_volume = 80;
+        updated.audio_cues.map_sync = false;
         updated.language = "vi".to_owned();
         updated.minimap_tracking = false;
         updated.save_to_file(&state.config_path).unwrap();
         last_mtime = None;
         assert!(check_config_file_once(&state, &mut last_mtime));
         assert_eq!(state.config.read().unwrap().audio_volume, 80);
+        assert!(!state.config.read().unwrap().audio_cues.map_sync);
+        assert!(!state.audio.cues().map_sync);
+        assert!(state.audio.cues().pin_mark);
         assert_eq!(state.config.read().unwrap().language, "vi");
         assert!(!state.config.read().unwrap().minimap_tracking);
+
+        let mut disk_cues_restore = state.config.read().unwrap().clone();
+        disk_cues_restore.audio_cues.map_sync = true;
+        disk_cues_restore.audio_cues.alerts = false;
+        let bcasts = apply_reloaded_config(&state, disk_cues_restore);
+        assert!(
+            bcasts.iter().any(|ev| {
+                ev["type"] == "AUDIO_UPDATED"
+                    && ev["audio_cues"]["map_sync"] == true
+                    && ev["audio_cues"]["alerts"] == false
+            }),
+            "expected AUDIO_UPDATED broadcast with audio_cues, got {bcasts:?}"
+        );
+        assert!(!state.audio.cues().alerts);
 
         // Start watcher & stop cleanly via watch channel
         let (tx, rx) = watch::channel(false);

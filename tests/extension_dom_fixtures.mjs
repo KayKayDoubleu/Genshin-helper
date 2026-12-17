@@ -451,6 +451,19 @@ async function main() {
               const reply = (val) => setTimeout(() => cb && cb(val), 0);
               if (msg && msg.kind === 'API_REQUEST') {
                 if (msg.path === '/status') return reply({ ok: true, status: 200, data: { ok: true, version: ${JSON.stringify(extVersion)}, route_auto_pass_farm: false, route_auto_detour_nearby: false } });
+                if (msg.path === '/set_audio') {
+                  window.__ghAudioState = window.__ghAudioState || {
+                    audio_enabled: true,
+                    audio_volume: 50,
+                    audio_cues: { map_sync: true, pin_mark: true, nav: true, alerts: true }
+                  };
+                  if (msg.body && typeof msg.body.audio_enabled === 'boolean') window.__ghAudioState.audio_enabled = msg.body.audio_enabled;
+                  if (msg.body && typeof msg.body.audio_volume === 'number') window.__ghAudioState.audio_volume = msg.body.audio_volume;
+                  if (msg.body && msg.body.audio_cues && typeof msg.body.audio_cues === 'object') {
+                    window.__ghAudioState.audio_cues = { ...window.__ghAudioState.audio_cues, ...msg.body.audio_cues };
+                  }
+                  return reply({ ok: true, status: 200, data: { ok: true, ...window.__ghAudioState } });
+                }
                 if (msg.path === '/route') {
                   window.__ghRouteCalls.push({ method: msg.method || 'GET', body: msg.body || null });
                   if ((msg.method || 'GET') === 'GET') {
@@ -1134,6 +1147,94 @@ async function main() {
         if (cur.scrollHeight > 580 || cur.scrollWidth > 520) {
           throw new Error(`Popup Wish tab overflowed 520x580 in [${lang}]: ${cur.scrollWidth}x${cur.scrollHeight}`);
         }
+      }
+    });
+
+    await runExtraCheck('popup_control_tab_audio_cues_520x580_zero_scroll', async () => {
+      const localeBundles = {
+        vi: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'vi.json'), 'utf8')),
+        en: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'en.json'), 'utf8')),
+        ja: JSON.parse(readFileSync(join(ROOT, 'extension', 'locales', 'ja.json'), 'utf8'))
+      };
+      await hubPage.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 580, deviceScaleFactor: 1, mobile: false });
+      const lp = hubPage.waitForEvent('Page.loadEventFired', 15000);
+      await hubPage.send('Page.navigate', { url: pathToFileURL(join(ROOT, 'extension', 'popup.html')).href });
+      await lp;
+      await sleep(250);
+      const res = await hubPage.eval(`(async () => {
+        const bundles = ${JSON.stringify(localeBundles)};
+        if (window.GHI18n && typeof window.GHI18n.setBundles === 'function') {
+          window.GHI18n.setBundles(bundles);
+        }
+        document.getElementById('tab-btn-control').click();
+        await new Promise((r) => setTimeout(r, 80));
+        const cueIds = [
+          'audio-cue-map_sync',
+          'audio-cue-pin_mark',
+          'audio-cue-nav',
+          'audio-cue-alerts'
+        ];
+        const perState = {};
+        const coordsRow = document.getElementById('sync-coords-row');
+        const viewport = document.querySelector('.tab-viewport');
+        for (const coordsVisible of [false, true]) {
+          if (coordsRow) coordsRow.hidden = !coordsVisible;
+          for (const lang of ['vi', 'en', 'ja']) {
+            if (window.GHI18n && typeof window.GHI18n.setLang === 'function') {
+              await window.GHI18n.setLang(lang, { persist: false });
+            }
+            if (window.GHI18n && typeof window.GHI18n.applyDom === 'function') {
+              window.GHI18n.applyDom(document);
+            }
+            await new Promise((r) => setTimeout(r, 40));
+            const chips = {};
+            for (const id of cueIds) {
+              const el = document.getElementById(id);
+              const lbl = el ? el.querySelector('.btn-label') : null;
+              const r = el ? el.getBoundingClientRect() : null;
+              chips[id] = {
+                visible: Boolean(el && r && r.width > 0 && r.height > 0),
+                clipped: Boolean(!el || el.scrollWidth > el.clientWidth + 1 || (lbl && lbl.scrollWidth > lbl.clientWidth + 1))
+              };
+            }
+            perState[(coordsVisible ? 'coords_' : 'base_') + lang] = {
+              chips,
+              scrollHeight: document.documentElement.scrollHeight,
+              scrollWidth: document.documentElement.scrollWidth,
+              vpScrollH: viewport ? viewport.scrollHeight : 0,
+              vpClientH: viewport ? viewport.clientHeight : 0
+            };
+          }
+        }
+        const mapChip = document.getElementById('audio-cue-map_sync');
+        const pressedBefore = mapChip ? mapChip.getAttribute('aria-pressed') : null;
+        const activeBefore = mapChip ? mapChip.classList.contains('is-active') : null;
+        if (mapChip) mapChip.click();
+        await new Promise((r) => setTimeout(r, 80));
+        const pressedAfter = mapChip ? mapChip.getAttribute('aria-pressed') : null;
+        const activeAfter = mapChip ? mapChip.classList.contains('is-active') : null;
+        if (mapChip) mapChip.click();
+        await new Promise((r) => setTimeout(r, 80));
+        return {
+          perState,
+          toggleCheck: { pressedBefore, activeBefore, pressedAfter, activeAfter },
+          errors: window.__ghMockErrors
+        };
+      })()`);
+      if (res.errors.length > 0) throw new Error('Uncaught popup control errors: ' + res.errors.join('; '));
+      for (const [k, cur] of Object.entries(res.perState)) {
+        for (const [id, st] of Object.entries(cur.chips)) {
+          if (!st.visible || st.clipped) {
+            throw new Error(`Audio cue chip ${id} invisible/clipped in [${k}]: ` + JSON.stringify(st));
+          }
+        }
+        if (cur.scrollHeight > 580 || cur.scrollWidth > 520 || cur.vpScrollH > cur.vpClientH) {
+          throw new Error(`Popup Tab 1 overflowed 520x580 in [${k}]: ` + JSON.stringify(cur));
+        }
+      }
+      const tc = res.toggleCheck;
+      if (tc.pressedBefore !== 'true' || tc.activeBefore !== true || tc.pressedAfter !== 'false' || tc.activeAfter !== false) {
+        throw new Error('Clicking audio-cue-map_sync did not toggle aria-pressed/is-active: ' + JSON.stringify(tc));
       }
     });
 

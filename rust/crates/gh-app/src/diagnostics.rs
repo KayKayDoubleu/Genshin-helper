@@ -1938,7 +1938,7 @@ impl DiagnosticManager {
             "runtime_timeline": runtime_timeline,
         });
 
-        let config_report = json!({
+        let mut config_report = json!({
             "hotkey_sync": cfg_snap.hotkey_sync,
             "hotkey_switch": cfg_snap.hotkey_switch,
             "hotkey_debug": cfg_snap.hotkey_debug,
@@ -1982,6 +1982,9 @@ impl DiagnosticManager {
                 "bindings": cfg_snap.gamepad.bindings,
             },
         });
+        if let Some(m) = config_report.as_object_mut() {
+            m.insert("audio_cues".to_owned(), cfg_snap.audio_cues.to_json_value());
+        }
 
         let system_report = json!({
             "os_name": os_env.os_name,

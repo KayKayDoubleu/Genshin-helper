@@ -356,6 +356,7 @@ async fn main() {
 
     let config_arc = Arc::new(RwLock::new(cfg.clone()));
     let audio = Arc::new(AudioFeedback::new(cfg.audio_enabled, cfg.audio_volume));
+    audio.set_cues(cfg.audio_cues);
     let hud_toast = Arc::new(HudToastOverlay::new());
     if gh_hud::layered::is_hud_offscreen_env() {
         tracing::info!(

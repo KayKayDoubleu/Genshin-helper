@@ -5,7 +5,7 @@ use crate::session_recorder::SessionFrameMeta;
 use crate::state::{
     AppState, WINDOW_TITLES, json_f64, json_i64, json_truthy, localize_locate_payload,
 };
-use gh_core::config::AppConfig;
+use gh_core::config::{AppConfig, AudioCue};
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
 use gh_core::i18n::{get_language, t, t_lang};
 use gh_core::multimap::MultimapDb;
@@ -261,6 +261,7 @@ pub struct LoopRuntimeState {
     /// True once the M-Map overlay has drawn at least one scene since the map opened.
     mmap_had_scene: bool,
     last_nav_target_id: Option<String>,
+    last_guide_target_id: Option<String>,
     last_nav_hud_gamepad_mode: Option<bool>,
     hdr_clip_streak: usize,
     hdr_warned: bool,
@@ -1047,7 +1048,7 @@ pub fn apply_tick_output(
                                 );
                                 if emit_ui {
                                     let seq = state.server.broadcast(payload.clone(), false, false);
-                                    if state.audio.play("info", false) {
+                                    if state.audio.play_cue(AudioCue::MapSync, "info", false) {
                                         state.record_engine_sync_chime(seq);
                                         rt.map_m_synced_chimed = true;
                                     }
@@ -1130,7 +1131,7 @@ pub fn apply_tick_output(
                                             // Initial AutoSync already played the chime; suppress
                                             // duplicate chime if the web confirms this verify seq.
                                             state.record_engine_sync_chime(seq);
-                                        } else if state.audio.play("info", false) {
+                                        } else if state.audio.play_cue(AudioCue::MapSync, "info", false) {
                                             state.record_engine_sync_chime(seq);
                                             rt.map_m_synced_chimed = true;
                                         }
@@ -1448,7 +1449,7 @@ pub fn apply_tick_output(
                             let section_pushed = if is_collectible_pass {
                                 let pushed = state.maybe_notify_route_section_completion();
                                 if !pushed {
-                                    state.audio.play("info", false);
+                                    state.audio.play_cue(AudioCue::Nav, "info", false);
                                 }
                                 pushed
                             } else {
@@ -1553,14 +1554,16 @@ pub fn apply_tick_output(
                     }
                 }
 
-                // Navigation Mini-HUD + Native Floating Live Radar Map update
+                // Navigation target resolution (always active for Web Map / Radar / LAN / Alt+F)
+                // + Mini-HUD & Native Floating Live Radar Map update
                 let radar_active = state.is_radar_active();
-                if !cfg_snap.nav_hud_enabled && !radar_active {
-                    rt.hide_nav_hud(state, emit_ui);
-                } else if matches!(
+                if matches!(
                     pose.match_method.as_str(),
                     "gate_rejected" | "gate_hold" | "paimon_pause" | "loading_pause" | "paused"
                 ) {
+                    if !cfg_snap.nav_hud_enabled {
+                        rt.hide_nav_hud(state, emit_ui);
+                    }
                     rt.gate_reject_streak += 1;
                     if rt.gate_reject_streak >= 3 {
                         rt.hide_nav_hud(state, emit_ui);
@@ -1654,95 +1657,102 @@ pub fn apply_tick_output(
                             .short;
                     }
 
+                    let fid_str = eff_floor_id.map(|f| f.to_string());
+                    let (mut guidance, nearby_snap) = {
+                        let mut nav = state
+                            .nav_controller
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let g = nav.compute_guidance(
+                            eff_lat,
+                            eff_lng,
+                            eff_heading,
+                            eff_map_id,
+                            fid_str.as_deref(),
+                            eff_is_ug,
+                            pose.state.as_str(),
+                            &eff_floor_name,
+                        );
+                        let nb = nav.nearby_snapshot(eff_lat, eff_lng, eff_map_id, 6);
+                        (g, nb)
+                    };
+                    if guidance.target_is_underground
+                        && let Some(fid) = guidance
+                            .target_floor_id
+                            .as_deref()
+                            .and_then(|s| s.trim().parse::<i32>().ok())
+                            .filter(|&f| f > 0)
+                    {
+                        let tmap_id = guidance
+                            .target
+                            .as_ref()
+                            .map(|t| t.map_id)
+                            .unwrap_or(eff_map_id);
+                        guidance.target_floor_name = state
+                            .localize_floor(
+                                tmap_id,
+                                Some(fid),
+                                &guidance.target_floor_name,
+                                None,
+                                true,
+                                &cur_lang,
+                            )
+                            .short;
+                    }
+                    summary.nav_state = Some(guidance.state.as_str().to_owned());
+
+                    {
+                        let tgt = guidance.target.as_ref();
+                        let snap = json!({
+                            "state": guidance.state.as_str(),
+                            "target_id": tgt.map(|t| t.id.as_str()),
+                            "target_name": tgt.map(|t| state.resolve_pin_display_name(t, &cur_lang)),
+                            "target_category": tgt.map(|t| t.category.as_str()),
+                            "target_lat": tgt.map(|t| t.lat),
+                            "target_lng": tgt.map(|t| t.lng),
+                            "distance_m": guidance.distance_m,
+                            "bearing_deg": guidance.bearing_deg,
+                            "delta_deg": guidance.delta_deg,
+                            "route_mode": guidance.route_mode.as_str(),
+                            "floor_mismatch": guidance.floor_mismatch,
+                            "remaining_count": guidance.remaining_count,
+                            "player": {
+                                "lat": eff_lat,
+                                "lng": eff_lng,
+                                "map_id": eff_map_id,
+                                "floor_id": eff_floor_id,
+                                "floor_name": eff_floor_name,
+                                "is_underground": eff_is_ug,
+                            },
+                            "heading": {
+                                "view": pose.view_heading,
+                                "camera": pose.camera_heading,
+                                "body": pose.body_heading,
+                                "used": eff_heading,
+                            },
+                            "hud_visible": rt.nav_hud_visible,
+                            "nearby": nearby_snap,
+                        });
+                        *state
+                            .nav_state_snapshot
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(snap);
+                    }
+
+                    let cur_target_id = guidance.target.as_ref().map(|t| t.id.clone());
+                    if cur_target_id != rt.last_nav_target_id {
+                        rt.last_nav_target_id = cur_target_id.clone();
+                        if emit_ui {
+                            state.broadcast_active_target_state(false);
+                            state.push_lan_snapshot(false);
+                        }
+                    }
+
                     if cfg_snap.nav_hud_enabled {
-                        let fid_str = eff_floor_id.map(|f| f.to_string());
-                        let (mut guidance, nearby_snap) = {
-                            let mut nav = state
-                                .nav_controller
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            let g = nav.compute_guidance(
-                                eff_lat,
-                                eff_lng,
-                                eff_heading,
-                                eff_map_id,
-                                fid_str.as_deref(),
-                                eff_is_ug,
-                                pose.state.as_str(),
-                                &eff_floor_name,
-                            );
-                            let nb = nav.nearby_snapshot(eff_lat, eff_lng, eff_map_id, 6);
-                            (g, nb)
-                        };
-                        if guidance.target_is_underground
-                            && let Some(fid) = guidance
-                                .target_floor_id
-                                .as_deref()
-                                .and_then(|s| s.trim().parse::<i32>().ok())
-                                .filter(|&f| f > 0)
-                        {
-                            let tmap_id = guidance
-                                .target
-                                .as_ref()
-                                .map(|t| t.map_id)
-                                .unwrap_or(eff_map_id);
-                            guidance.target_floor_name = state
-                                .localize_floor(
-                                    tmap_id,
-                                    Some(fid),
-                                    &guidance.target_floor_name,
-                                    None,
-                                    true,
-                                    &cur_lang,
-                                )
-                                .short;
-                        }
-                        summary.nav_state = Some(guidance.state.as_str().to_owned());
-
-                        {
-                            let tgt = guidance.target.as_ref();
-                            let snap = json!({
-                                "state": guidance.state.as_str(),
-                                "target_id": tgt.map(|t| t.id.as_str()),
-                                "target_name": tgt.map(|t| state.resolve_pin_display_name(t, &cur_lang)),
-                                "target_category": tgt.map(|t| t.category.as_str()),
-                                "target_lat": tgt.map(|t| t.lat),
-                                "target_lng": tgt.map(|t| t.lng),
-                                "distance_m": guidance.distance_m,
-                                "bearing_deg": guidance.bearing_deg,
-                                "delta_deg": guidance.delta_deg,
-                                "route_mode": guidance.route_mode.as_str(),
-                                "floor_mismatch": guidance.floor_mismatch,
-                                "remaining_count": guidance.remaining_count,
-                                "player": {
-                                    "lat": eff_lat,
-                                    "lng": eff_lng,
-                                    "map_id": eff_map_id,
-                                    "floor_id": eff_floor_id,
-                                    "floor_name": eff_floor_name,
-                                    "is_underground": eff_is_ug,
-                                },
-                                "heading": {
-                                    "view": pose.view_heading,
-                                    "camera": pose.camera_heading,
-                                    "body": pose.body_heading,
-                                    "used": eff_heading,
-                                },
-                                "hud_visible": rt.nav_hud_visible,
-                                "nearby": nearby_snap,
-                            });
-                            *state
-                                .nav_state_snapshot
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = Some(snap);
-                        }
-
-                        let cur_target_id = guidance.target.as_ref().map(|t| t.id.clone());
-                        if cur_target_id != rt.last_nav_target_id {
-                            rt.last_nav_target_id = cur_target_id;
+                        if cur_target_id != rt.last_guide_target_id {
+                            rt.last_guide_target_id = cur_target_id;
                             if emit_ui {
                                 state.ensure_guide(guidance.target.as_ref());
-                                state.broadcast_active_target_state(false);
                             }
                         }
 
@@ -1805,7 +1815,7 @@ pub fn apply_tick_output(
             if emit_ui {
                 state.hide_radar();
             }
-            if cfg_snap.nav_hud_enabled && state.has_active_route_doc() {
+            if state.has_active_route_doc() {
                 let guidance = {
                     let mut nav = state
                         .nav_controller
@@ -1816,26 +1826,36 @@ pub fn apply_tick_output(
                 summary.nav_state = Some(guidance.state.as_str().to_owned());
                 let cur_target_id = guidance.target.as_ref().map(|t| t.id.clone());
                 if cur_target_id != rt.last_nav_target_id {
-                    rt.last_nav_target_id = cur_target_id;
+                    rt.last_nav_target_id = cur_target_id.clone();
                     if emit_ui {
-                        state.ensure_guide(guidance.target.as_ref());
                         state.broadcast_active_target_state(false);
+                        state.push_lan_snapshot(false);
                     }
                 }
-                if emit_ui {
-                    let cur_lang = get_language();
-                    let (sync_label, guide_label, _, _) = state.resolve_nav_hud_labels();
-                    update_nav_hud_if_changed(
-                        state,
-                        &mut rt.nav_hud_visible,
-                        &mut rt.last_hud_sig,
-                        guidance,
-                        game_rect,
-                        &cfg_snap.nav_hud_position,
-                        cur_lang,
-                        sync_label,
-                        guide_label,
-                    );
+                if cfg_snap.nav_hud_enabled {
+                    if cur_target_id != rt.last_guide_target_id {
+                        rt.last_guide_target_id = cur_target_id;
+                        if emit_ui {
+                            state.ensure_guide(guidance.target.as_ref());
+                        }
+                    }
+                    if emit_ui {
+                        let cur_lang = get_language();
+                        let (sync_label, guide_label, _, _) = state.resolve_nav_hud_labels();
+                        update_nav_hud_if_changed(
+                            state,
+                            &mut rt.nav_hud_visible,
+                            &mut rt.last_hud_sig,
+                            guidance,
+                            game_rect,
+                            &cfg_snap.nav_hud_position,
+                            cur_lang,
+                            sync_label,
+                            guide_label,
+                        );
+                    }
+                } else {
+                    rt.hide_nav_hud(state, emit_ui);
                 }
             } else {
                 rt.hide_nav_hud(state, emit_ui);
@@ -4408,5 +4428,207 @@ mod tests {
             &cat_seeded,
         );
         assert_eq!(p_area6_vi["area_name"], "Vực Đá Sâu - Khu Mỏ Ngầm");
+    }
+
+    #[tokio::test]
+    async fn auto_target_updates_when_nav_hud_disabled_on_move_and_teleport() {
+        use gh_core::nav_controller::NavPin;
+        use gh_cv::minimap_tracker::{MinimapMode, MinimapPose, TrackerState, ZoomRegime};
+        use std::io::{Read, Write};
+        use std::net::{SocketAddr, TcpStream};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "gh_auto_target_hud_off_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+
+        let state = crate::state::make_test_state(&tmp);
+        {
+            let mut cfg_w = state.config.write().expect("config lock poisoned");
+            cfg_w.nav_hud_enabled = false;
+            cfg_w.radar_enabled = false;
+        }
+        let port = state.server.start().await.expect("start sync server");
+
+        {
+            let mut nav = state.nav_controller.lock().expect("nav lock poisoned");
+            let mut p_a = NavPin::new("p_a", "Chest A", 0.0, 0.0);
+            p_a.map_id = 2;
+            let mut p_b = NavPin::new("p_b", "Chest B", 0.0, 20.0);
+            p_b.map_id = 2;
+            let mut p_c = NavPin::new("p_c", "Chest C", 0.0, 500.0);
+            p_c.map_id = 2;
+            nav.set_pins(vec![p_a, p_b, p_c], true, None);
+        }
+
+        let poll_nav_target = |start_seq: u64| async move {
+            let mut cur = start_seq;
+            for _ in 0..8 {
+                let (code, ev) = tokio::task::spawn_blocking(move || {
+                    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+                    let mut stream = TcpStream::connect(addr).unwrap();
+                    let req = format!(
+                        "GET /poll?since={cur} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                    );
+                    stream.write_all(req.as_bytes()).unwrap();
+                    stream.flush().unwrap();
+                    let mut raw = Vec::new();
+                    stream.read_to_end(&mut raw).unwrap();
+                    let text = String::from_utf8_lossy(&raw);
+                    let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+                    let code: u16 = head
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let val: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    (code, val)
+                })
+                .await
+                .unwrap();
+                assert_eq!(code, 200);
+                let next_seq = ev["_seq"].as_u64().unwrap_or(cur + 1);
+                if ev["type"] == "NAV_TARGET_UPDATED" {
+                    return (next_seq, ev);
+                }
+                cur = next_seq;
+            }
+            panic!("did not observe NAV_TARGET_UPDATED after seq {start_seq}");
+        };
+
+        let mk_pose = |wx: f64, wy: f64, ts: f64| MinimapPose {
+            state: TrackerState::Tracking,
+            map_id: Some(2),
+            world_x: Some(wx),
+            world_y: Some(wy),
+            lat: Some(wy),
+            lng: Some(wx),
+            confidence: 0.9,
+            timestamp: ts,
+            hdr_clipped: false,
+            is_underground: false,
+            floor_id: None,
+            floor_name: "G".to_owned(),
+            camera_heading: Some(0.0),
+            body_heading: Some(0.0),
+            view_heading: Some(0.0),
+            minimap_mode: MinimapMode::LockDirection,
+            zoom_regime: ZoomRegime::OpenWorld,
+            span_world: 180.0,
+            map_rotation_deg: 0.0,
+            match_method: "hd_sobel".to_owned(),
+            reason: None,
+            paimon_score: 1.0,
+            sift_inliers: 0,
+            zoom_tier: -1,
+            cal_dx_px: 0,
+            cal_dy_px: 0,
+            stationary: false,
+            should_broadcast_web: true,
+        };
+
+        let mut rt = LoopRuntimeState::new();
+        let mut hide_mmap_overlay = || {};
+        let ctx = PostTickContext {
+            game_rect: RectI32 {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            route_needs_mmap: false,
+            overlay_mode: MMapOverlayMode::Off,
+            session_rec_active: false,
+            enable_ui_side_effects: true,
+        };
+        let mut cfg = state.config.read().expect("config lock poisoned").clone();
+        let empty_pins = Arc::new(Vec::new());
+
+        let mut step_at = |rt_arg: &mut LoopRuntimeState, cfg_arg: &AppConfig, wx: f64, ts: f64| {
+            apply_tick_output(
+                &state,
+                rt_arg,
+                cfg_arg,
+                &ctx,
+                TickOutput {
+                    mode: TickMode::Minimap,
+                    full_frame: None,
+                    map_pre_state: None,
+                    step_res: None,
+                    pose: Some(mk_pose(wx, 0.0, ts)),
+                    view: None,
+                    overlay_capture_safe: false,
+                    tick_ts: ts,
+                    session_frame: None,
+                    session_capture_path: None,
+                    active_gamepad_hud: Some(false),
+                },
+                None,
+                &mut hide_mmap_overlay,
+            )
+        };
+
+        let seq0 = state.server.latest_seq();
+        let _ = step_at(&mut rt, &cfg, 0.0, 1.0);
+        {
+            let mut nav = state.nav_controller.lock().expect("nav lock poisoned");
+            assert!(nav.selection_ready());
+            let ov = crate::state::build_radar_route_overlay(&mut nav, 2, &empty_pins);
+            let tgt = ov.target.expect("radar target on tick 1");
+            assert_eq!(tgt.id, "p_a");
+            assert!(!tgt.is_locked);
+        }
+        assert!(!rt.nav_hud_visible());
+        assert!(rt.last_guide_target_id.is_none());
+        let (seq1, ev1) = poll_nav_target(seq0).await;
+        assert_eq!(ev1["target"]["id"], "p_a");
+
+        // Move near p_b -> proximity takeover switches auto-target even with HUD & Radar off.
+        let _ = step_at(&mut rt, &cfg, 19.0, 1.1);
+        {
+            let mut nav = state.nav_controller.lock().expect("nav lock poisoned");
+            let ov = crate::state::build_radar_route_overlay(&mut nav, 2, &empty_pins);
+            let tgt = ov.target.expect("radar target on tick 2");
+            assert_eq!(tgt.id, "p_b");
+            assert!(!tgt.is_locked);
+        }
+        assert!(!rt.nav_hud_visible());
+        assert!(rt.last_guide_target_id.is_none());
+        let (seq2, ev2) = poll_nav_target(seq1).await;
+        assert_eq!(ev2["target"]["id"], "p_b");
+
+        // Teleport far away -> relock_after_jump selects p_c.
+        let _ = step_at(&mut rt, &cfg, 500.0, 1.2);
+        {
+            let mut nav = state.nav_controller.lock().expect("nav lock poisoned");
+            let ov = crate::state::build_radar_route_overlay(&mut nav, 2, &empty_pins);
+            let tgt = ov.target.expect("radar target on tick 3");
+            assert_eq!(tgt.id, "p_c");
+            assert!(!tgt.is_locked);
+        }
+        assert!(!rt.nav_hud_visible());
+        assert!(rt.last_guide_target_id.is_none());
+        let (_seq3, ev3) = poll_nav_target(seq2).await;
+        assert_eq!(ev3["target"]["id"], "p_c");
+
+        // Turning Mini-HUD back ON loads the Spot Card guide for the current target.
+        cfg.nav_hud_enabled = true;
+        let _ = step_at(&mut rt, &cfg, 500.0, 1.3);
+        assert_eq!(rt.last_guide_target_id.as_deref(), Some("p_c"));
+
+        state.server.set_callbacks(None);
+        state.server.stop().await;
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

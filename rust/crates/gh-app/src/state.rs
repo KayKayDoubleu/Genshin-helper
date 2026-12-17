@@ -11,7 +11,7 @@ use crate::mmap_guide::{
 };
 use crate::mmap_view::MMapViewEngine;
 use gh_core::atomic_io::{create_dir_all_no_reparse, ensure_no_reparse_in_path};
-use gh_core::config::{AppConfig, VALID_MMAP_OVERLAY_MODES};
+use gh_core::config::{AppConfig, AudioCue, VALID_MMAP_OVERLAY_MODES};
 use gh_core::frame::RectI32;
 use gh_core::gamepad::{
     GAMEPAD_ACTION_NAMES, GamepadGlyphStyle, format_gamepad_combo_display,
@@ -1427,7 +1427,7 @@ impl AppState {
                 };
                 if cleared {
                     self.nav_flash("hud.flash.unlocked_target", HudPalette::Info, 2.0, &[]);
-                    self.audio.play("info", false);
+                    self.audio.play_cue(AudioCue::Nav, "info", false);
                 }
                 self.broadcast_target_lock_state();
                 self.push_lan_snapshot(false);
@@ -3276,7 +3276,7 @@ impl AppState {
         });
         self.server.broadcast(payload, false, false);
         self.push_lan_snapshot(true);
-        let _ = self.audio.play("info", false);
+        let _ = self.audio.play_cue(AudioCue::MapSync, "info", false);
         self.nav_flash(
             "hud.flash.manual_location_set",
             HudPalette::Info,
@@ -4522,7 +4522,7 @@ impl AppState {
                 2800,
                 rect,
             );
-            self.audio.play("error", false);
+            self.audio.play_cue(AudioCue::Alerts, "error", false);
             return;
         }
 
@@ -4535,7 +4535,7 @@ impl AppState {
                     2500,
                     None,
                 );
-                self.audio.play("warning", false);
+                self.audio.play_cue(AudioCue::Alerts, "warning", false);
             }
             self.server.broadcast(
                 json!({"type": "SYNC_AND_MARK", "detected": false, "native_feedback": native_fb}),
@@ -4564,7 +4564,7 @@ impl AppState {
                     2500,
                     Some(r),
                 );
-                self.audio.play("warning", false);
+                self.audio.play_cue(AudioCue::Alerts, "warning", false);
             }
             self.server.broadcast(
                 json!({"type": "SYNC_AND_MARK", "detected": false, "native_feedback": native_fb}),
@@ -4621,7 +4621,7 @@ impl AppState {
                     2500,
                     Some(r),
                 );
-                self.audio.play("warning", false);
+                self.audio.play_cue(AudioCue::Alerts, "warning", false);
             }
             self.server.broadcast(
                 json!({"type": "SYNC_AND_MARK", "detected": false, "native_feedback": native_fb}),
@@ -4682,7 +4682,7 @@ impl AppState {
         let (title, detail, kind, sound) = diagnostic_toast_content(bundle);
         let rect = self.game_state.lock().unwrap_or_else(|e| e.into_inner()).rect;
         let delivered = self.hud_toast.show_toast(&title, &detail, kind, 3500, rect);
-        let sound_played = self.audio.play(sound, false);
+        let sound_played = self.audio.play_cue(AudioCue::Alerts, sound, false);
         self.record_session_event_with("hud_feedback", || {
             json!({
                 "event_type": "DIAGNOSTIC",
@@ -4927,7 +4927,7 @@ impl AppState {
                 2400,
                 rect,
             );
-            self.audio.play("warning", false);
+            self.audio.play_cue(AudioCue::Alerts, "warning", false);
         }
     }
 
@@ -4949,12 +4949,12 @@ impl AppState {
         };
         let Some(target) = target else {
             self.nav_flash("hud.flash.no_target", HudPalette::Warning, 2.6, &[]);
-            self.audio.play("warning", false);
+            self.audio.play_cue(AudioCue::Alerts, "warning", false);
             return;
         };
         if !ready {
             self.nav_flash("hud.flash.no_target", HudPalette::Warning, 2.6, &[]);
-            self.audio.play("warning", false);
+            self.audio.play_cue(AudioCue::Alerts, "warning", false);
             return;
         }
         if matches!(target.stop_kind.as_deref(), Some("waypoint" | "teleport")) {
@@ -4974,7 +4974,7 @@ impl AppState {
                 2.2,
                 &[("name", &name)],
             );
-            self.audio.play("info", false);
+            self.audio.play_cue(AudioCue::PinMark, "info", false);
             self.persist_active_route_state();
             if !self.sync_active_route_progress_update() {
                 self.push_lan_snapshot(true);
@@ -5058,7 +5058,7 @@ impl AppState {
                 &[("name", &name)],
             );
         }
-        self.audio.play("success", false);
+        self.audio.play_cue(AudioCue::PinMark, "success", false);
         let section_pushed = self.maybe_notify_route_section_completion();
         if !section_pushed {
             self.persist_active_route_state();
@@ -5105,7 +5105,7 @@ impl AppState {
             .unwrap_or(pin_id);
         if action == "collected" && !web_synced {
             self.nav_flash("hud.flash.web_unmark_failed", HudPalette::Warning, 3.5, &[]);
-            self.audio.play("warning", false);
+            self.audio.play_cue(AudioCue::Alerts, "warning", false);
         } else {
             self.nav_flash(
                 "hud.flash.undone",
@@ -5113,7 +5113,7 @@ impl AppState {
                 2.6,
                 &[("name", &display)],
             );
-            self.audio.play("info", false);
+            self.audio.play_cue(AudioCue::PinMark, "info", false);
         }
         if sec_changed {
             let cached_opt = pin_opt.as_ref().and_then(|p| {
@@ -5311,7 +5311,7 @@ impl AppState {
         };
         if cleared {
             self.nav_flash("hud.flash.unlocked_target", HudPalette::Info, 2.2, &[]);
-            self.audio.play("info", false);
+            self.audio.play_cue(AudioCue::Nav, "info", false);
             self.broadcast_target_lock_state();
             self.push_lan_snapshot(true);
             self.broadcast_active_target_state(false);
@@ -5339,7 +5339,7 @@ impl AppState {
                     2.8,
                     &[("name", &name)],
                 );
-                self.audio.play("info", false);
+                self.audio.play_cue(AudioCue::Nav, "info", false);
                 self.broadcast_target_lock_state();
                 self.push_lan_snapshot(true);
                 self.broadcast_active_target_state(false);
@@ -5420,7 +5420,7 @@ impl AppState {
         }
         self.persist_active_route_state();
         self.push_route_state_update(&st);
-        self.audio.play("info", false);
+        self.audio.play_cue(AudioCue::Nav, "info", false);
 
         let msg = t("hud.flash.route_stopped", &[]);
         self.nav_hud.flash(&msg, HudPalette::Info, 2.6);
@@ -5510,7 +5510,7 @@ impl AppState {
                     self.push_route_state_update(st);
                 }
                 self.ensure_guide(next_target.as_ref());
-                self.audio.play("info", false);
+                self.audio.play_cue(AudioCue::Nav, "info", false);
 
                 let sec = format!("S{}/{}", section_index + 1, section_total);
                 let progress = format!("{done}/{total}");
@@ -5832,7 +5832,7 @@ impl AppState {
             1500,
             rect,
         );
-        self.audio.play("info", false);
+        self.audio.play_cue(AudioCue::Nav, "info", false);
     }
 
     /// Reconciles cached `radar_pins` against the authoritative unmarked-pin coverage disc from
@@ -6142,7 +6142,7 @@ impl AppState {
                 self.nav_hud.invalidate_render();
             }
             self.nav_flash("toast.hud_shown", HudPalette::Info, 1.8, &[]);
-            self.audio.play("info", false);
+            self.audio.play_cue(AudioCue::Nav, "info", false);
         } else {
             let rect = self
                 .game_state
@@ -6156,7 +6156,7 @@ impl AppState {
                 1400,
                 rect,
             );
-            self.audio.play("info", false);
+            self.audio.play_cue(AudioCue::Nav, "info", false);
         }
     }
 

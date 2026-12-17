@@ -1,5 +1,6 @@
 //! Synthesized 44.1 kHz PCM WAV headphone-safe audio chimes via `PlaySoundW(SND_MEMORY)` (`src/single_monitor.py`).
 
+use gh_core::config::{AudioCue, AudioCuesConfig};
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::PI;
 use std::sync::{Arc, Condvar, Mutex};
@@ -232,6 +233,7 @@ fn winmm_play_wav_sync(wav_bytes: &[u8]) {
 struct AudioSharedState {
     enabled: bool,
     volume: i32,
+    cues: AudioCuesConfig,
     closed: bool,
     queue: VecDeque<(&'static str, i32)>,
     wav_cache: HashMap<(&'static str, i32), Arc<[u8]>>,
@@ -269,6 +271,7 @@ impl AudioFeedback {
                 state: Mutex::new(AudioSharedState {
                     enabled,
                     volume: clamp_volume(volume),
+                    cues: AudioCuesConfig::default(),
                     closed: false,
                     queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                     wav_cache: HashMap::new(),
@@ -313,6 +316,20 @@ impl AudioFeedback {
         let mut guard = self.inner.state.lock().expect("audio state lock poisoned");
         guard.volume = clamp_volume_f64(volume);
         guard.volume
+    }
+
+    pub fn cues(&self) -> AudioCuesConfig {
+        self.inner
+            .state
+            .lock()
+            .expect("audio state lock poisoned")
+            .cues
+    }
+
+    pub fn set_cues(&self, cues: AudioCuesConfig) -> AudioCuesConfig {
+        let mut guard = self.inner.state.lock().expect("audio state lock poisoned");
+        guard.cues = cues;
+        guard.cues
     }
 
     pub fn has_worker(&self) -> bool {
@@ -385,13 +402,14 @@ impl AudioFeedback {
         }
     }
 
-    pub fn play(&self, kind: &str, force: bool) -> bool {
+    fn play_inner(&self, cue: Option<AudioCue>, kind: &str, force: bool) -> bool {
         let eff_vol = {
             let guard = self.inner.state.lock().expect("audio state lock poisoned");
             if guard.closed {
                 return false;
             }
-            if !force && (!guard.enabled || guard.volume <= 0) {
+            let cue_ok = cue.is_none_or(|c| guard.cues.is_enabled(c));
+            if !force && (!guard.enabled || guard.volume <= 0 || !cue_ok) {
                 return false;
             }
             if force {
@@ -416,6 +434,14 @@ impl AudioFeedback {
         }
         self.inner.cv.notify_one();
         true
+    }
+
+    pub fn play(&self, kind: &str, force: bool) -> bool {
+        self.play_inner(None, kind, force)
+    }
+
+    pub fn play_cue(&self, cue: AudioCue, kind: &str, force: bool) -> bool {
+        self.play_inner(Some(cue), kind, force)
     }
 
     pub fn play_success(&self) -> bool {
@@ -676,5 +702,46 @@ mod tests {
         let cache_len = audio2.inner.state.lock().unwrap().wav_cache.len();
         assert!(cache_len <= MAX_WAV_CACHE_ENTRIES);
         assert!(cache_len < 35);
+    }
+
+    #[test]
+    fn play_cue_respects_per_category_mutes_and_force_override() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_cb = Arc::clone(&count);
+        let audio = AudioFeedback::with_sink(
+            true,
+            50,
+            Arc::new(move |_| {
+                count_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        audio.set_cues(AudioCuesConfig {
+            map_sync: false,
+            pin_mark: true,
+            nav: true,
+            alerts: true,
+        });
+        assert!(!audio.cues().map_sync);
+
+        // Muted cue is skipped without waking worker, while enabled cue still plays.
+        assert!(!audio.play_cue(AudioCue::MapSync, "info", false));
+        assert!(!audio.has_worker());
+        assert!(audio.play_cue(AudioCue::PinMark, "success", false));
+        assert!(audio.has_worker());
+
+        // Master mute suppresses enabled cues too.
+        audio.set_enabled(false);
+        assert!(!audio.play_cue(AudioCue::PinMark, "success", false));
+
+        // Force overrides both master mute and per-cue mute.
+        assert!(audio.play_cue(AudioCue::MapSync, "info", true));
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while count.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        audio.close();
     }
 }

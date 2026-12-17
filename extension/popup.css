@@ -1270,6 +1270,81 @@ a:focus-visible,
   flex-shrink: 0;
 }
 
+.t3-audio-cues {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding-top: 1px;
+  transition: opacity 150ms ease;
+}
+
+.t3-audio-cues.is-muted {
+  opacity: 0.46;
+}
+
+.audio-cue-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  min-width: 0;
+  border-radius: 6px;
+  border: 1px solid var(--obs-border);
+  background: var(--obs-surface-inset);
+  color: var(--obs-ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.audio-cue-chip:hover:not(:disabled) {
+  background: var(--obs-surface-hover);
+  border-color: var(--obs-border-strong);
+  color: var(--obs-ink);
+}
+
+.audio-cue-chip.is-active {
+  background: var(--obs-brass-tint);
+  border-color: var(--obs-border-strong);
+  color: var(--obs-ink);
+  font-weight: 600;
+}
+
+.audio-cue-gem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--obs-ink-muted);
+}
+
+.audio-cue-chip .cue-gem-fill {
+  display: none;
+}
+
+.audio-cue-chip.is-active .cue-gem-hollow {
+  display: none;
+}
+
+.audio-cue-chip.is-active .cue-gem-fill {
+  display: block;
+}
+
+.audio-cue-chip.is-active .audio-cue-gem {
+  color: var(--obs-brass-soft);
+}
+
+.audio-cue-chip .btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Capsule Buttons & Strict Even-Parity Circular Discs */
 .pill-btn {
   appearance: none;

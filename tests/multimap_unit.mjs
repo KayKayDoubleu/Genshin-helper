@@ -487,6 +487,7 @@ function runSuite() {
       GH_CMD_EXPORT_PINS: ['not_needed', 'cross-map export reads HoYoLAB marks; the app sends it to the HoYoLAB tab only'],
       HOTKEY_UPDATED: ['not_needed', 'provider pages show no hotkey labels'],
       SINGLE_MONITOR_UPDATED: ['not_needed', 'deprecated; the HoYoLAB handler is a no-op too'],
+      AUDIO_UPDATED: ['not_needed', 'provider pages play no WebAudio chimes (only page_main.js uses playBeep)'],
     };
     const pageSrc = readFileSync(join(ROOT, 'extension', 'page_main.js'), 'utf8');
     const provSrc = readFileSync(join(ROOT, 'extension', 'provider_runtime.js'), 'utf8');

@@ -779,6 +779,9 @@ function syncStatusCacheFromEvent(data) {
     else if (typeof data.enabled === 'boolean') next.audio_enabled = data.enabled;
     if (typeof data.audio_volume === 'number') next.audio_volume = data.audio_volume;
     else if (typeof data.volume === 'number') next.audio_volume = data.volume;
+    if (data.audio_cues && typeof data.audio_cues === 'object') {
+      next.audio_cues = { ...(next.audio_cues || {}), ...data.audio_cues };
+    }
     lastStatus = next;
   } else if (data.type === 'UIPI_STATUS_UPDATED') {
     const mismatch = typeof data.uipi_mismatch === 'boolean'
@@ -1014,6 +1017,9 @@ function syncStatusCacheFromApi(path, ok, data) {
     const next = { ...(lastStatus || {}) };
     if (typeof data.audio_enabled === 'boolean') next.audio_enabled = data.audio_enabled;
     if (typeof data.audio_volume === 'number') next.audio_volume = data.audio_volume;
+    if (data.audio_cues && typeof data.audio_cues === 'object') {
+      next.audio_cues = { ...(next.audio_cues || {}), ...data.audio_cues };
+    }
     lastStatus = next;
   } else if (path.startsWith('/lan_companion')) {
     const info = (data.info && typeof data.info === 'object') ? data.info : data;
