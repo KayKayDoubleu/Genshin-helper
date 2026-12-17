@@ -548,8 +548,6 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> LruMap<K, V> {
 /// HoYoLAB/HoYoVerse CDN via `RadarAssetSource::get_marker_ui_asset_or_request`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MarkerUiKind {
-    BgNormal,
-    BgSelected,
     SelectedFrame,
     UndergroundMark,
     UndergroundMarkSelected,
@@ -562,8 +560,6 @@ enum MarkerUiKind {
 
 impl MarkerUiKind {
     const ALL: &'static [MarkerUiKind] = &[
-        Self::BgNormal,
-        Self::BgSelected,
         Self::SelectedFrame,
         Self::UndergroundMark,
         Self::UndergroundMarkSelected,
@@ -576,8 +572,6 @@ impl MarkerUiKind {
 
     const fn key(self) -> &'static str {
         match self {
-            Self::BgNormal => "marker_bg_normal",
-            Self::BgSelected => "marker_bg_selected",
             Self::SelectedFrame => "marker_selected_frame",
             Self::UndergroundMark => "marker_ug_mark",
             Self::UndergroundMarkSelected => "marker_ug_mark_selected",
@@ -1912,7 +1906,7 @@ impl RadarUiState {
                     draw_target_beacon_ring(
                         &mut pm,
                         dw.sx,
-                        dw.sy - 19.85 * hi_scale,
+                        dw.sy,
                         16.5,
                         dw.accent,
                         self.clip_mask.as_ref(),
@@ -1992,7 +1986,7 @@ impl RadarUiState {
                 draw_target_beacon_ring(
                     &mut pm,
                     sx,
-                    sy - 19.85 * scale,
+                    sy,
                     17.5,
                     target_accent,
                     self.clip_mask.as_ref(),
@@ -2001,7 +1995,7 @@ impl RadarUiState {
                 draw_target_beacon_ring(
                     &mut pm,
                     sx,
-                    sy - 19.85 * scale,
+                    sy,
                     17.5,
                     LOCKED_TARGET_GOLD,
                     self.clip_mask.as_ref(),
@@ -3144,10 +3138,9 @@ fn draw_scaled_sprite(
     pm.draw_pixmap(0, 0, sprite.as_ref(), &paint, tf, mask);
 }
 
-/// Renders a map marker (collectible pin or waypoint) using HoYoLAB Interactive Map's exact
-/// official `ciLayer._drawImage` assets, bottom-tip anchor `(sx, sy)`, and layer stack:
-/// `SelectedFrame` -> `BgNormal/BgSelected` -> circular category icon -> `UndergroundMark` /
-/// `WaterholeMark` (`icon_sign`) -> `ZLevelUpper/Middle/Lower` (`z_level`).
+/// Renders a Live Radar marker directly centered at the true world coordinate `(sx, sy)` as a
+/// circular medallion (`SelectedFrame` -> circular medallion -> circular category icon ->
+/// `UndergroundMark` / `WaterholeMark` -> `ZLevelUpper/Middle/Lower`), avoiding teardrop north-offset illusions.
 /// Draws the 4 Amber-Gold corner brackets around a locked pin head, mirroring Web Map's
 /// `.gh-target-reticle-wrap.is-locked` geometry (`viewBox 0 0 60 60`).
 fn draw_locked_corner_reticle(
@@ -3459,53 +3452,6 @@ fn draw_floor_vertical_badge(
     }
 }
 
-/// Draws a crisp ground-anchor pinpoint dot right at `(sx, sy)` (exact world coordinate / bottom
-/// tip of the teardrop marker) so head elevation (`head_cy = sy - 19.85 * u`) never causes visual
-/// distance ambiguity.
-fn draw_ground_anchor_pinpoint(
-    pm: &mut Pixmap,
-    sx: f32,
-    sy: f32,
-    u: f32,
-    is_locked: bool,
-    opacity: f32,
-    mask: Option<&Mask>,
-) {
-    let halo_r = (4.0 * u).max(2.6);
-    if let Some(halo) = PathBuilder::from_circle(sx, sy, halo_r) {
-        let mut p = Paint {
-            anti_alias: true,
-            ..Default::default()
-        };
-        p.set_color_rgba8(10, 14, 24, (220.0 * opacity).round() as u8);
-        pm.fill_path(&halo, &p, FillRule::Winding, Transform::identity(), mask);
-    }
-
-    let core_r = (2.4 * u).max(1.6);
-    if let Some(core) = PathBuilder::from_circle(sx, sy, core_r) {
-        let mut p = Paint {
-            anti_alias: true,
-            ..Default::default()
-        };
-        if is_locked {
-            p.set_color_rgba8(252, 211, 77, (250.0 * opacity).round() as u8);
-        } else {
-            p.set_color_rgba8(90, 240, 255, (245.0 * opacity).round() as u8);
-        }
-        pm.fill_path(&core, &p, FillRule::Winding, Transform::identity(), mask);
-    }
-
-    let speck_r = (1.05 * u).max(0.8);
-    if let Some(speck) = PathBuilder::from_circle(sx, sy, speck_r) {
-        let mut p = Paint {
-            anti_alias: true,
-            ..Default::default()
-        };
-        p.set_color_rgba8(255, 255, 255, (245.0 * opacity).round() as u8);
-        pm.fill_path(&speck, &p, FillRule::Winding, Transform::identity(), mask);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_hoyolab_marker(
     pm: &mut Pixmap,
@@ -3522,7 +3468,7 @@ fn draw_hoyolab_marker(
     opacity: f32,
     mask: Option<&Mask>,
 ) {
-    let head_cy = sy - 19.85 * u;
+    let head_cy = sy;
 
     // 1. Selected frame: Amber-Gold halo when locked (reticle + crown added after pin layers),
     //    or official HoYoLAB white corner brackets when unlocked (auto-closest).
@@ -3547,27 +3493,26 @@ fn draw_hoyolab_marker(
         }
     }
 
-    // 2. Official HoYoLAB pin backdrop sprite (normal vs selected).
-    let bg_kind = if is_selected {
-        MarkerUiKind::BgSelected
-    } else {
-        MarkerUiKind::BgNormal
-    };
-    if let Some(bg) = ui_sprites.get(&bg_kind).or_else(|| ui_sprites.get(&MarkerUiKind::BgNormal)) {
-        draw_scaled_sprite(
-            pm,
-            bg,
-            [sx - 21.0 * u, sy - 40.0 * u, 42.0 * u, 45.0 * u],
-            opacity,
-            mask,
-        );
-    } else if let Some(circle) = PathBuilder::from_circle(sx, head_cy, 15.2 * u) {
-        // Brief loading placeholder before official `ui_marker_bg_normal.img` finishes caching.
+    // 2. Center-anchored Teyvat circular medallion directly at world coordinate `(sx, sy)` so
+    //    teardrop elevation cannot introduce north/south visual distance distortion on Radar.
+    if let Some(shadow) = PathBuilder::from_circle(sx, head_cy, 15.8 * u) {
+        let mut shadow_p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        shadow_p.set_color_rgba8(10, 14, 24, (195.0 * opacity).round() as u8);
+        pm.fill_path(&shadow, &shadow_p, FillRule::Winding, Transform::identity(), mask);
+    }
+    if let Some(circle) = PathBuilder::from_circle(sx, head_cy, 14.5 * u) {
         let mut fill_p = Paint {
             anti_alias: true,
             ..Default::default()
         };
-        fill_p.set_color_rgba8(44, 51, 66, (232.0 * opacity).round() as u8);
+        if is_selected {
+            fill_p.set_color_rgba8(26, 33, 48, (242.0 * opacity).round() as u8);
+        } else {
+            fill_p.set_color_rgba8(36, 43, 58, (235.0 * opacity).round() as u8);
+        }
         pm.fill_path(&circle, &fill_p, FillRule::Winding, Transform::identity(), mask);
 
         let mut rim_p = Paint {
@@ -3575,14 +3520,14 @@ fn draw_hoyolab_marker(
             ..Default::default()
         };
         if is_selected && is_locked {
-            rim_p.set_color_rgba8(252, 211, 77, (245.0 * opacity).round() as u8);
+            rim_p.set_color_rgba8(252, 211, 77, (250.0 * opacity).round() as u8);
         } else if is_selected {
-            rim_p.set_color_rgba8(90, 240, 255, (235.0 * opacity).round() as u8);
+            rim_p.set_color_rgba8(244, 239, 232, (245.0 * opacity).round() as u8);
         } else {
-            rim_p.set_color_rgba8(204, 184, 140, (225.0 * opacity).round() as u8);
+            rim_p.set_color_rgba8(204, 184, 140, (220.0 * opacity).round() as u8);
         }
         let st = Stroke {
-            width: (2.2 * u).max(1.2),
+            width: (2.0 * u).max(1.2),
             ..Stroke::default()
         };
         pm.stroke_path(&circle, &rim_p, &st, Transform::identity(), mask);
@@ -3591,7 +3536,7 @@ fn draw_hoyolab_marker(
     // 3. Official circular-clipped category / waypoint icon dead-center inside pin head
     //    (or a crisp 4-point star/diamond fallback glyph when the icon is loading or unavailable).
     if let Some(icon) = icon_pm {
-        let sz = 28.4 * u;
+        let sz = 25.6 * u;
         draw_scaled_sprite(
             pm,
             icon,
@@ -3648,7 +3593,7 @@ fn draw_hoyolab_marker(
         draw_scaled_sprite(
             pm,
             sub_sp,
-            [sx + 6.5 * u, sy - 20.0 * u, 14.0 * u, 14.0 * u],
+            [sx + 5.5 * u, head_cy + 2.0 * u, 13.0 * u, 13.0 * u],
             opacity,
             mask,
         );
@@ -3667,7 +3612,7 @@ fn draw_hoyolab_marker(
         draw_scaled_sprite(
             pm,
             z_sp,
-            [sx - 19.0 * u, sy - 35.0 * u, 9.0 * u, 25.0 * u],
+            [sx - 19.5 * u, head_cy - 12.5 * u, 9.0 * u, 25.0 * u],
             opacity,
             mask,
         );
@@ -3690,12 +3635,6 @@ fn draw_hoyolab_marker(
             opacity,
             mask,
         );
-    }
-
-    // 8. Ground-anchor pinpoint dot at the exact world coordinate `(sx, sy)` of the active target
-    //    so teardrop head elevation (`head_cy = sy - 19.85 * u`) does not create distance ambiguity.
-    if is_selected {
-        draw_ground_anchor_pinpoint(pm, sx, sy, u, is_locked, opacity, mask);
     }
 }
 
@@ -5206,7 +5145,7 @@ mod tests {
         draw_hoyolab_marker(
             &mut pm_plain,
             32.0,
-            52.0,
+            32.0,
             1.0,
             None,
             &empty_sprites,
@@ -5218,8 +5157,8 @@ mod tests {
             1.0,
             None,
         );
-        // Sample the center pixel of the pin head (32, 52 - 20 = 32):
-        // The blank dark placeholder fill is RGBA(44, 51, 66, 232); a fallback glyph must be brighter.
+        // Sample the center pixel (32, 32) directly on the world anchor:
+        // The dark medallion fill is RGBA(36, 43, 58, 235); a fallback glyph must be brighter.
         let idx = (32 * 64 + 32) * 4;
         let center_px = &pm_plain.data()[idx..idx + 4];
         let luma = (center_px[0] as u32 + center_px[1] as u32 + center_px[2] as u32) / 3;
@@ -5264,8 +5203,8 @@ mod tests {
         }
         sprites.insert(MarkerUiKind::SelectedFrame, Arc::clone(&white_sprite));
 
-        let (sx, sy, u) = (48.0f32, 68.0f32, 1.0f32);
-        let head_cy = sy - 19.85 * u;
+        let (sx, sy, u) = (48.0f32, 48.0f32, 1.0f32);
+        let head_cy = sy;
 
         let mut pm_auto = Pixmap::new(96, 96).unwrap();
         draw_hoyolab_marker(
@@ -5435,8 +5374,8 @@ mod tests {
         );
         let box_x0 = (tx - 26.0).floor() as i32;
         let box_x1 = (tx + 26.0).ceil() as i32;
-        let box_y0 = (ty - 46.0).floor() as i32;
-        let box_y1 = (ty + 6.0).ceil() as i32;
+        let box_y0 = (ty - 28.0).floor() as i32;
+        let box_y1 = (ty + 28.0).ceil() as i32;
         let scene_auto_gold = count_gold(&rgba_auto, w as i32, h as i32, box_x0, box_x1, box_y0, box_y1);
         let scene_locked_gold =
             count_gold(rgba_locked, w as i32, h as i32, box_x0, box_x1, box_y0, box_y1);
@@ -5772,8 +5711,8 @@ mod tests {
         );
         let tr_x0 = (px_x + 2.0).floor() as i32;
         let tr_x1 = (px_x + 22.0).ceil() as i32;
-        let tr_y0 = (px_y - 36.0).floor() as i32;
-        let tr_y1 = (px_y - 12.0).ceil() as i32;
+        let tr_y0 = (px_y - 22.0).floor() as i32;
+        let tr_y1 = (px_y + 2.0).ceil() as i32;
 
         let above_emerald = count_color(&rgba_above, is_emerald, tr_x0, tr_x1, tr_y0, tr_y1);
         let same_emerald = count_color(&rgba_same, is_emerald, tr_x0, tr_x1, tr_y0, tr_y1);
@@ -5789,8 +5728,8 @@ mod tests {
             is_gold,
             (px_x - 8.0).floor() as i32,
             (px_x + 8.0).ceil() as i32,
-            (px_y - 42.0).floor() as i32,
-            (px_y - 24.0).ceil() as i32,
+            (px_y - 26.0).floor() as i32,
+            (px_y - 8.0).ceil() as i32,
         );
         let locked_coral = count_color(&rgba_locked_below, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);
         assert!(crown_gold >= 12, "expected gold padlock crown at top-center, got {crown_gold}");
@@ -5798,9 +5737,9 @@ mod tests {
     }
 
     #[test]
-    fn selected_marker_draws_ground_anchor_pinpoint_at_bottom_tip() {
+    fn marker_is_centered_directly_on_world_anchor_without_teardrop_north_offset() {
         let sprites = HashMap::new();
-        let (sx, sy, u) = (48.0f32, 68.0f32, 1.0f32);
+        let (sx, sy, u) = (48.0f32, 48.0f32, 1.0f32);
 
         let mut pm_unselected = Pixmap::new(96, 96).unwrap();
         draw_hoyolab_marker(
@@ -5818,8 +5757,40 @@ mod tests {
             1.0,
             None,
         );
-        let tip_idx = ((68 * 96 + 48) * 4) as usize;
-        assert_eq!(pm_unselected.data()[tip_idx + 3], 0);
+        let data_u = pm_unselected.data();
+        let mut north_opaque = 0usize;
+        let mut south_opaque = 0usize;
+        for y in 32..=47 {
+            for x in 0..96 {
+                let i = ((y * 96 + x) * 4) as usize;
+                if data_u[i + 3] > 0 {
+                    north_opaque += 1;
+                }
+            }
+        }
+        for y in 48..=63 {
+            for x in 0..96 {
+                let i = ((y * 96 + x) * 4) as usize;
+                if data_u[i + 3] > 0 {
+                    south_opaque += 1;
+                }
+            }
+        }
+        assert!(north_opaque > 200 && south_opaque > 200);
+        assert!(
+            north_opaque.abs_diff(south_opaque) <= 16,
+            "marker must be vertically symmetric around y=48 (north={north_opaque}, south={south_opaque})"
+        );
+        let elevated_top_opaque = (0..24)
+            .flat_map(|y| (0..96).map(move |x| (y * 96 + x) * 4))
+            .filter(|&i| data_u[i + 3] > 0)
+            .count();
+        assert_eq!(
+            elevated_top_opaque, 0,
+            "unselected center-anchored marker must have zero pixels in elevated teardrop band y<24"
+        );
+
+        let is_vivid_gold = |px: &[u8]| px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200;
 
         let mut pm_auto = Pixmap::new(96, 96).unwrap();
         draw_hoyolab_marker(
@@ -5837,24 +5808,14 @@ mod tests {
             1.0,
             None,
         );
-        let auto_data = pm_auto.data();
-        assert!(auto_data[tip_idx + 3] > 200);
-        let mut auto_cyan = 0usize;
-        let mut auto_gold = 0usize;
-        for y in 66..=70 {
-            for x in 46..=50 {
-                let i = ((y * 96 + x) * 4) as usize;
-                let px = &auto_data[i..i + 4];
-                if px[2] > 180 && px[1] > 180 && px[3] > 200 {
-                    auto_cyan += 1;
-                }
-                if px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200 {
-                    auto_gold += 1;
-                }
-            }
-        }
-        assert!(auto_cyan >= 4, "expected cyan pinpoint on unlocked target, got {auto_cyan}");
-        assert_eq!(auto_gold, 0, "unlocked pinpoint must not emit vivid gold pixels");
+        let auto_gold = pm_auto
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| is_vivid_gold(*px))
+            .count();
+        assert_eq!(auto_gold, 0, "unlocked selected marker must emit 0 vivid gold pixels");
 
         let mut pm_locked = Pixmap::new(96, 96).unwrap();
         draw_hoyolab_marker(
@@ -5872,17 +5833,16 @@ mod tests {
             1.0,
             None,
         );
-        let locked_data = pm_locked.data();
-        let mut locked_gold = 0usize;
-        for y in 66..=70 {
-            for x in 46..=50 {
-                let i = ((y * 96 + x) * 4) as usize;
-                let px = &locked_data[i..i + 4];
-                if px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200 {
-                    locked_gold += 1;
-                }
-            }
-        }
-        assert!(locked_gold >= 4, "expected vivid gold pinpoint on locked target, got {locked_gold}");
+        let locked_gold = pm_locked
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| is_vivid_gold(*px))
+            .count();
+        assert!(
+            locked_gold >= 30,
+            "locked selected marker must emit vivid gold reticle/crown pixels, got {locked_gold}"
+        );
     }
 }
