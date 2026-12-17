@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Genshin Helper — Bách khoa toàn thư &amp; Hướng dẫn sử dụng</title>
-  <meta name="description" content="Hướng dẫn chi tiết cài đặt, Mini-HUD, Live Radar 60 fps, Tuyến đường Route và Đồng bộ tiến trình đa bản đồ (HoYoLAB, AppSample, Kongying Tavern).">
+  <meta name="description" content="Hướng dẫn chi tiết cài đặt, Control Center &amp; âm báo từng sự kiện, Mini-HUD, Live Radar căn tâm 60 fps, Trung tâm Tuyến Route, Đồng bộ liên bản đồ và Nhập Cầu Nguyện Paimon.moe 1 chạm.">
   <link rel="icon" type="image/png" href="media/guide/icon128.png">
   <style>
     :root {
@@ -997,7 +997,7 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
         </svg>
-        <input id="guide-search" class="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Tìm nhanh (Radar, Alt+F, Kongying...)">
+        <input id="guide-search" class="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Tìm nhanh (Radar, Alt+F, Paimon.moe, tắt âm...)">
       </div>
 
       <div class="topbar-actions">
@@ -1032,14 +1032,15 @@
         <div class="toc-heading" data-i18n="toc.heading">Mục lục Bách khoa</div>
         <ul class="toc-list">
           <li><a class="toc-link is-active" href="#sec-install"><span class="toc-num">1</span><span data-i18n="toc.s1">Cài đặt &amp; Kết nối đầu</span></a></li>
-          <li><a class="toc-link" href="#sec-popup"><span class="toc-num">2</span><span data-i18n="toc.s2">Control Center Popup</span></a></li>
-          <li><a class="toc-link" href="#sec-sync"><span class="toc-num">3</span><span data-i18n="toc.s3">Đồng bộ 360° &amp; Tầng</span></a></li>
+          <li><a class="toc-link" href="#sec-popup"><span class="toc-num">2</span><span data-i18n="toc.s2">Control Center &amp; Âm báo</span></a></li>
+          <li><a class="toc-link" href="#sec-sync"><span class="toc-num">3</span><span data-i18n="toc.s3">Đồng bộ 360° &amp; Sub-Map</span></a></li>
           <li><a class="toc-link" href="#sec-hud-radar"><span class="toc-num">4</span><span data-i18n="toc.s4">Mini-HUD &amp; Live Radar</span></a></li>
           <li><a class="toc-link" href="#sec-underground"><span class="toc-num">5</span><span data-i18n="toc.s5">Hang động &amp; Khóa tầng</span></a></li>
-          <li><a class="toc-link" href="#sec-routes"><span class="toc-num">6</span><span data-i18n="toc.s6">Tuyến Route &amp; Alt+F</span></a></li>
+          <li><a class="toc-link" href="#sec-routes"><span class="toc-num">6</span><span data-i18n="toc.s6">Trung tâm Route &amp; Alt+F</span></a></li>
           <li><a class="toc-link" href="#sec-crossmap"><span class="toc-num">7</span><span data-i18n="toc.s7">Đồng bộ liên Bản đồ</span></a></li>
-          <li><a class="toc-link" href="#sec-hotkeys"><span class="toc-num">8</span><span data-i18n="toc.s8">16 Phím tắt &amp; Tay cầm</span></a></li>
-          <li><a class="toc-link" href="#sec-lan-diag"><span class="toc-num">9</span><span data-i18n="toc.s9">LAN Mobile &amp; Báo lỗi</span></a></li>
+          <li><a class="toc-link" href="#sec-wish"><span class="toc-num">8</span><span data-i18n="toc.s_wish">Cầu nguyện Paimon.moe</span></a></li>
+          <li><a class="toc-link" href="#sec-hotkeys"><span class="toc-num">9</span><span data-i18n="toc.s8">16 Phím tắt &amp; Tay cầm</span></a></li>
+          <li><a class="toc-link" href="#sec-lan-diag"><span class="toc-num">10</span><span data-i18n="toc.s9">LAN Mobile &amp; Báo lỗi</span></a></li>
         </ul>
       </nav>
 
@@ -1056,7 +1057,7 @@
       <section class="hero">
         <div class="hero-eyebrow" data-i18n="hero.eyebrow">HoYoLAB · Kongying Tavern · AppSample — An toàn tài khoản 100%</div>
         <h1 data-i18n="hero.title">Bách khoa toàn thư Genshin Helper</h1>
-        <p data-i18n="hero.desc">Hướng dẫn trực quan từng tính năng từ A–Z: cài đặt lần đầu, bám Minimap 360° không đụng bộ nhớ game, Live Radar phóng cận, chạy Tuyến đường mượt ngay cả khi tắt filter, và đồng bộ toàn bộ ghim giữa HoYoLAB, AppSample &amp; Kongying Tavern.</p>
+        <p data-i18n="hero.desc">Hướng dẫn trực quan từng tính năng từ A–Z: cài đặt lần đầu, bám Minimap 360° &amp; Sub-Map, Live Radar căn tâm, Trung tâm Tuyến Route kèm ảnh hướng dẫn, Đồng bộ 6 chiều giữa HoYoLAB / AppSample / Kongying, Nhập Cầu Nguyện Paimon.moe 1 chạm và bật/tắt riêng từng âm báo.</p>
         <div class="hero-cta-row">
           <a class="btn-pill btn-pill--gold" href="https://github.com/tuanminh26596/Genshin-helper/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="hero.dl_btn">Tải bộ cài mới nhất (GitHub Releases)</a>
           <a class="btn-pill" href="#sec-crossmap" data-i18n="hero.crossmap_btn">Xem cách đồng bộ tiến trình liên Map</a>
@@ -1067,22 +1068,27 @@
       <div id="search-empty" class="search-empty" hidden data-i18n="search.empty">Không tìm thấy mục nào khớp từ khóa. Hãy thử xóa bộ lọc tìm kiếm.</div>
 
       <!-- 1. INSTALL -->
-      <section id="sec-install" class="chapter" data-search="cài đặt setup install chrome edge brave firefox xpi borderless admin uipi đường dẫn thư mục extension">
+      <section id="sec-install" class="chapter" data-search="cài đặt setup install chrome edge brave firefox xpi borderless admin uipi đường dẫn thư mục extension genshinhelper.exe bật on active khay hệ thống tray khởi chạy vào game">
         <div class="chapter-head"><span class="chapter-badge">1</span><h2 data-i18n="s1.title">Cài đặt &amp; Kết nối lần đầu (30 giây)</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-install" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <p class="chapter-lead" data-i18n="s1.lead">Genshin Helper gồm 2 thành phần chạy đồng bộ: <b>Desktop App</b> khay hệ thống (~9.0 MB, thuần Rust, không cần Python) và <b>Browser Extension</b> gắn lên trình duyệt.</p>
+        <div class="where-bar" data-i18n="s1.flow"><span class="where-label">🚀 Lộ trình từ cài → vào game:</span> <span class="where-step">1. Cài Setup (.exe)</span> → <span class="where-step">2. Nạp &amp; ghim Extension</span> → <span class="where-step where-step--cta">3. Mở GenshinHelper.exe &amp; Bật ON (Active)</span> → <span class="where-step">4. Mở Web Map &amp; vào game nhấn M</span></div>
         <div class="callout" data-i18n="s1.install_path_note"><b>💡 Nhắc quan trọng khi cài Desktop App:</b> Tải <code>GenshinHelper-Setup-*.exe</code> từ GitHub Releases và chạy bằng quyền <b>Administrator</b> (tránh Windows UIPI chặn phím tắt &amp; HUD). Trong lúc bấm Next hãy <b>nhớ đường dẫn thư mục cài</b> (mặc định <code>C:\Program Files\Genshin Helper</code>) — vì <b>thư mục <code>extension</code> nằm SẴN ngay bên trong đó</b>, bạn <u>không</u> cần tải thêm file Chrome nào khác! Lần mở đầu app tự tải ~15 MB dữ liệu bản đồ công khai.</div>
-        <div class="grid-3">
+        <div class="grid-2">
           <div class="info-box">
             <h3 data-i18n="s1.b1_t">Bước 1 — Cài Desktop App</h3>
-            <p data-i18n="s1.b1_p">Chạy <code>GenshinHelper-Setup-*.exe</code> với quyền <b>Administrator</b> → nhớ thư mục đích (VD: <code>C:\Program Files\Genshin Helper</code>) → đợi biểu tượng Paimon xanh xuất hiện ở khay góc phải.</p>
+            <p data-i18n="s1.b1_p">Chạy <code>GenshinHelper-Setup-*.exe</code> với quyền <b>Administrator</b> → nhớ thư mục cài (mặc định <code>C:\Program Files\Genshin Helper</code>) nơi chứa sẵn thư mục <code>extension</code>.</p>
           </div>
           <div class="info-box">
-            <h3 data-i18n="s1.b_ext_t">Bước 2 — Nạp Extension</h3>
-            <p data-i18n="s1.b_ext_p"><b>Chrome / Edge / Brave:</b> mở trang tiện ích → bật <b>Developer mode</b> → <b>Load unpacked</b> → chọn đúng thư mục <code>extension</code> trong thư mục cài.<br><b>Firefox 140+:</b> tải file <code>GenshinHelper-Firefox-*.xpi</code> từ Releases → kéo thả thẳng vào <code>about:addons</code> → bấm <b>Thêm</b>.</p>
+            <h3 data-i18n="s1.b_ext_t">Bước 2 — Nạp &amp; ghim Extension</h3>
+            <p data-i18n="s1.b_ext_p"><b>Chrome / Edge / Brave:</b> mở trang tiện ích → bật <b>Developer mode</b> → <b>Load unpacked</b> → chọn đúng thư mục <code>extension</code> trong thư mục cài, rồi bấm biểu tượng mảnh ghép để <b>ghim Genshin Helper</b> lên thanh trình duyệt.<br><b>Firefox 140+:</b> tải file <code>GenshinHelper-Firefox-*.xpi</code> từ Releases → kéo thả thẳng vào <code>about:addons</code> → bấm <b>Thêm</b>.</p>
           </div>
           <div class="info-box">
-            <h3 data-i18n="s1.b2_t">Bước 3 — Borderless &amp; Mở Map</h3>
-            <p data-i18n="s1.b2_p">Đặt Genshin ở <b>Cửa sổ Không viền (Borderless)</b> (hoặc bấm <b>Mở Borderless</b> trong Tab Công cụ) để HUD/Radar nổi lên mượt mà. Mở nhanh Web Map bằng danh sách chọn ngay đầu Popup.</p>
+            <h3 data-i18n="s1.b_on_t">Bước 3 — Mở GenshinHelper.exe &amp; Bật ON (Active)</h3>
+            <p data-i18n="s1.b_on_p">Mở <code>GenshinHelper.exe</code> (Desktop / Start Menu, quyền <b>Administrator</b> — app chạy gọn ở <b>khay hệ thống góc dưới-phải <code>^</code></b>, <u>không có cửa sổ chính</u>). Bấm icon Extension đã ghim trên trình duyệt, bấm nút <b>BẬT (ON)</b> nếu đang ở <code>Nghỉ 0%</code> / <code>Offline</code> và xác nhận chấm xanh <b>Active</b> sáng lên trước khi vào game.</p>
+          </div>
+          <div class="info-box">
+            <h3 data-i18n="s1.b2_t">Bước 4 — Mở Web Map &amp; vào game nhấn M</h3>
+            <p data-i18n="s1.b2_p">Ngay trong Popup, chọn nguồn Map (HoYoLAB / AppSample / Kongying) → bấm <b>Mở Map</b> (bấm <code>F5</code> nếu tab mở sẵn) → đặt Genshin ở <b>Cửa sổ Không viền (Borderless)</b> (hoặc bấm <b>Mở Borderless</b> trong Tab Công cụ) → vào game nhấn <kbd>M</kbd> một lần để chốt vị trí đầu tiên.</p>
           </div>
         </div>
         <div id="sec-install-ext" data-anchor-box class="info-box" style="margin-top:12px;">
@@ -1116,7 +1122,7 @@
           </div>
           <figcaption><span data-i18n="s1.fig_cap">Video thao tác trọn vẹn: Xem thư mục cài đặt chứa "extension" → Copy → Ctrl+V vào trình duyệt → chọn thư mục extension → Ghim &amp; cài file .xpi trên Firefox.</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
         </figure>
-        <div class="callout callout--green" data-i18n="s1.tip">Sau khi cài xong, ghim icon Genshin Helper lên thanh trình duyệt, mở HoYoLAB / Kongying / AppSample (F5 nếu tab mở sẵn) và vào game nhấn <b>M</b> một lần để khớp vị trí đầu tiên.</div>
+        <div class="callout callout--green" data-i18n="s1.tip"><b>Chu trình mỗi lần chơi:</b> mở <code>GenshinHelper.exe</code> và kiểm tra nút nguồn trong Popup đang ở trạng thái <b>BẬT / Active</b> → mở tab Web Map (bấm <code>F5</code> nếu tab mở sẵn) → vào game nhấn <b>M</b> một lần để khớp vị trí đầu tiên. Khi cập nhật đè bản Setup mới trên Chrome/Edge/Brave, hãy vào <code>chrome://extensions</code> bấm <b>Tải lại (↻)</b> một lần để tiện ích nhận giao diện mới; Firefox 140+ tự cập nhật hoặc cài đè file <code>.xpi</code>.</div>
         <div class="nudge-strip">
           <span data-i18n="s1.nudge">Cài xong rồi? Chúc bạn farm thật nhàn! Nếu thấy hữu ích, cân nhắc ủng hộ giữ dự án sống khỏe nhé.</span>
           <button type="button" class="btn-pill btn-pill--support js-open-support" data-i18n="support.btn">Ủng hộ</button>
@@ -1124,7 +1130,7 @@
       </section>
 
       <!-- 2. POPUP -->
-      <section id="sec-popup" class="chapter" data-search="popup điều khiển công cụ bật nghỉ tắt hẳn 0% cpu borderless hoyolab gọn dropdown mở map discord paimon moe wish route center vi en ja">
+      <section id="sec-popup" class="chapter" data-search="popup điều khiển công cụ bật nghỉ tắt hẳn 0% cpu borderless hoyolab gọn dropdown mở map discord paimon moe wish route center vi en ja âm thanh âm báo audio chime tắt tiếng map m đánh dấu điều hướng cảnh báo cập nhật update sha256">
         <div class="chapter-head"><span class="chapter-badge">2</span><h2 data-i18n="s2.title">Trung tâm điều khiển (Control Center Popup)</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-popup" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <p class="chapter-lead" data-i18n="s2.lead">Popup 520×580px là bảng điều khiển hằng ngày cho mọi tính năng (đổi ngôn ngữ VI/EN/JA, Trung tâm Route, Xuất Cầu Nguyện Paimon.moe 1 chạm, Đồng bộ liên Map) và mở nhanh Web Map không cần Alt+Tab.</p>
         <figure class="figure">
@@ -1137,17 +1143,30 @@
               <button type="button" class="media-ctrl-btn js-video-zoom" data-i18n="common.zoom">Phóng to</button>
             </div>
           </div>
-          <figcaption><span data-i18n="s2.fig_cap">Video thao tác thực tế: Chọn Map ở Dropdown + bấm Mở Map → Bật/Nghỉ 0% → Radar &amp; Map gọn → Tab Công cụ → Discord &amp; Ủng hộ QR.</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
+          <figcaption><span data-i18n="s2.fig_cap">Video thao tác thực tế: Chọn Map ở Dropdown + bấm Mở Map → Bật/Nghỉ 0% → Radar, Map gọn &amp; Âm báo riêng từng loại → Tab Công cụ, Tab Cầu nguyện → Discord &amp; Ủng hộ QR.</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
         </figure>
         <div class="grid-3">
           <div class="info-box"><h3 data-i18n="s2.c1_t">Nguồn 3 chế độ (0% CPU)</h3><p data-i18n="s2.c1_p"><b>Bật</b> chạy theo dõi thời gian thực; <b>Nghỉ 0%</b> đưa app về chế độ ngủ tiêu tốn 0% CPU/GPU để bật lại tức thì; <b>Tắt hẳn</b> thoát hoàn toàn.</p></div>
           <div class="info-box"><h3 data-i18n="s2.c2_t">Dropdown chọn &amp; mở nhanh Map</h3><p data-i18n="s2.c2_p">Chọn trực tiếp <b>HoYoLAB</b>, <b>Kongying (OS)</b> hoặc <b>AppSample</b> ở ô Dropdown góc trên-phải rồi bấm nút <b>Mở Map</b> để bật hoặc nhảy thẳng sang tab map tương ứng; mỗi tab được cô lập độc lập.</p></div>
           <div class="info-box"><h3 data-i18n="s2.c3_t">HoYoLAB gọn, Ngôn ngữ &amp; Thanh đáy</h3><p data-i18n="s2.c3_p">Gạt bật <b>Giao diện HoYoLAB gọn</b> để giấu banner quảng cáo hoặc chuyển giao diện <b>VI / EN / JA</b> (tên ghim tự đổi theo); thanh đáy có sẵn <b>Discord</b>, <b>Báo lỗi</b> (.zip sạch UID) và nút đỏ <b>Ủng hộ</b>.</p></div>
         </div>
+        <div class="grid-2" style="margin-top:14px;">
+          <div id="sec-audio-cues" data-anchor-box class="info-box">
+            <div class="sub-anchor-head">
+              <h3 data-i18n="s2.c4_t">Âm lượng &amp; Tắt riêng từng loại âm báo</h3>
+              <button type="button" class="copy-link-btn copy-link-btn--sm" data-copy-anchor="sec-audio-cues" aria-label="Copy link"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button>
+            </div>
+            <p data-i18n="s2.c4_p">Trong khối <b>Âm thanh phản hồi</b> (Tab Điều khiển), kéo thanh âm lượng (0–100% + nút <b>Thử</b>) và bật/tắt độc lập 4 nhóm chuông: <b>Map (M)</b> (đồng bộ khi mở Map / đặt vị trí thủ công), <b>Đánh dấu</b> (<code>Alt+F</code> / <code>Alt+F11</code> / <code>Alt+T</code>), <b>Điều hướng</b> (tuyến đường, khóa ghim, bật/tắt HUD &amp; Radar) và <b>Cảnh báo</b> (cảnh báo, lỗi, <code>Alt+F12</code>) — tiện tắt riêng tiếng mở Map <code>M</code> mà vẫn giữ chuông đánh dấu ghim.</p>
+          </div>
+          <div class="info-box">
+            <h3 data-i18n="s2.c5_t">Tự cập nhật đã xác minh (Badge phiên bản)</h3>
+            <p data-i18n="s2.c5_p">Bấm nút phiên bản trên thanh tiêu đề Popup để kiểm tra &amp; cài bản mới ngay trong ứng dụng (tự kiểm tra toàn vẹn bằng <code>SHA256SUMS.txt</code> + chứng thực build GitHub Build Provenance) hoặc làm mới dữ liệu bản đồ HoYoLAB công khai.</p>
+          </div>
+        </div>
       </section>
 
       <!-- 3. SYNC & MINIMAP 360 -->
-      <section id="sec-sync" class="chapter" data-search="minimap 360 camera auto sync ocr computer vision hdr an toàn ban">
+      <section id="sec-sync" class="chapter" data-search="minimap 360 camera auto sync ocr computer vision hdr an toàn ban submap sub-map enkanomiya chasm vực đá sâu paimon">
         <div class="chapter-head"><span class="chapter-badge">3</span><h2 data-i18n="s3.title">Tự đồng bộ Map (M) &amp; Bám Minimap 360°</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-sync" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <p class="chapter-lead" data-i18n="s3.lead">Công nghệ Computer Vision thuần đọc pixel màn hình — không can thiệp bộ nhớ game, không SendInput giả lập phím, an toàn tuyệt đối.</p>
         <figure class="figure">
@@ -1169,13 +1188,13 @@
           </div>
           <div class="info-box">
             <h3 data-i18n="s3.c2_t">Bám Minimap &amp; Góc Camera 360°</h3>
-            <p data-i18n="s3.c2_p">Sau khi có vị trí gốc, app theo dõi liên tục vòng tròn Minimap góc trên-trái + tia sáng góc quay camera (Polar ZNCC + SIFT), hoạt động mượt ngay cả trên màn hình HDR 10-bit (WGC tonemapping).</p>
+            <p data-i18n="s3.c2_p">Sau khi có vị trí gốc, app theo dõi liên tục vòng tròn Minimap góc trên-trái + tia sáng góc quay camera (Polar ZNCC + SIFT), tự tìm lại vị trí ngay cả sau khi dịch chuyển ở các Sub-Map (Enkanomiya, Vực Đá Sâu, Biển Kỷ Nguyên Cũ, Núi Thánh Viễn Cổ…) mà không cần bấm <code>M</code>, vẫn bám tốt khi ẩn icon Paimon và hỗ trợ màn hình HDR 10-bit (WGC tonemapping).</p>
           </div>
         </div>
       </section>
 
       <!-- 4. MINI HUD + RADAR -->
-      <section id="sec-hud-radar" class="chapter" data-search="mini hud thẻ điểm ảnh hướng dẫn live radar zoom 2.8 cuộn chuột obs quay màn hình alt+f3 mũi tên tầng ngầm ja en vi">
+      <section id="sec-hud-radar" class="chapter" data-search="mini hud thẻ điểm ảnh hướng dẫn live radar zoom 2.8 cuộn chuột obs quay màn hình alt+f3 mũi tên tầng ngầm ja en vi auto target tự động đổi mục tiêu không cần mini hud huy hiệu tròn căn tâm khóa ghim">
         <div class="chapter-head"><span class="chapter-badge">4</span><h2 data-i18n="s4.title">Mini-HUD, Thẻ ảnh hướng dẫn &amp; Live Radar 60 fps</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-hud-radar" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <div class="where-bar" data-i18n="s4.where"><span class="where-label">📍 Vị trí bật:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab Điều khiển</span> → <span class="where-step--cta where-step">Mini-HUD / Live Radar</span> <span>(hoặc phím <kbd>Alt+X</kbd> / <kbd>Alt+`</kbd>)</span></div>
         <p class="chapter-lead" data-i18n="s4.lead">Chơi game trên 1 màn hình duy nhất: không cần liếc trình duyệt mà vẫn thấy hướng đi, khoảng cách, ảnh chụp điểm giấu rương và bản đồ Live Radar nổi góc dưới phải.</p>
@@ -1198,12 +1217,13 @@
               <li data-i18n="s4.l1">Xoay vòng <kbd>Alt+H</kbd>: mở thẻ gọn → phóng to toàn ảnh → đóng.</li>
               <li data-i18n="s4.l2">Nhấn <kbd>Alt+N</kbd>: chuyển sang ảnh/gợi ý tiếp theo từ cộng đồng HoYoLAB (hoặc AppSample/Kongying); tên ghim &amp; thẻ hướng dẫn tự đổi theo ngôn ngữ Popup (<b>VI/EN/JA</b>).</li>
               <li data-i18n="s4.l3">Nhấn <kbd>Alt+F3</kbd>: kéo thả đặt vị trí HUD và kích cỡ Radar bất kỳ đâu (hoạt động ngay cả trước khi có vị trí trực tiếp), nhấn lại để lưu.</li>
+              <li data-i18n="s4.l4"><b>Tắt Mini-HUD, Auto-Target vẫn chạy:</b> Khi tắt <b>Mini-HUD &amp; Thẻ Điểm</b> (Popup hoặc <kbd>Alt+X</kbd>), bộ chọn mục tiêu vẫn tự cập nhật khi bạn di chuyển hoặc dịch chuyển cho Web Map, Live Radar và <kbd>Alt+F</kbd>/<kbd>Alt+E</kbd>, chuyển sang ghim gần hơn nhạy hơn nhưng vẫn giữ nguyên ghim bạn đã chủ động khóa (<kbd>Alt+E</kbd>).</li>
             </ul>
           </div>
           <div class="info-box">
             <h3 data-i18n="s4.c2_t">Live Radar Map 60 fps (Mặc định Tắt = 0% tải)</h3>
             <ul>
-              <li data-i18n="s4.r1">Bấm <kbd>Alt+`</kbd> để bật/tắt nhanh bản đồ nổi góc dưới phải (tự đè che dải UID gọn gàng), hiện rõ huy hiệu tầng <b>▲/▼/↕</b> (trên/dưới tầng) trực tiếp trên từng ghim.</li>
+              <li data-i18n="s4.r1">Bấm <kbd>Alt+`</kbd> để bật/tắt nhanh bản đồ nổi góc dưới phải (tự che dải UID gọn gàng), hiển thị <b>huy hiệu tròn căn đúng tâm tọa độ thật</b> (khoảng cách nhìn trên Radar khớp đúng ghim gần nhất), badge tầng <b>▲/▼/↕</b> và viền vàng + ổ khóa cho ghim đang khóa (<kbd>Alt+E</kbd>).</li>
               <li data-i18n="s4.r2">Đưa chuột vào khung Radar và <b>cuộn con lăn</b> để zoom từ toàn cảnh tới cận cảnh <b>+2.8</b> (rất tiện khi nhiều ghim sát nhau).</li>
               <li data-i18n="s4.r3">Tùy chọn <b>Hiện HUD khi chụp / quay</b> trong Popup cho phép OBS/Win+Shift+S quay được HUD mà tự ẩn khi bạn Alt+Tab.</li>
             </ul>
@@ -1232,10 +1252,52 @@
       </section>
 
       <!-- 6. ROUTES -->
-      <section id="sec-routes" class="chapter" data-search="tuyến đường route center trung tâm route mmap alt+f alt+v alt+f7 tắt route rẽ ngang tách tuyến filter alt+f5 alt+f6 đoạn route trước sau auto pass share_id ghroute">
+      <section id="sec-routes" class="chapter" data-search="tuyến đường route center trung tâm route mmap alt+f alt+v alt+f7 tắt route rẽ ngang tách tuyến filter alt+f5 alt+f6 đoạn route trước sau auto pass share_id ghroute xem trên web map pick on web map ảnh hướng dẫn tự động đặt lại chặng auto pass mặc định tắt ngăn kéo gh-route-drawer kho cộng đồng bettergi tsp chọn chặng đặt lại 1 chặng tự bắt ghim gần 15m">
         <div class="chapter-head"><span class="chapter-badge">6</span><h2 data-i18n="s6.title">Chạy Tuyến đường (Route) &amp; Đánh dấu khi tắt Filter</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-routes" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
-        <div class="where-bar" data-i18n="s6.where"><span class="where-label">📍 Vị trí mở:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab Công cụ</span> → <span class="where-step--cta where-step">Tuyến đường Web Map → Nạp tuyến</span></div>
+        <div class="where-bar" data-i18n="s6.where"><span class="where-label">📍 Vị trí mở:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab Công cụ</span> → <span class="where-step where-step--cta">Tuyến đường Web Map (Trung tâm ↗ / Nạp tuyến)</span></div>
         <p class="chapter-lead" data-i18n="s6.lead">Chế độ Route vẽ thẳng đường đi nối tiếp giữa các điểm thu thập, cổng dịch chuyển và hang động lên cả Live Radar lẫn bản đồ Map (M).</p>
+        <figure class="figure">
+          <div class="media-player">
+            <video class="guide-video" data-video-base="route-center" autoplay loop muted playsinline preload="metadata" poster="media/guide/route-center-vi.webp">
+              <source src="media/guide/route-center-vi.mp4" type="video/mp4">
+            </video>
+            <div class="media-toolbar">
+              <button type="button" class="media-ctrl-btn js-video-toggle" data-i18n="common.pause">Tạm dừng</button>
+              <button type="button" class="media-ctrl-btn js-video-zoom" data-i18n="common.zoom">Phóng to</button>
+            </div>
+          </div>
+          <figcaption><span data-i18n="s6.fig_hub_cap">Trung tâm Route 4 Tab &amp; Xem trên Web Map: tìm &amp; nhập từ khóa → bấm Tải &amp; Kích hoạt → Xem trên Web Map → ngăn kéo #gh-route-drawer bật/tắt &amp; đặt lại 0% từng chặng.</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
+        </figure>
+        <div id="sec-route-center" data-anchor-box class="info-box" style="margin-top:14px;">
+          <div class="sub-anchor-head">
+            <h3 data-i18n="s6.hub_t">Trung tâm Tuyến đường 4 Tab (Route Center)</h3>
+            <button type="button" class="copy-link-btn copy-link-btn--sm" data-copy-anchor="sec-route-center" aria-label="Copy link"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button>
+          </div>
+          <ul>
+            <li data-i18n="s6.hub_t1"><b>Tab 1 — Thư viện đã lưu:</b> Quản lý mọi tuyến của bạn, xem tiến độ từng chặng, kích hoạt nhanh hoặc chọn riêng chặng để chạy/xuất.</li>
+            <li data-i18n="s6.hub_t2"><b>Tab 2 — Nhập &amp; Gộp file:</b> Nạp tuyến từ URL <code>share_id=...</code> của HoYoLAB, file/JSON BetterGI hoặc <code>.ghroute.json</code> và gộp nhiều file thành một lộ trình liên tục.</li>
+            <li data-i18n="s6.hub_t3"><b>Tab 3 — Tạo từ Ghim (TSP):</b> Gom các ghim bạn đang lọc/chọn trên bản đồ rồi tự động sắp xếp đường đi ngắn nhất.</li>
+            <li data-i18n="s6.hub_t4"><b>Tab 4 — Kho Tuyến Cộng đồng:</b> Tải theo yêu cầu từ HoYoLAB &amp; kho BetterGI công khai; lọc nhanh theo danh mục (Di vật 12h, Mora 400, Quái / NL, Đặc sản, Khoáng thạch) và tìm kiếm thông minh đa ngôn ngữ (VI / EN / JA / viết tắt).</li>
+          </ul>
+        </div>
+        <div class="grid-2" style="margin-top:14px;">
+          <div class="info-box">
+            <h3 data-i18n="s6.pick_t">Xem trên Web Map (Pick on Web Map) &amp; Ngăn kéo #gh-route-drawer</h3>
+            <ul>
+              <li data-i18n="s6.pick_l1">Bấm <b>Xem trên Web Map</b> ở thẻ tuyến hoặc cửa sổ Xem trước để mở bản đồ cùng các đường nối nhiều màu phân biệt từng chặng (S1, S2, S3…).</li>
+              <li data-i18n="s6.pick_l2">Trên ngăn kéo <code>#gh-route-drawer</code> bên phải Web Map, tick bật/tắt độc lập từng chặng (hữu ích khi chưa mở khóa vùng mới) và chỉ xuất các chặng đã chọn.</li>
+              <li data-i18n="s6.pick_l3">Bấm nút <code>↺</code> ngay cạnh từng chặng để <b>đặt lại 0% đúng 1 chặng đó</b>, hoặc bấm <b>Đặt lại 0%</b> trên thanh đầu để xóa tiến độ toàn tuyến.</li>
+            </ul>
+          </div>
+          <div class="info-box">
+            <h3 data-i18n="s6.safe_t">An toàn khi chạy tuyến &amp; Tiện ích tự động</h3>
+            <ul>
+              <li data-i18n="s6.safe_l1"><b>Tự qua điểm farm (~5m) mặc định TẮT:</b> Giúp bạn tự quyết định khi nào nhặt xong bằng <kbd>Alt+F</kbd>, tránh bị nhảy sớm khi chỉ vừa lướt ngang qua điểm.</li>
+              <li data-i18n="s6.safe_l2"><b>Tự bắt ghim gần (≤ 15m) &amp; <kbd>Alt+V</kbd>:</b> Tự gợi ý rẽ ngang sang ghim gần ngay cạnh tuyến hoặc bấm <kbd>Alt+V</kbd> để tạm chuyển sang nhặt rương lẻ rồi tự nối lại tuyến.</li>
+              <li data-i18n="s6.safe_l3"><b>Ảnh <kbd>Alt+H</kbd> tự khớp &amp; điểm dẫn đường sạch:</b> <kbd>Alt+H</kbd> tự đổi ảnh hướng dẫn theo đúng điểm sắp nhặt; các điểm dẫn đường dọc tuyến chỉ tự bỏ qua cục bộ nên không đánh dấu nhầm ghim cá nhân.</li>
+            </ul>
+          </div>
+        </div>
         <figure class="figure">
           <div class="media-player">
             <video class="guide-video" data-video-base="ingame-mmap-route" autoplay loop muted playsinline preload="metadata" poster="media/guide/ingame-mmap-route-vi.webp">
@@ -1249,8 +1311,8 @@
           <figcaption><span data-i18n="s6.fig_cap">Video thực tế: Phủ tuyến đường ngay lên bản đồ M trong game, đổi đoạn (Alt+F5 / F6) và ghim điểm kể cả khi tắt filter (Alt+F).</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
         </figure>
         <div class="grid-3">
-          <div class="info-box"><h3 data-i18n="s6.c1_t">Trung tâm Route &amp; Nạp 1-Click</h3><p data-i18n="s6.c1_p">Mở <b>Trung tâm Route</b> để nạp bộ tuyến sẵn có, bấm <b>Xem trên Web Map</b> để vừa nhìn tổng thể vừa bật/tắt chặng trên bảng bên, hoặc nạp tuyến HoYoLAB, link <code>share_id=...</code> và file <code>.ghroute.json</code>.</p></div>
-          <div class="info-box"><h3 data-i18n="s6.c2_t">Đánh dấu (<kbd>Alt+F</kbd>) &amp; Rẽ ngang (<kbd>Alt+V</kbd>)</h3><p data-i18n="s6.c2_p">Dù tắt filter web, <kbd>Alt+F</kbd> đánh dấu điểm nhặt chính xác (điểm dẫn đường được bỏ qua cục bộ &amp; xem trước ảnh điểm nhặt kế tiếp trên <kbd>Alt+H</kbd>). Gặp rương lẻ? Bấm <kbd>Alt+V</kbd> để <b>Rẽ ngang</b> rồi tự quay lại Route!</p></div>
+          <div class="info-box"><h3 data-i18n="s6.c1_t">Trung tâm Route &amp; Nạp 1-Click</h3><p data-i18n="s6.c1_p">Mở <b>Trung tâm Tuyến</b> để chọn kho tuyến cộng đồng kèm tìm nhanh VI/EN/JA &amp; viết tắt, bấm <b>Xem trên Web Map</b> để bật/tắt &amp; xuất riêng từng chặng trên bảng bên, chọn nhanh tuyến đã lưu &amp; kiểu Overlay Map (M) (<code>Đầy đủ / Gọn / Tắt</code>) ngay trong Popup, hoặc nạp tuyến HoYoLAB, link <code>share_id=...</code> và file <code>.ghroute.json</code>.</p></div>
+          <div class="info-box"><h3 data-i18n="s6.c2_t">Đánh dấu (<kbd>Alt+F</kbd>) &amp; Rẽ ngang (<kbd>Alt+V</kbd>)</h3><p data-i18n="s6.c2_p">Dù tắt filter web, <kbd>Alt+F</kbd> chỉ đánh dấu đúng điểm nhặt của tuyến mà không làm rối ghim cá nhân (điểm dẫn đường tự bỏ qua cục bộ &amp; <kbd>Alt+H</kbd> tự khớp/xem trước ảnh hướng dẫn của điểm sắp tới; tự qua điểm mặc định <b>TẮT</b>, bật lên còn <code>~5m</code>). Gặp rương lẻ? Bấm <kbd>Alt+V</kbd> để <b>Rẽ ngang</b> rồi tự quay lại Route!</p></div>
           <div class="info-box"><h3 data-i18n="s6.c3_t">Đổi đoạn &amp; Tắt tuyến (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)</h3><p data-i18n="s6.c3_p">Bấm <kbd>Alt+F5</kbd>/<kbd>F6</kbd> đổi đoạn, <kbd>Alt+E</kbd> xoay vòng ghim thu thập, chọn đặt lại riêng từng chặng hoặc cả tuyến ngay trên Web Map, và bấm <kbd>Alt+F7</kbd> để tắt sạch Route.</p></div>
         </div>
       </section>
@@ -1299,10 +1361,48 @@
         </div>
       </section>
 
-      <!-- 8. HOTKEYS & GAMEPAD -->
+      <!-- 8. WISH IMPORT (PAIMON.MOE) -->
+      <section id="sec-wish" class="chapter" data-search="cầu nguyện wish paimon.moe lịch sử gacha authkey 1 chạm one tap cache không powershell server asia america europe china">
+        <div class="chapter-head"><span class="chapter-badge">8</span><h2 data-i18n="sw.title">Nhập Lịch sử Cầu nguyện Paimon.moe 1 Chạm (Không cần PowerShell)</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-wish" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
+        <div class="where-bar" data-i18n="sw.where"><span class="where-label">📍 Vị trí mở:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 3: Cầu nguyện</span> → <span class="where-step where-step--cta">Nhập 1 chạm lên Paimon.moe</span></div>
+        <p class="chapter-lead" data-i18n="sw.lead">Lấy link lịch sử Cầu nguyện trực tiếp từ bộ nhớ đệm (cache) của game trên máy chỉ với 1 bấm — không cần mở PowerShell hay chạy lệnh bên ngoài.</p>
+        <figure class="figure">
+          <div class="media-player">
+            <video class="guide-video" data-video-base="wish-import" autoplay loop muted playsinline preload="metadata" poster="media/guide/wish-import-vi.webp">
+              <source src="media/guide/wish-import-vi.mp4" type="video/mp4">
+            </video>
+            <div class="media-toolbar">
+              <button type="button" class="media-ctrl-btn js-video-toggle" data-i18n="common.pause">Tạm dừng</button>
+              <button type="button" class="media-ctrl-btn js-video-zoom" data-i18n="common.zoom">Phóng to</button>
+            </div>
+          </div>
+          <figcaption><span data-i18n="sw.fig_cap">Video thao tác 1 chạm: Mở Lịch sử Cầu nguyện trong game (F3) → Popup Tab 3 → Nhập 1 chạm lên Paimon.moe (tự nhận server, giữ tắt Tự bấm Save).</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
+        </figure>
+        <div class="grid-2">
+          <div class="info-box">
+            <h3 data-i18n="sw.c1_t">Cách nhập trong 2 bước</h3>
+            <ul>
+              <li data-i18n="sw.l1">Trong Genshin Impact, mở <b>Cầu nguyện → Lịch sử</b> đợi ~2 giây để game làm mới cache cục bộ.</li>
+              <li data-i18n="sw.l2">Mở <b>Popup → Tab 3 (Cầu nguyện)</b> → bấm <b>Nhập 1 chạm lên Paimon.moe</b> (theo 3 bước tự động: <code>1. Đọc Cache › 2. Xác thực › 3. Paimon.moe</code>).</li>
+              <li data-i18n="sw.l3">Hỗ trợ tự nhận diện máy chủ (<b>Asia / America / Europe / CN</b>), nút <b>Chép link Wish</b>, tùy chọn <b>Tự bấm Save</b> (mặc định tắt để bạn kiểm tra UID trước), nút 1-chạm gắn sẵn trên <code>paimon.moe/wish/import</code> và lối tắt nhanh tới <i>Lịch sử Wish / Sự kiện / Thành tựu</i>.</li>
+            </ul>
+            <div class="chip-row" style="margin-top:10px;">
+              <a class="btn-pill btn-pill--gold" href="https://paimon.moe/wish/import" target="_blank" rel="noopener noreferrer" data-i18n="sw.open_import">Mở Paimon.moe Import ↗</a>
+              <a class="btn-pill" href="https://paimon.moe/wish" target="_blank" rel="noopener noreferrer" data-i18n="sw.open_wish">Xem Lịch sử Wish ↗</a>
+            </div>
+          </div>
+          <div class="info-box">
+            <h3 data-i18n="sw.c2_t">Bảo mật tuyệt đối trên máy cá nhân</h3>
+            <p data-i18n="sw.c2_p">Desktop App chỉ đọc file cache trình duyệt nội bộ của game tại chỗ, xác thực an toàn rồi đưa trực tiếp sang tab <code>paimon.moe</code> trên chính trình duyệt của bạn — <b>không lưu trữ, không ghi vào log, không đưa vào gói chẩn đoán và không gửi <code>authkey</code> ra bất kỳ máy chủ nào khác</b>.</p>
+          </div>
+        </div>
+        <div class="callout callout--green" data-i18n="sw.tip"><b>Mẹo nhanh:</b> Nếu thấy báo hết hạn hoặc chưa có link cache, bạn chỉ cần mở lại mục <b>Lịch sử Cầu nguyện</b> trong game khoảng 2 giây rồi bấm nút Làm mới (<code>↻</code>) ở góc trên Tab 3.</div>
+      </section>
+
+      <!-- 9. HOTKEYS & GAMEPAD -->
       <section id="sec-hotkeys" class="chapter" data-search="phím tắt hotkey tay cầm gamepad xbox playstation nvidia amd xung đột r3 l3 dpad alt+e alt+v alt+f2 alt+f3 alt+f7 rẽ ngang tắt route dualsense bluetooth">
-        <div class="chapter-head"><span class="chapter-badge">8</span><h2 data-i18n="s8.title">Bảng 16 Phím tắt, Tay cầm &amp; Chống xung đột NVIDIA</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-hotkeys" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
-        <div class="where-bar" data-i18n="s8.where"><span class="where-label">📍 Vị trí đổi phím:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 3: Phím tắt</span> → <span class="where-step where-step--cta">Chọn Bàn phím / Tay cầm</span></div>
+        <div class="chapter-head"><span class="chapter-badge">9</span><h2 data-i18n="s8.title">Bảng 16 Phím tắt, Tay cầm &amp; Chống xung đột NVIDIA</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-hotkeys" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
+        <div class="where-bar" data-i18n="s8.where"><span class="where-label">📍 Vị trí đổi phím:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 4: Phím tắt</span> → <span class="where-step where-step--cta">Chọn Bàn phím / Tay cầm</span></div>
         <p class="chapter-lead" data-i18n="s8.lead">Bộ phím mặc định dùng phím Alt tay trái (không dùng Shift; đang giữ Shift chạy nhanh vẫn bấm được). <kbd>Alt + F2</kbd> / <kbd>Alt + F3</kbd> / <kbd>Alt + F5</kbd> / <kbd>Alt + F6</kbd> trùng phím F2 (Co-op), F3 (Cầu Nguyện), F5 (Sự kiện) và F6 (Nhật Ký) của Genshin, nhưng khi game đang ở trước app tự chặn phím nên menu không mở. Nếu trùng phím tắt của phần mềm khác (NVIDIA, AMD, Discord, Steam…), tab Phím tắt cảnh báo và gợi ý phím trống; khi cập nhật, phím bạn tự đặt được giữ nguyên. Nếu dùng bộ gõ tiếng Việt (Telex/VNI), Popup vẫn ghi chuẩn phím vật lý <code>[</code> / <code>]</code>.</p>
         <figure class="figure">
           <div class="media-player">
@@ -1332,7 +1432,7 @@
             <tr><td data-i18n="hk.guide_n">Thẻ hướng dẫn</td><td><kbd>Alt + H</kbd></td><td><kbd>R3 + Y</kbd></td><td data-i18n="hk.guide_d">Mở/phóng to/đóng Thẻ ảnh hướng dẫn</td></tr>
             <tr><td data-i18n="hk.gn_n">Gợi ý ảnh khác</td><td><kbd>Alt + N</kbd></td><td><kbd>R3 + A</kbd></td><td data-i18n="hk.gn_d">Xoay sang ảnh/mô tả cộng đồng khác của ghim</td></tr>
             <tr><td data-i18n="hk.radar_n">Bật/Tắt Live Radar</td><td><kbd>Alt + `</kbd></td><td><kbd>L3 + RB</kbd></td><td data-i18n="hk.radar_d">Ẩn/hiện Live Radar 60 fps góc dưới phải</td></tr>
-            <tr><td data-i18n="hk.tog_n">Ẩn/Hiện Mini-HUD</td><td><kbd>Alt + X</kbd></td><td><kbd>L3 + LB</kbd></td><td data-i18n="hk.tog_d">Ẩn hoặc hiện lại cụm Mini-HUD</td></tr>
+            <tr><td data-i18n="hk.tog_n">Ẩn/Hiện Mini-HUD</td><td><kbd>Alt + X</kbd></td><td><kbd>L3 + LB</kbd></td><td data-i18n="hk.tog_d">Ẩn hoặc hiện lại cụm Mini-HUD (Auto-Target vẫn chạy ngầm)</td></tr>
             <tr><td data-i18n="hk.lay_n">Kéo bố cục HUD</td><td><kbd>Alt + F3</kbd></td><td>—</td><td data-i18n="hk.lay_d">Bật chế độ kéo thả Mini-HUD &amp; Radar (bấm lại để lưu)</td></tr>
             <tr><td data-i18n="hk.sw_n">Đổi Game ↔ Map</td><td><kbd>Alt + Q</kbd></td><td><kbd>R3 + View</kbd></td><td data-i18n="hk.sw_d">Chuyển nhanh cửa sổ giữa Genshin và tab Web Map</td></tr>
             <tr><td data-i18n="hk.sy_n">Sync Map (M)</td><td><kbd>Alt + F11</kbd></td><td><kbd>L3 + View</kbd></td><td data-i18n="hk.sy_d">Chụp Map (M) thủ công &amp; ghim điểm sát cạnh (&lt;60m)</td></tr>
@@ -1341,9 +1441,9 @@
         </table>
       </section>
 
-      <!-- 9. LAN & DIAGNOSTICS -->
+      <!-- 10. LAN & DIAGNOSTICS -->
       <section id="sec-lan-diag" class="chapter" data-search="lan companion điện thoại mobile qr báo lỗi diagnostic zip bảo mật uid discord alt+f12 lệch vị trí">
-        <div class="chapter-head"><span class="chapter-badge">9</span><h2 data-i18n="s9.title">LAN Companion (Điện thoại) &amp; Báo lỗi chuẩn (Alt+F12 vs Báo lỗi)</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-lan-diag" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
+        <div class="chapter-head"><span class="chapter-badge">10</span><h2 data-i18n="s9.title">LAN Companion (Điện thoại) &amp; Báo lỗi chuẩn (Alt+F12 vs Báo lỗi)</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-lan-diag" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <div class="where-bar" data-i18n="s9.where"><span class="where-label">📍 Vị trí mở:</span> <span class="where-step">Popup → Tab Công cụ → LAN Companion (Quét QR)</span> &amp; <span class="where-step where-step--cta"><kbd>Alt+F12</kbd> trong game / Nút Báo lỗi thanh đáy</span></div>
         <p class="chapter-lead" data-i18n="s9.lead">Muốn màn hình game sạch 100% và xem bản đồ trên điện thoại đặt cạnh bàn phím? Bật LAN Companion ngay trong Tab Công cụ. Khi gặp lỗi tracking, hãy làm đúng quy trình 1-Click sạch UID bên dưới:</p>
         <div class="grid-2">
@@ -1427,19 +1527,20 @@
       vi: {},
       en: {
         'brand.sub': 'Complete Encyclopedia & User Guide',
-        'search.placeholder': 'Quick search (Radar, Alt+F, Kongying...)',
+        'search.placeholder': 'Quick search (Radar, Alt+F, Paimon.moe, mute chime...)',
         'live.checking': 'Local App',
         'live.online': 'App Online',
         'live.offline': 'App Offline',
         'support.btn': 'Support',
         'toc.heading': 'Encyclopedia Chapters',
         'toc.s1': 'Install & First Sync',
-        'toc.s2': 'Control Center Popup',
-        'toc.s3': 'Auto-Sync 360° & Floors',
+        'toc.s2': 'Control Center & Audio',
+        'toc.s3': 'Auto-Sync 360° & Sub-Maps',
         'toc.s4': 'Mini-HUD & Live Radar',
         'toc.s5': 'Underground & Manual Lock',
-        'toc.s6': 'Farming Routes & Alt+F',
+        'toc.s6': 'Route Center & Alt+F',
         'toc.s7': 'Cross-Map Progress Sync',
+        'toc.s_wish': 'Paimon.moe Wish Import',
         'toc.s8': '16 Hotkeys & Gamepad',
         'toc.s9': 'LAN Mobile & Bug Report',
         'support.side_title': '100% Free & Open Source',
@@ -1447,7 +1548,7 @@
         'support.side_btn': 'Buy a Coffee · Ko-fi / MoMo',
         'hero.eyebrow': 'HoYoLAB · Kongying Tavern · AppSample — 100% Read-Only Account Safe',
         'hero.title': 'Genshin Helper Encyclopedia',
-        'hero.desc': 'Complete illustrated guide from first install to power features: zero-injection 360° Minimap tracking, high-zoom Live Radar, smart filter-free Route marking, and 6-way Cross-Map Progress Sync.',
+        'hero.desc': 'Complete illustrated guide from first install to power features: zero-injection 360° Minimap & Sub-Map tracking, centered Live Radar, Route Center with auto photo guides, 6-way Cross-Map Sync, 1-Tap Paimon.moe Wish Import, and per-event audio chimes.',
         'hero.dl_btn': 'Download Latest Setup (GitHub Releases)',
         'hero.crossmap_btn': 'How Cross-Map Progress Sync Works',
         'hero.repo_btn': 'GitHub Repository',
@@ -1457,39 +1558,46 @@
         'common.zoom': 'Zoom',
         'common.zoom_hint': 'Click video to zoom',
         'common.copy_link': 'Copy link',
-        's1.title': '1. Install & First Connection (30 Seconds)',
+        's1.title': 'Install & First Connection (30 Seconds)',
         's1.lead': 'Genshin Helper pairs a lightweight pure-Rust Windows tray app (~9.0 MB, no Python required) with a Chromium/Firefox browser extension.',
+        's1.flow': '<span class="where-label">🚀 Start-to-Game Flow:</span> <span class="where-step">1. Install Setup (.exe)</span> → <span class="where-step">2. Load &amp; Pin Extension</span> → <span class="where-step where-step--cta">3. Launch GenshinHelper.exe &amp; Turn ON (Active)</span> → <span class="where-step">4. Open Web Map &amp; Press M In-Game</span>',
         's1.install_path_note': '<b>💡 Important Install Path Tip:</b> Download <code>GenshinHelper-Setup-*.exe</code> from GitHub Releases and run as <b>Administrator</b> (prevents Windows UIPI from blocking hotkeys &amp; overlays). During Setup, <b>remember your install folder</b> (default: <code>C:\\Program Files\\Genshin Helper</code>) — the Chromium <code>extension</code> folder is <u>already inside it</u> (nothing extra to download)! First launch auto-downloads ~15 MB public map metadata.',
         's1.b1_t': 'Step 1 — Install Desktop App',
-        's1.b1_p': 'Run <code>GenshinHelper-Setup-*.exe</code> as <b>Administrator</b> → remember your chosen install directory (e.g. <code>C:\\Program Files\\Genshin Helper</code>) → confirm Paimon icon appears in your system tray.',
-        's1.b_ext_t': 'Step 2 — Load Browser Extension',
-        's1.b_ext_p': '<b>Chrome / Edge / Brave:</b> open Extensions page → enable <b>Developer mode</b> → <b>Load unpacked</b> → pick the <code>extension</code> folder inside your install directory.<br><b>Firefox 140+:</b> download signed <code>GenshinHelper-Firefox-*.xpi</code> from Releases → drag it onto <code>about:addons</code> → click <b>Add</b>.',
-        's1.b2_t': 'Step 3 — Borderless & Open Map',
-        's1.b2_p': 'Set Genshin to <b>Borderless Windowed</b> (or click <b>Launch Borderless</b> inside Popup Tab 2) so overlays float cleanly. Quick-open any map using the Provider dropdown right inside the Popup.',
+        's1.b1_p': 'Run <code>GenshinHelper-Setup-*.exe</code> as <b>Administrator</b> → remember your chosen install directory (default: <code>C:\\Program Files\\Genshin Helper</code>) which contains the <code>extension</code> folder.',
+        's1.b_ext_t': 'Step 2 — Load &amp; Pin Extension',
+        's1.b_ext_p': '<b>Chrome / Edge / Brave:</b> open Extensions page → enable <b>Developer mode</b> → <b>Load unpacked</b> → pick the <code>extension</code> folder inside your install directory, then click the puzzle icon to <b>pin Genshin Helper</b> onto your toolbar.<br><b>Firefox 140+:</b> download signed <code>GenshinHelper-Firefox-*.xpi</code> from Releases → drag it onto <code>about:addons</code> → click <b>Add</b>.',
+        's1.b_on_t': 'Step 3 — Launch GenshinHelper.exe &amp; Turn ON (Active)',
+        's1.b_on_p': 'Launch <code>GenshinHelper.exe</code> (Desktop / Start Menu, as <b>Administrator</b> — it runs quietly in the <b>Windows System Tray <code>^</code></b> with <u>no main window</u>). Click the pinned Extension icon, click <b>ON</b> if it shows <code>Idle 0%</code> / <code>Offline</code>, and verify the green <b>Active</b> dot before entering Genshin.',
+        's1.b2_t': 'Step 4 — Open Web Map &amp; Press M In-Game',
+        's1.b2_p': 'Pick your map provider (HoYoLAB / AppSample / Kongying) right inside the Popup → click <b>Open Map</b> (press <code>F5</code> if already open) → run Genshin in <b>Borderless Windowed</b> (or click <b>Launch Borderless</b> in Tab 2) → press <kbd>M</kbd> once in-game for your initial fix.',
         's1.tools_t': 'Practical Shortcuts: Copy Browser Pages & Open Web Maps',
         's1.tools_hint': 'For security, browsers block direct clicks to internal links like <code>chrome://extensions</code> from web pages. Click any button below to <b>1-Click Copy</b> → open a new tab (<kbd>Ctrl+T</kbd>) → paste (<kbd>Ctrl+V</kbd>) → <kbd>Enter</kbd>:',
         's1.open_hoyolab': 'Open HoYoLAB Map ↗',
         's1.open_appsample': 'Open AppSample Map ↗',
         's1.open_kongying': 'Open Kongying Tavern v3 ↗',
         's1.fig_cap': 'Full setup walkthrough: Remember install folder containing "extension" → Copy → Ctrl+V in Chrome → Load unpacked "extension" → Pin toolbar & Firefox .xpi drop.',
-        's1.tip': 'Pin Genshin Helper on your browser toolbar, open HoYoLAB / Kongying / AppSample (press F5 once if already open), and press <b>M</b> once in-game for your initial fix.',
+        's1.tip': '<b>Routine every session:</b> launch <code>GenshinHelper.exe</code> and make sure the Popup power toggle is <b>ON / Active</b> → open your Web Map (press <code>F5</code> if already open) → press <b>M</b> once in-game for your initial fix. Whenever you install a newer Setup over Chrome/Edge/Brave, click <b>Reload (↻)</b> in <code>chrome://extensions</code> once; Firefox 140+ auto-updates or installs directly via <code>.xpi</code>.',
         's1.nudge': 'Setup all done? Enjoy smoother farming! Consider buying the dev a coffee if it saves you time.',
         's2.title': 'Control Center Popup Overview',
         's2.lead': 'The 520×580px Extension Popup puts every daily tool in one place — quick map launcher, VI/EN/JA UI, Route Center, 1-Tap Paimon.moe Wish Export, and Cross-Map Sync — without manual Alt+Tabbing.',
-        's2.fig_cap': 'Interactive tour: Pick a map in the Provider Dropdown + click Open Map → Power modes → Radar & Compact UI → Tools Tab → Discord & Coral Support triggers.',
+        's2.fig_cap': 'Interactive tour: Pick a map in the Provider Dropdown + click Open Map → Power modes → Radar, Compact UI & Per-Event Audio Chimes → Tools & Wish Tabs → Discord & Coral Support triggers.',
         's2.c1_t': '3-State Power (0% CPU)',
         's2.c1_p': '<b>ON</b> tracks live gameplay; <b>Idle 0%</b> pauses everything at 0% CPU/GPU for instant resume; <b>Quit</b> closes the tray app completely.',
         's2.c2_t': 'Quick Map Dropdown & Launch',
         's2.c2_p': 'Choose <b>HoYoLAB</b>, <b>Kongying (OS)</b>, or <b>AppSample</b> directly from the top-right dropdown and click <b>Open Map</b> to launch or focus that tab instantly — each tab stays strictly isolated.',
         's2.c3_t': 'Compact HoYoLAB, Languages & Footer',
         's2.c3_p': 'Toggle <b>Compact HoYoLAB UI</b> to hide headers/banners or switch <b>VI / EN / JA</b> UI &amp; pin names; access <b>Discord</b>, <b>Report Bug</b> (.zip), and Coral <b>Support</b> right from the footer.',
+        's2.c4_t': 'Volume & Per-Event Audio Chime Toggles',
+        's2.c4_p': 'In the <b>Audio Chime</b> card (Control Tab), adjust volume (0–100% + <b>Test</b> button) and toggle 4 sound categories independently: <b>Map (M)</b> (map-open sync / manual anchor), <b>Pin mark</b> (<code>Alt+F</code> / <code>Alt+F11</code> / <code>Alt+T</code>), <b>Nav &amp; HUD</b> (route steps, target lock, HUD &amp; Radar toggles), and <b>Alerts</b> (warnings, errors, <code>Alt+F12</code>) — easily mute Map <code>M</code> chimes while keeping pin-mark feedback on.',
+        's2.c5_t': 'Verified 1-Click Updater (Version Badge)',
+        's2.c5_p': 'Click the version badge in the Popup header to check and install updates directly in-app (verified against <code>SHA256SUMS.txt</code> + GitHub Build Provenance Attestation) or refresh public HoYoLAB map metadata.',
         's3.title': 'Auto-Sync Map (M) & 360° Minimap Tracking',
         's3.lead': 'Pure read-only Computer Vision on screen pixels — zero game memory access, zero SendInput automation, 100% account safe.',
         's3.fig_cap': 'Real gameplay clip: 360° Minimap tracking → press Alt+F at chest → Web Map checks off automatically (even works on recorded video).',
         's3.c1_t': 'Auto-Sync on Map (M)',
         's3.c1_p': 'Whenever you open the in-game Map (or press <kbd>Alt+F11</kbd>), the engine matches landmarks and region names across 16:9, 21:9, and 16:10 displays.',
         's3.c2_t': '360° Minimap & Camera Cone',
-        's3.c2_p': 'Continuous SIFT + phase correlation tracks both your position and camera facing angle, supporting Windows 11 HDR 10-bit displays via WGC tonemapping.',
+        's3.c2_p': 'Continuous SIFT + phase correlation tracks your position and camera facing angle, automatically relocating after teleports on Sub-Maps (Enkanomiya, The Chasm, Sea of Bygone Eras, Ancient Sacred Mountain, etc.) without pressing <code>M</code>, keeps tracking even when the Paimon icon is hidden, and supports Windows 11 HDR 10-bit displays via WGC tonemapping.',
         's4.title': 'Mini-HUD, Photo Guide Cards & Live Radar (60 fps)',
         's4.where': '<span class="where-label">📍 Where to enable:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Control Tab</span> → <span class="where-step where-step--cta">Mini-HUD / Live Radar</span> <span>(or <kbd>Alt+X</kbd> / <kbd>Alt+`</kbd>)</span>',
         's4.lead': 'Play cleanly on a single monitor: see target direction, distance, community screenshots, and a 60 fps Live Radar right inside the game.',
@@ -1498,8 +1606,9 @@
         's4.l1': 'Press <kbd>Alt+H</kbd> to cycle compact card → large screenshot → hidden.',
         's4.l2': 'Press <kbd>Alt+N</kbd> to cycle community tips and guide photos; pin titles &amp; guide cards follow your Popup language (<b>VI / EN / JA</b>).',
         's4.l3': 'Press <kbd>Alt+F3</kbd> to drag/resize Mini-HUD &amp; Radar freely (works even before a live position is acquired), then press again to save.',
+        's4.l4': '<b>Auto-Target Stays Active Without Mini-HUD:</b> Even with <b>Mini-HUD &amp; Spot Card</b> turned OFF (Popup or <kbd>Alt+X</kbd>), Auto-Target keeps updating on walk or teleport across Web Map, Live Radar, and <kbd>Alt+F</kbd>/<kbd>Alt+E</kbd>, switching sooner to closer pins while preserving manual <kbd>Alt+E</kbd> locks.',
         's4.c2_t': 'Live Radar Map (Default OFF = 0% Load)',
-        's4.r1': 'Press <kbd>Alt+`</kbd> to toggle the bottom-right Radar overlay (keeps UID covered) with crisp <b>▲/▼/↕</b> floor badges directly on above/below-floor pins.',
+        's4.r1': 'Press <kbd>Alt+`</kbd> to toggle the bottom-right Radar overlay (keeps UID covered), featuring <b>true-center circular pin medallions</b> anchored directly on exact map coordinates, crisp <b>▲/▼/↕</b> floor badges, and an amber-gold padlock ring on locked targets (<kbd>Alt+E</kbd>).',
         's4.r2': 'Hover over Radar and scroll the <b>mouse wheel</b> to zoom smoothly up to <b>+2.8</b> for dense pin clusters.',
         's4.r3': 'Enable <b>Show HUD in capture &amp; video</b> in Popup to include overlays in OBS / screenshots while auto-hiding when Alt+Tabbing.',
         's5.title': 'Multi-Floor Underground Caves & Manual Lock',
@@ -1508,13 +1617,27 @@
         's5.fig_cap': 'Motion walkthrough of Shift + Right-Click on Web Map to teleport position & lock underground B1/B2 floor.',
         's5.tip': '<b>Pro Tip:</b> Hold <kbd>Shift</kbd> + <b>Right-Click</b> anywhere on HoYoLAB, AppSample, or Kongying Web Map to snap your character immediately or lock an underground floor (<code>B1/B2</code>); click <b>Resume Auto</b> anytime.',
         's6.title': 'Farming Routes & Filter-Off Smart Marking',
-        's6.where': '<span class="where-label">📍 Where to open:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tools Tab</span> → <span class="where-step where-step--cta">Web Map Routes → Load Route</span>',
+        's6.where': '<span class="where-label">📍 Where to open:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tools Tab</span> → <span class="where-step where-step--cta">Web Map Routes (Route Center ↗ / Load Route)</span>',
         's6.lead': 'Route mode draws continuous farming paths across collectibles, teleports, and cave entrances directly onto M-Map and Live Radar.',
         's6.fig_cap': 'Real gameplay clip: Fullscreen M-Map route lines, Alt+F5 / Alt+F6 section switching, and Alt+F marking with filters turned OFF.',
+        's6.fig_hub_cap': '4-Tab Route Center & Pick on Web Map: search keywords → click Download & Activate → Pick on Web Map → #gh-route-drawer section toggle & 0% per-section reset.',
+        's6.hub_t': '4-Tab Route Center',
+        's6.hub_t1': '<b>Tab 1 — Saved Library:</b> Manage saved routes, inspect per-section progress, activate routes cleanly, or select specific sections to run/export.',
+        's6.hub_t2': '<b>Tab 2 — Import &amp; Merge Files:</b> Load HoYoLAB <code>share_id=...</code> URLs, BetterGI JSON files, or <code>.ghroute.json</code> bundles and merge multiple files into one continuous path.',
+        's6.hub_t3': '<b>Tab 3 — Create from Pins (TSP):</b> Gather your filtered/selected web map pins and auto-order them into a short farming path.',
+        's6.hub_t4': '<b>Tab 4 — Community Packs:</b> Download on demand from HoYoLAB &amp; public BetterGI repositories with quick category chips (12h Artifacts, 400 Elite, Mats, Local Specialties, Ore) and smart VI / EN / JA / shorthand search.',
+        's6.pick_t': 'Pick on Web Map &amp; #gh-route-drawer',
+        's6.pick_l1': 'Click <b>Pick on Web Map</b> from any card or preview dialog to view color-coded polylines per section (S1, S2, S3…) directly on the map.',
+        's6.pick_l2': 'Inside the right-side <code>#gh-route-drawer</code>, uncheck individual locked sections independently and export only the selected sections.',
+        's6.pick_l3': 'Click <code>↺</code> next to any row to <b>reset just that single section to 0%</b>, or use the top <b>Reset 0%</b> button to wipe the entire route.',
+        's6.safe_t': 'Safe Route Tracking &amp; Smart Helpers',
+        's6.safe_l1': '<b>Auto-pass farm spots (~5m) defaults OFF:</b> Keeps full control with <kbd>Alt+F</kbd> so grazing near a spot never advances your route early.',
+        's6.safe_l2': '<b>Auto-snap nearby pins (≤ 15m) &amp; <kbd>Alt+V</kbd>:</b> Suggests close off-route pins or press <kbd>Alt+V</kbd> to grab a side chest and snap straight back.',
+        's6.safe_l3': '<b>Auto <kbd>Alt+H</kbd> photo guides &amp; clean waypoints:</b> <kbd>Alt+H</kbd> auto-matches the next pickup screenshot, while navigation waypoints advance locally without marking personal pins.',
         's6.c1_t': 'Route Center &amp; 1-Click Loading',
-        's6.c1_p': 'Browse packs in <b>Route Center</b>, click <b>Pick on Web Map</b> to toggle/export sections in the map side drawer, click any route on HoYoLAB Map, paste a <code>share_id=...</code> URL, or load a <code>.ghroute.json</code> file.',
+        's6.c1_p': 'Browse built-in community packs in <b>Route Center</b> (with smart EN/VI/JA &amp; shorthand search), click <b>Pick on Web Map</b> to toggle/export sections in the map side drawer, switch saved routes &amp; M-Map Overlay modes (<code>Full / Minimal / Off</code>) right from Popup, or load HoYoLAB routes, <code>share_id=...</code> URLs, and <code>.ghroute.json</code> files.',
         's6.c2_t': 'Smart Mark (<kbd>Alt+F</kbd>) &amp; Detour (<kbd>Alt+V</kbd>)',
-        's6.c2_p': 'Even with web filters OFF, <kbd>Alt+F</kbd> marks collectibles accurately (waypoints skip locally and <kbd>Alt+H</kbd> auto-matches &amp; previews the upcoming collectible guide). Spot a side chest? Press <kbd>Alt+V</kbd> to <b>Off-Route Detour</b> and snap right back!',
+        's6.c2_p': 'Even with web filters OFF, <kbd>Alt+F</kbd> checks off route progress without altering your personal web pins (guide waypoints skip locally, <kbd>Alt+H</kbd> auto-matches &amp; previews upcoming collectible photos, and auto-pass defaults to <b>OFF</b>, <code>~5m</code> when enabled). Spot a side chest? Press <kbd>Alt+V</kbd> to <b>Off-Route Detour</b> and snap right back!',
         's6.c3_t': 'Sections &amp; Stop Route (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)',
         's6.c3_p': 'Press <kbd>Alt+F5</kbd>/<kbd>F6</kbd> to switch sections, <kbd>Alt+E</kbd> to cycle &amp; wrap collectibles, reset a single section or the whole route on Web Map, and press <kbd>Alt+F7</kbd> anytime to clear the route.',
         's7.title': 'Cross-Map Progress Sync (6-Way Importer)',
@@ -1530,8 +1653,21 @@
         's7.s2_t': 'Delta-Safe 1-Click Rollback',
         's7.s2_p': 'Before batch-marking (up to 100 pins per batch), the importer records a delta snapshot of newly added pins only so you can undo cleanly without affecting pre-existing marks.',
         's7.nudge': 'Just migrated hundreds of pins in seconds? Buying the dev a coffee helps keep every provider synced!',
+        'sw.title': '1-Tap Paimon.moe Wish Import (No PowerShell Needed)',
+        'sw.where': '<span class="where-label">📍 Where to open:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 3: Wish</span> → <span class="where-step where-step--cta">1-Tap Import to Paimon.moe</span>',
+        'sw.lead': 'Extract your Genshin Impact Wish History URL directly from your local game cache in one click — no PowerShell scripts or external tools required.',
+        'sw.fig_cap': '1-Tap walkthrough: Open Wish → History in-game (F3) → Popup Tab 3 → 1-Tap Import to Paimon.moe (auto-detects server, keeps Auto-Save OFF).',
+        'sw.c1_t': 'How to Import in 2 Steps',
+        'sw.l1': 'In Genshin Impact, open <b>Wish → History</b> and wait ~2 seconds to refresh the local cache.',
+        'sw.l2': 'Open <b>Popup → Tab 3 (Wish)</b> → click <b>1-Tap Import to Paimon.moe</b> (runs <code>1. Read Cache › 2. Validate › 3. Paimon.moe</code> automatically).',
+        'sw.l3': 'Includes automatic server detection (<b>Asia / America / Europe / CN</b>), <b>Copy Wish URL</b>, optional <b>Auto Save</b> (OFF by default so you verify UID first), a built-in 1-tap button on <code>paimon.moe/wish/import</code>, and quick shortcuts for <i>Wish History / Timeline / Achievements</i>.',
+        'sw.open_import': 'Open Paimon.moe Import ↗',
+        'sw.open_wish': 'Open Wish History ↗',
+        'sw.c2_t': 'Strict Local-Only Privacy',
+        'sw.c2_p': 'The Desktop App reads only your local game browser cache in-process, validates safely, and hands the URL straight to your browser’s <code>paimon.moe</code> tab — <b>your <code>authkey</code> is never stored on disk, logged, included in diagnostics, or sent anywhere else</b>.',
+        'sw.tip': '<b>Quick Tip:</b> If your link expires or isn’t cached yet, simply open <b>Wish → History</b> in-game for 2 seconds and click Refresh (<code>↻</code>) at the top of Tab 3.',
         's8.title': 'All 16 Hotkeys, Controller & Conflict Advisor',
-        's8.where': '<span class="where-label">📍 Where to customize:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 3: Hotkeys</span> → <span class="where-step where-step--cta">Keyboard / Controller Toggle</span>',
+        's8.where': '<span class="where-label">📍 Where to customize:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 4: Hotkeys</span> → <span class="where-step where-step--cta">Keyboard / Controller Toggle</span>',
         's8.lead': 'Defaults use left-hand Alt combos (no Shift; they still work while you hold Shift to sprint). <kbd>Alt + F2</kbd> / <kbd>Alt + F3</kbd> / <kbd>Alt + F5</kbd> / <kbd>Alt + F6</kbd> share F2 (Co-op), F3 (Wish), F5 (Events), and F6 (Battle Pass) with Genshin, but while the game is in front the app swallows the key, so no menu opens. If another program (NVIDIA, AMD, Discord, Steam…) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one; updating keeps the hotkeys you set yourself. Vietnamese Telex/VNI IME physical keys record cleanly too.',
         's8.fig_cap': 'Live key rebinding (Alt+F → Alt+G) → click Save Hotkeys → switch to Xbox / PlayStation / Switch Gamepad preset.',
         's8.th1': 'Action', 's8.th2': 'Keyboard Default', 's8.th3': 'Gamepad Safe Preset', 's8.th4': 'Description',
@@ -1546,7 +1682,7 @@
         'hk.guide_n': 'Guide Card', 'hk.guide_d': 'Cycles Photo Guide Card compact → large → closed',
         'hk.gn_n': 'Next Guide Tip', 'hk.gn_d': 'Cycles community tips & guide screenshots',
         'hk.radar_n': 'Toggle Live Radar', 'hk.radar_d': 'Shows or hides 60 fps Live Radar Map',
-        'hk.tog_n': 'Show/Hide Mini-HUD', 'hk.tog_d': 'Toggles the floating Mini-HUD overlay',
+        'hk.tog_n': 'Show/Hide Mini-HUD', 'hk.tog_d': 'Toggles the floating Mini-HUD overlay (Auto-Target stays active)',
         'hk.lay_n': 'Edit HUD Layout', 'hk.lay_d': 'Drag/resize Mini-HUD & Radar (press again to save)',
         'hk.sw_n': 'Switch Game ↔ Map', 'hk.sw_d': 'Toggles focus between Genshin and active map browser',
         'hk.sy_n': 'Sync Map (M)', 'hk.sy_d': 'Manual Map (M) sync + mark closest pin (<60m)',
@@ -1571,19 +1707,20 @@
       },
       ja: {
         'brand.sub': '完全図解ガイドブック＆取扱説明書',
-        'search.placeholder': 'キーワード検索 (レーダー, Alt+F, Kongying...)',
+        'search.placeholder': 'キーワード検索 (レーダー, Alt+F, Paimon.moe, 効果音...)',
         'live.checking': 'ローカルアプリ',
         'live.online': 'アプリ稼働中',
         'live.offline': 'アプリ未起動',
         'support.btn': '開発支援',
         'toc.heading': 'ガイドブック目次',
         'toc.s1': '導入＆初回同期',
-        'toc.s2': 'コントロールセンター',
-        'toc.s3': '360°追従＆地下階層',
+        'toc.s2': 'コントロール＆効果音',
+        'toc.s3': '360°追従＆サブマップ',
         'toc.s4': 'ミニHUD＆ライブレーダー',
         'toc.s5': '地下＆手動階層ロック',
-        'toc.s6': 'ルート連携＆Alt+F',
+        'toc.s6': 'ルートセンター＆Alt+F',
         'toc.s7': 'マップ間進捗インポート',
+        'toc.s_wish': 'Paimon.moe 祈願履歴',
         'toc.s8': '16ホットキー＆パッド',
         'toc.s9': 'LANスマホ＆不具合報告',
         'support.side_title': '100%無料＆オープンソース',
@@ -1591,7 +1728,7 @@
         'support.side_btn': '開発を支援 · Ko-fi / MoMo',
         'hero.eyebrow': 'HoYoLAB · Kongying Tavern · AppSample — 読み取り専用・アカウント安全設計',
         'hero.title': 'Genshin Helper 図解ガイドブック',
-        'hero.desc': '導入から使いこなしまで全機能を図解: メモリ改変なしの360°ミニマップ追従、高倍率ズーム対応ライブレーダー、フィルターOFFでも動くスマート標記、6方向マップ間同期。',
+        'hero.desc': '導入から使いこなしまで全機能を図解: メモリ改変なしの360°ミニマップ＆サブマップ追従、中心合わせライブレーダー、攻略画像付きルートセンター、6方向マップ間同期、Paimon.moe 祈願履歴ワンタップ取込、種類別効果音設定。',
         'hero.dl_btn': '最新セットアップをDL (GitHub Releases)',
         'hero.crossmap_btn': 'マップ間進捗同期の仕組みを見る',
         'hero.repo_btn': 'GitHub リポジトリ',
@@ -1601,39 +1738,46 @@
         'common.zoom': '拡大表示',
         'common.zoom_hint': '動画をクリックして拡大',
         'common.copy_link': 'リンクをコピー',
-        's1.title': '1. インストール＆初回接続 (30秒)',
+        's1.title': 'インストール＆初回接続 (30秒)',
         's1.lead': '軽量 Pure Rust 製タスクトレイ常駐アプリ (~9.0 MB、Python不要) と Chromium/Firefox 用ブラウザ拡張機能を組み合わせて動作します。',
+        's1.flow': '<span class="where-label">🚀 導入〜ゲーム開始までの流れ:</span> <span class="where-step">1. Setup (.exe) 導入</span> → <span class="where-step">2. 拡張を追加＆ピン留め</span> → <span class="where-step where-step--cta">3. GenshinHelper.exe 起動＆ON (Active)</span> → <span class="where-step">4. マップを開いてゲーム内で M</span>',
         's1.install_path_note': '<b>💡 インストール先の重要ヒント:</b> GitHub Releases から <code>GenshinHelper-Setup-*.exe</code> を落とし <b>管理者として実行</b>してください (Windows UIPIによるホットキー/HUD遮断を防ぐため)。セットアップ中に <b>インストール先フォルダ</b> (既定: <code>C:\\Program Files\\Genshin Helper</code>) を確認しておくと便利です — Chromium 用の <code>extension</code> フォルダは <u>すでにその中に含まれており</u>、Storeからの追加DLは不要です！初回起動時は公開マップデータ (~15 MB) を自動保存します。',
         's1.b1_t': '手順 1 — デスクトップアプリ導入',
-        's1.b1_p': '<code>GenshinHelper-Setup-*.exe</code> を<b>管理者として実行</b> → インストール先を確認 (例: <code>C:\\Program Files\\Genshin Helper</code>) → トレイにパイモン/コンパスアイコンが出ることを確認。',
-        's1.b_ext_t': '手順 2 — ブラウザ拡張機能を導入',
-        's1.b_ext_p': '<b>Chrome / Edge / Brave:</b> 拡張機能管理を開く → <b>デベロッパーモード</b> ON → <b>パッケージ化されていない拡張機能を読み込む</b> → インストール先内の <code>extension</code> フォルダを選択。<br><b>Firefox 140+:</b> 署名済み <code>GenshinHelper-Firefox-*.xpi</code> を Releases から取得 → <code>about:addons</code> へドロップ → <b>追加</b>をクリック。',
-        's1.b2_t': '手順 3 — ボーダレス設定＆マップ起動',
-        's1.b2_p': '原神を<b>ボーダレス</b>に設定（または Popup Tab 2 の<b>ボーダレス起動</b>を使用）するとオーバーレイが前面表示されます。Popup 右上のドロップダウンから対応マップを即座に開けます。',
+        's1.b1_p': '<code>GenshinHelper-Setup-*.exe</code> を<b>管理者として実行</b> → <code>extension</code> が入ったインストール先（既定: <code>C:\\Program Files\\Genshin Helper</code>）を確認します。',
+        's1.b_ext_t': '手順 2 — 拡張機能を追加＆ピン留め',
+        's1.b_ext_p': '<b>Chrome / Edge / Brave:</b> 拡張機能管理を開く → <b>デベロッパーモード</b> ON → <b>パッケージ化されていない拡張機能を読み込む</b> → インストール先内の <code>extension</code> フォルダを選択し、ツールバーに<b>ピン留め</b>します。<br><b>Firefox 140+:</b> 署名済み <code>GenshinHelper-Firefox-*.xpi</code> を Releases から取得 → <code>about:addons</code> へドロップ → <b>追加</b>をクリック。',
+        's1.b_on_t': '手順 3 — GenshinHelper.exe 起動＆ON (Active)',
+        's1.b_on_p': '<code>GenshinHelper.exe</code> を起動します（デスクトップ／スタートメニューから<b>管理者として実行</b> — <u>メイン画面はなく</u>右下<b>タスクトレイ <code>^</code></b> に常駐します）。ピン留めした拡張 Popup を開き、<code>待機 0%</code>／<code>Offline</code> なら <b>ON</b> を押して緑色の <b>Active</b> 点灯を確認してからゲームへ進みます。',
+        's1.b2_t': '手順 4 — マップを開いてゲーム内で M',
+        's1.b2_p': 'Popup 上部でマップ（HoYoLAB / AppSample / Kongying）を選び<b>マップを開く</b>（開済なら <code>F5</code>）→ 原神を<b>ボーダレス</b>表示（または Tab 2 の<b>ボーダレス起動</b>）で起動 → ゲーム内で一度 <kbd>M</kbd> を押せば初回位置合わせ完了です。',
         's1.tools_t': '便利なショートカット: ブラウザ管理画面コピー＆マップ起動',
         's1.tools_hint': 'ブラウザのセキュリティ仕様上、Webページから <code>chrome://extensions</code> 等へ直接リンクできません。下のボタンで <b>1クリックコピー</b> → 新しいタブ (<kbd>Ctrl+T</kbd>) → 貼り付け (<kbd>Ctrl+V</kbd>) → <kbd>Enter</kbd> で開けます：',
         's1.open_hoyolab': 'HoYoLABマップを開く ↗',
         's1.open_appsample': 'AppSampleを開く ↗',
         's1.open_kongying': 'Kongying v3を開く ↗',
         's1.fig_cap': 'セットアップ流れ: extensionフォルダの場所確認 → コピー → ChromeでCtrl+V →「パッケージ化されていない…」から読み込み → ピン留め＆Firefox .xpi導入。',
-        's1.tip': 'ブラウザに Genshin Helper をピン留めし、HoYoLAB / Kongying / AppSample を開いた状態で（開済なら F5）ゲーム内で一度 <b>M</b> キーを押せば初回同期完了です。',
+        's1.tip': '<b>毎回プレイ時の手順:</b> <code>GenshinHelper.exe</code> を起動して Popup が <b>ON / Active</b> であることを確認 → Webマップを開く（開済なら <code>F5</code>）→ 原神内で一度 <b>M</b> を押して初期位置を合わせます。Chrome/Edge/Brave で新しい Setup を上書き更新した後は <code>chrome://extensions</code> で一度 <b>再読み込み (↻)</b> を押してください（Firefox 140+ は自動更新または <code>.xpi</code> 上書きに対応）。',
         's1.nudge': '設定が完了しましたか？探索が快適になったと感じたらぜひコーヒー1杯分のご支援をご検討ください。',
         's2.title': 'コントロールセンター Popup の見方',
         's2.lead': '520×580px の拡張ポップアップから VI/EN/JA 表示・ルートセンター・Paimon.moe 祈願履歴ワンタップ取込・マップ間同期・電源・マップ起動をワンストップで操作できます。',
-        's2.fig_cap': '操作ツアー: マップ切替ドロップダウン＋開く → 電源モード切替 → レーダー＆簡易UI → ツールタブ → Discord ＆ 支援ボタン。',
+        's2.fig_cap': '操作ツアー: マップ切替ドロップダウン＋開く → 電源モード切替 → レーダー＆簡易UI＆種類別効果音 → ツール＆祈願タブ → Discord ＆ 支援ボタン。',
         's2.c1_t': '3状態電源コントロール (CPU 0%)',
         's2.c1_p': '<b>ON</b> でリアルタイム追跡、<b>待機 0%</b> で CPU/GPU 負荷ゼロのまま待機し即再開、<b>終了</b> でトレイアプリも完全終了します。',
         's2.c2_t': 'マップ選択ドロップダウン＆即起動',
         's2.c2_p': '右上メニューから <b>HoYoLAB</b>・<b>Kongying (OS)</b>・<b>AppSample</b> を選び、ボタン1つで該当タブを開くかフォーカス移動できます（他タブへ干渉しません）。',
         's2.c3_t': 'HoYoLAB簡易UI・言語＆フッター操作',
         's2.c3_p': '<b>HoYoLAB簡易UI</b> で広告枠を隠したり <b>VI / EN / JA</b> 表示＋ピン名言語を切替可能。下段バーから <b>Discord</b>・<b>不具合報告</b> (.zip)・<b>支援</b> へすぐアクセスできます。',
+        's2.c4_t': '音量調整＆種類別効果音の個別ON/OFF',
+        's2.c4_p': '操作タブの<b>効果音</b>カードで音量調整（0〜100%＋<b>試聴</b>ボタン）と4種類の効果音を個別に切り替え可能: <b>マップ(M)</b>（全体マップ同期／手動位置指定）、<b>ピン完了</b>（<code>Alt+F</code> / <code>Alt+F11</code> / <code>Alt+T</code>）、<b>ナビ・HUD</b>（ルート・固定・HUD/レーダー切替）、<b>警告・通知</b>（警告・エラー・<code>Alt+F12</code>）。<code>M</code>同期音だけ消してピン標記音を残せます。',
+        's2.c5_t': '検証済み1クリック自動アップデート',
+        's2.c5_p': 'Popup 上部のバージョンバッジからアプリ更新の確認・導入（<code>SHA256SUMS.txt</code>＋GitHub Build Provenance で検証）や公開マップデータの最新化を実行できます。',
         's3.title': 'マップ (M) 自動同期＆360°ミニマップ追従',
         's3.lead': '画面ピクセルだけを読み取る100%受動型コンピュータビジョン — ゲームメモリ読み書きなし・SendInput偽装入力ゼロで安心です。',
         's3.fig_cap': '実機動作例: 360°ミニマップ追従 → 宝箱の前で Alt+F 標記 → Webマップ側も自動チェック (録画動画の再生画面でも認識動作)。',
         's3.c1_t': 'マップ (M) 開放時の自動位置合わせ',
         's3.c1_p': 'ゲーム内で全体マップ (M) を開く（または <kbd>Alt+F11</kbd>）と、ワープポイントや地名を認識し 16:9 / 21:9 / 16:10 を問わず自動でWebマップを移動します。',
         's3.c2_t': 'ミニマップ＆360°カメラ視界追従',
-        's3.c2_p': '基準座標の取得後は、左上のミニマップ円とカメラ向き視界を SIFT＋位相相関で連続追跡します。Windows 11 HDR 10-bit 環境 (WGCトーンマッピング) にも対応。',
+        's3.c2_p': 'SIFT＋位相相関で現在地とカメラ向きを連続追跡し、サブマップ（淵下宮・層岩巨淵・往日の海・古の聖山など）へのワープ後も <code>M</code> を押さずに自動再測位。左上パイモンアイコン非表示時や Windows 11 HDR 10-bit (WGCトーンマッピング) にも対応。',
         's4.title': 'ミニHUD・攻略画像カード＆ライブレーダー (60 fps)',
         's4.where': '<span class="where-label">📍 有効にする場所:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">操作タブ</span> → <span class="where-step where-step--cta">ミニHUD / ライブレーダー</span> <span>(<kbd>Alt+X</kbd> / <kbd>Alt+`</kbd>)</span>',
         's4.lead': 'シングルモニターでもブラウザを見返すことなく、ゲーム画面上で方向・距離・攻略画像カード・右下 60fps ライブレーダーを確認できます。',
@@ -1642,8 +1786,9 @@
         's4.l1': '<kbd>Alt+H</kbd> を押すごとに「小カード → 大画像 → 非表示」を順番に切り替えます。',
         's4.l2': '<kbd>Alt+N</kbd> で他の投稿者の攻略ヒントや別アングル画像へ切替。ピン名・カード表記も Popup の言語設定 (<b>VI / EN / JA</b>) に自動追従します。',
         's4.l3': '<kbd>Alt+F3</kbd> でミニHUD＆レーダーの配置とサイズをマウスドラッグ変更できます（初回位置検出前でも編集可）。再押下で保存。',
+        's4.l4': '<b>ミニHUD OFFでも自動ターゲット継続:</b> <b>ミニHUD＆スポットカード</b>を無効にしても（Popup または <kbd>Alt+X</kbd>）、移動・ワープ時のターゲット切替は Webマップ・ライブレーダー・<kbd>Alt+F</kbd>/<kbd>Alt+E</kbd> 向けに動作し続け、近くのピンへ素早く切替えつつ手動ロック（<kbd>Alt+E</kbd>）は維持します。',
         's4.c2_t': 'ライブレーダーマップ (既定 OFF = 負荷 0%)',
-        's4.r1': '<kbd>Alt+`</kbd> で右下にライブレーダーを表示/非表示（UID保護対応）。上下階にあるピンには見やすい <b>▲/▼/↕</b> 階層バッジを直接表示します。',
+        's4.r1': '<kbd>Alt+`</kbd> で右下にライブレーダーを表示/非表示（UID保護対応）。<b>実座標に中心を合わせた円形マーカー</b>で実際の距離関係が一目で分かり、高コントラストな <b>▲/▼/↕</b> 階層バッジと固定中ピンの金枠＋南京錠アイコンを表示します。',
         's4.r2': 'レーダー枠上で<b>マウスホイール</b>を回すと密集ピンが見やすい <b>+2.8</b> まで滑らかに拡大できます。',
         's4.r3': 'Popup の<b>配信・録画に映す</b>をONにすると、Alt+Tab時のみ自動非表示を保ちつつ OBS やスクショに HUD を映せます。',
         's5.title': '地下多層マップ＆手動位置・階層ロック',
@@ -1652,13 +1797,27 @@
         's5.fig_cap': 'Shift + 右クリック操作例: Webマップ上のクリック地点へキャラ位置を即補正し、地下階層 B1/B2 をロックする様子。',
         's5.tip': '<b>小技:</b> HoYoLAB / AppSample / Kongying いずれのWebマップ上でも <kbd>Shift</kbd> + <b>右クリック</b> すれば現在地修正や地下階層 (<code>B1/B2</code>) ロックが可能。いつでも<b>自動追従に戻す</b>ことができます。',
         's6.title': '回収ルート (Route) ＆ フィルターOFF時スマート標記',
-        's6.where': '<span class="where-label">📍 開き方:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">ツールタブ</span> → <span class="where-step where-step--cta">Webルート連携 → 読込</span>',
+        's6.where': '<span class="where-label">📍 開き方:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">ツールタブ</span> → <span class="where-step where-step--cta">Webルート連携 (ルートセンター ↗ / 読込)</span>',
         's6.lead': '回収ルート上の収集物・ワープポイント・洞窟入口をつなぐラインをライブレーダーと全体マップ (M) の両方へ直接表示します。',
         's6.fig_cap': '実機クリップ: 全体マップ (M) へのルート線重畳、Alt+F5 / Alt+F6 区間移動、Web側フィルターOFF状態での Alt+F 直接標記。',
+        's6.fig_hub_cap': '4タブ ルートセンター＆Webマップで選ぶ: キーワード検索 → 取得＆有効化 → Webマップで表示 → #gh-route-drawer で区間ON/OFF＆個別0%リセット。',
+        's6.hub_t': '4タブ構成 ルートセンター',
+        's6.hub_t1': '<b>Tab 1 — 保存済みライブラリ:</b> 保存ルートや区間ごとの進捗を確認し、ワンクリック有効化や特定区間のみの実行・書き出しが行えます。',
+        's6.hub_t2': '<b>Tab 2 — ファイル読込＆結合:</b> HoYoLAB の <code>share_id=...</code> URL、BetterGI JSON、または <code>.ghroute.json</code> を読み込み、複数ファイルを1本のルートへ結合します。',
+        's6.hub_t3': '<b>Tab 3 — ピンから作成 (TSP):</b> マップ上の絞り込んだピンをまとめ、最短回収順に自動並び替えします。',
+        's6.hub_t4': '<b>Tab 4 — コミュニティルート庫:</b> HoYoLAB・公開 BetterGI リポジトリからオンデマンド取得。カテゴリチップ（聖遺物12h・精鋭400・素材・特産品・鉱石）と日/英/越/略称検索に対応。',
+        's6.pick_t': 'Webマップで選ぶ ＆ #gh-route-drawer ドロワー',
+        's6.pick_l1': 'ルートカードやプレビュー画面から<b>Webマップで選ぶ</b>を押すと、マップ上に区間別の色分けルート線（S1・S2・S3…）を描画します。',
+        's6.pick_l2': 'マップ右側の <code>#gh-route-drawer</code> ドロワーで未開放エリアの区間を個別にOFFへ切り替えたり、選択区間のみを書き出せます。',
+        's6.pick_l3': '各行右端の <code>↺</code> を押すと<b>その1区間だけを 0% リセット</b>し、上部の <b>0% リセット</b> でルート全体の進捗を初期化できます。',
+        's6.safe_t': '安全な追従設定 ＆ 自動アシスト機能',
+        's6.safe_l1': '<b>回収地点の自動通過 (~5m) は既定 OFF:</b> 通過しただけで誤って次へ進まないよう、既定では <kbd>Alt+F</kbd> による手動完了を優先します。',
+        's6.safe_l2': '<b>近くへ自動切替 (≤ 15m) ＆ <kbd>Alt+V</kbd>:</b> ルート付近の未取得ピンへの自動切替提案に加え、<kbd>Alt+V</kbd> で寄り道してからすぐ元のルートへ復帰できます。',
+        's6.safe_l3': '<b><kbd>Alt+H</kbd> 画像自動マッチング＆純粋な案内点:</b> 次の収集ポイントに合わせて攻略画像を自動選定し、中継案内点はローカル通過のみで個人Webピンを汚しません。',
         's6.c1_t': 'ルートセンター＆1クリック読込',
-        's6.c1_p': '<b>ルートセンター</b>から配布ルートを読み込んだり、<b>Webマップで選ぶ</b>から全体図と固定ドロワーで区間ON/OFF・書き出しができ、HoYoLABルート・<code>share_id=...</code> URL・<code>.ghroute.json</code> にも対応します。',
+        's6.c1_p': '<b>ルートセンター</b>から配布ルートを英/越/日・略称・よみがな検索で読み込み、<b>Webマップで選ぶ</b>から全体図と固定ドロワーで区間ON/OFF・書き出し、Popup から保存済ルートや全体マップ (M) オーバーレイ表示（<code>完全 / 簡易 / オフ</code>）を即切替。HoYoLABルート・<code>share_id=...</code> URL・<code>.ghroute.json</code> にも対応します。',
         's6.c2_t': 'スマート標記 (<kbd>Alt+F</kbd>) ＆ 寄り道 (<kbd>Alt+V</kbd>)',
-        's6.c2_p': 'Web側のフィルターOFFでも <kbd>Alt+F</kbd> で正確に標記します（案内ポイントはローカル通過し、<kbd>Alt+H</kbd> で次の収集ガイドを自動先読み）。途中の宝箱には <kbd>Alt+V</kbd> で一時寄り道して戻れます。',
+        's6.c2_p': 'Web側のフィルターOFFでも <kbd>Alt+F</kbd> はWeb個人ピンを汚さずルート進捗のみ記録（案内ポイントはローカル通過、<kbd>Alt+H</kbd> で次の収集ガイド画像を自動マッチング、自動通過は既定 <b>OFF</b>／ON時 <code>~5m</code>）。途中の宝箱には <kbd>Alt+V</kbd> で一時寄り道して戻れます。',
         's6.c3_t': '区間切替＆ルート終了 (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)',
         's6.c3_p': '<kbd>Alt+F5</kbd>/<kbd>F6</kbd> で区間移動、<kbd>Alt+E</kbd> で収集ピンをループ切替、区間別/全体リセットに対応し、<kbd>Alt+F7</kbd> でルートを即終了できます。',
         's7.title': 'マップ間進捗同期 (6方向インポーター)',
@@ -1674,8 +1833,21 @@
         's7.s2_t': '差分のみの安全スナップショット＆1クリック復元',
         's7.s2_p': '一括書き込み (1回最大100ピン) の前に「今回新しく追加したピンだけ」を記録するため、既存の標記を壊さずいつでも 1クリックで綺麗にロールバックできます。',
         's7.nudge': '何百ものピンが数秒で移行できましたか？手作業の時間を大幅に節約できたら、コーヒー1杯の応援をいただけると嬉しいです！',
+        'sw.title': 'Paimon.moe 祈願履歴ワンタップ取込 (PowerShell不要)',
+        'sw.where': '<span class="where-label">📍 開き方:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">Tab 3: 祈願</span> → <span class="where-step where-step--cta">Paimon.moeへワンタップ取込</span>',
+        'sw.lead': 'PowerShell スクリプトや外部ツールを使わず、PC内のゲームローカルキャッシュから祈願履歴 URL をワンタップで読み取ります。',
+        'sw.fig_cap': 'ワンタップ操作動画: ゲーム内で祈願 → 履歴 (F3) を開く → Popup Tab 3 → Paimon.moeへワンタップ取込（サーバー自動判定・自動保存は既定OFF）。',
+        'sw.c1_t': '2ステップ取込手順',
+        'sw.l1': '原神ゲーム内で <b>祈願 → 履歴</b> を開き、約2秒待ってローカルキャッシュを更新します。',
+        'sw.l2': '<b>Popup → Tab 3 (祈願)</b> を開き <b>Paimon.moeへワンタップ取込</b> をクリック（<code>1. キャッシュ読込 › 2. 検証 › 3. Paimon.moe</code> が自動進行）。',
+        'sw.l3': 'サーバー自動判定（<b>Asia / America / Europe / CN</b>）、<b>祈願URLをコピー</b>、<b>自動保存</b>オプション（既定OFF・UID確認後に保存可能）、<code>paimon.moe/wish/import</code> 上のワンタップボタン、<i>祈願履歴・イベント・アチーブメント</i>へのショートカット付き。',
+        'sw.open_import': 'Paimon.moe 取込を開く ↗',
+        'sw.open_wish': '祈願履歴を見る ↗',
+        'sw.c2_t': 'ローカル完結のプライバシー保護',
+        'sw.c2_p': 'デスクトップアプリは端末内のゲームブラウザキャッシュのみをメモリ上で安全に読み取り、お使いのブラウザの <code>paimon.moe</code> タブへ直接渡します — <b><code>authkey</code> を保存・ログ出力・診断バンドル同梱・第三者サーバーへ送信することは一切ありません</b>。',
+        'sw.tip': '<b>ヒント:</b> リンク期限切れやキャッシュ未検出の際は、ゲーム内で<b>祈願 → 履歴</b>を2秒ほど開き直し、Tab 3 上部の更新ボタン (<code>↻</code>) を押してください。',
         's8.title': '全16ホットキー・コントローラー＆競合アドバイザ',
-        's8.where': '<span class="where-label">📍 変更方法:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">Tab 3: ホットキー</span> → <span class="where-step where-step--cta">キーボード / コントローラー切替</span>',
+        's8.where': '<span class="where-label">📍 変更方法:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">Tab 4: ホットキー</span> → <span class="where-step where-step--cta">キーボード / コントローラー切替</span>',
         's8.lead': '既定設定は Shift 不要の左手 Alt コンボです（Shiftダッシュ中も発動）。<kbd>Alt + F2</kbd> / <kbd>Alt + F3</kbd> / <kbd>Alt + F5</kbd> / <kbd>Alt + F6</kbd> はゲーム内の F2 (マルチ)・F3 (祈願)・F5 (イベント)・F6 (紀行) と重なりますが、原神が前面の間はトリガーキーをアプリが遮断するためメニューは開きません。他ソフト (NVIDIA・AMD・Discord・Steam等) と競合する場合は空きキーを提案します。MS-IME 等の日本語入力中でも IME 制御キー誤入力を弾きつつ物理キーを正確に記録します。',
         's8.fig_cap': 'キー変更手順: 入力枠クリック (Alt+F → Alt+G) → 保存 → コントローラー (Xbox / PS / Switch) プリセット切替。',
         's8.th1': '操作', 's8.th2': 'キーボード既定', 's8.th3': 'パッド安全プリセット', 's8.th4': '説明',
@@ -1690,7 +1862,7 @@
         'hk.guide_n': 'ガイドカード', 'hk.guide_d': '攻略画像カードを 小 → 大 → 非表示 の順で切替',
         'hk.gn_n': '次のガイドヒント', 'hk.gn_d': 'コミュニティ投稿の別画像・ヒントへ切替',
         'hk.radar_n': 'ライブレーダー切替', 'hk.radar_d': '60fps ライブレーダーの表示/非表示',
-        'hk.tog_n': 'ミニHUD表示切替', 'hk.tog_d': '画面上のミニHUDを一時的に隠す/再表示',
+        'hk.tog_n': 'ミニHUD表示切替', 'hk.tog_d': '画面上のミニHUDを一時的に隠す/再表示 (自動ターゲットは継続)',
         'hk.lay_n': 'HUD配置を編集', 'hk.lay_d': 'ミニHUDとレーダーの位置・大きさをドラッグ調整',
         'hk.sw_n': 'ゲーム ↔ マップ切替', 'hk.sw_d': '原神と開いているWebマップのフォーカス切替',
         'hk.sy_n': 'マップ (M) 同期', 'hk.sy_d': '手動でマップ (M) 同期＆カーソル最寄り標記 (<60m)',
@@ -1827,9 +1999,19 @@
         const val = curLang === 'vi' ? viDefaults[k] : (dict[k] || (I18N.en && I18N.en[k]) || viDefaults[k]);
         if (val !== undefined) el.setAttribute('placeholder', val);
       });
-      const mediaLang = curLang === 'vi' ? 'vi' : 'en';
+      const JA_VIDEO_BASES = new Set([
+        'popup-deck',
+        'route-center',
+        'crossmap-sync',
+        'wish-import',
+        'hotkeys-gamepad',
+        'bug-report',
+      ]);
       document.querySelectorAll('video.guide-video[data-video-base]').forEach((vid) => {
         const base = vid.getAttribute('data-video-base');
+        const mediaLang = curLang === 'vi'
+          ? 'vi'
+          : (curLang === 'ja' && JA_VIDEO_BASES.has(base) ? 'ja' : 'en');
         const poster = `media/guide/${base}-${mediaLang}.webp`;
         const srcUrl = `media/guide/${base}-${mediaLang}.mp4`;
         const srcEl = vid.querySelector('source');

@@ -7,12 +7,14 @@ body:
     attributes:
       value: |
         ### 📖 Already Built? Check the Illustrated Guide first
-        [Overview](https://tuanminh26596.github.io/Genshin-helper/?lang=en) · [HUD & Live Radar](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) · [Underground](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-underground) · [Routes](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-routes) · [Cross-Map Sync](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-crossmap) · [All 14 Hotkeys & Gamepad](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hotkeys) · [LAN Mobile Map](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-lan-mobile)
+        [Overview](https://tuanminh26596.github.io/Genshin-helper/?lang=en) · [Control & Audio Chimes](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-audio-cues) · [HUD & Live Radar](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) · [Underground](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-underground) · [Routes](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-routes) · [Route Center & Pick on Web Map](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-route-center) · [Cross-Map Sync](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-crossmap) · [Paimon.moe 1-Tap Wish Import](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-wish) · [All 16 Hotkeys & Gamepad](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hotkeys) · [LAN Mobile Map](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-lan-mobile)
 
         - **Drag / Resize Radar & Mini-HUD:** press **`Alt+F3`**, drag or resize edges/corners, press **`Alt+F3`** again to save.
         - **Toggle / Zoom Radar:** press **``Alt+` ``** to show/hide · hover & scroll **mouse wheel** to zoom (`+2.8`).
         - **Photo Guide Cards & Rebinding:** **`Alt+H`** / **`Alt+N`** for tips · **`Alt+X`** toggle HUD · customize keyboard/gamepad in **Popup → Hotkeys**.
         - **Underground Lock, Routes & 6-Way Sync:** **`Shift + Right-Click`** on Web Map to lock `B1/B2` · **Popup → Tools** for Routes, 6-Way Sync (HoYoLAB / AppSample / Kongying), and LAN Companion.
+        - **Route Center & Pick on Web Map:** **Popup → Tools → Route Center ↗** (4 tabs: Saved Library, Multi-File Merge, TSP Pin Builder, Community Packs + **Pick on Web Map** side drawer with per-section reset & auto `Alt+H` photo guides).
+        - **Per-Event Audio Chimes & 1-Tap Wish Import:** toggle 4 chime groups independently in **Popup → Control** · **Popup → Tab 3 (Wish)** for 1-Tap Paimon.moe import (no PowerShell).
 
   - type: dropdown
     id: area
@@ -22,11 +24,13 @@ body:
         - "Live Radar / Mini-HUD / Guide Cards"
         - "Minimap Tracking / Auto-Sync / HDR"
         - "Underground / Floor Detection"
-        - "M-Map Farming Routes"
+        - "Route Center / M-Map Farming Routes"
         - "Browser Extension / Cross-Map Sync (HoYoLAB / AppSample / Kongying)"
         - "Hotkeys / Gamepad"
         - "LAN Companion (Mobile)"
         - "Installer / Auto-Updater"
+        - "Paimon.moe 1-Tap Wish Import"
+        - "Audio Chimes / Notifications"
         - "Other"
     validations:
       required: true
