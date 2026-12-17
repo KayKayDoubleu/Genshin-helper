@@ -11,8 +11,8 @@
         return;
     }
 
-    const SCRIPT_VERSION = 'v5.10.2';
-    const SCRIPT_BUILD = '5.10.2-r1';
+    const SCRIPT_VERSION = 'v5.10.3';
+    const SCRIPT_BUILD = '5.10.3-r1';
 
     function bootGenshinHelper() {
     if (window.__gh_booted_build === SCRIPT_BUILD) return;
