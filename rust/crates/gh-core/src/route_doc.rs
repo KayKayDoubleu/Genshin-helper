@@ -103,6 +103,19 @@ pub struct RouteStop {
     pub video_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide_pin_id: Option<String>,
+}
+
+/// Validates an external guide pin ID, accepting only bounded ASCII HoYoLAB numeric IDs.
+pub fn sanitize_guide_pin_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    (!trimmed.is_empty() && trimmed.len() <= 24 && trimmed.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| trimmed.to_owned())
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -115,6 +128,12 @@ pub struct RouteSection {
     pub anchor_teleport: Option<RouteAnchor>,
     pub stops: Vec<RouteStop>,
     pub edges: Vec<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_name: Option<String>,
 }
 
 impl RouteSection {
@@ -221,6 +240,28 @@ impl RouteDocument {
             }
             if sec.anchor_teleport.is_none() {
                 sec.anchor_teleport = resolve_section_anchor(&sec.stops, self.map_id, db);
+            }
+            if let Some(ref mut an) = sec.area_name {
+                let trimmed = an.trim();
+                if trimmed.is_empty() {
+                    sec.area_name = None;
+                } else if trimmed.len() != an.len() {
+                    *an = trimmed.to_owned();
+                }
+            }
+            if let Some(d) = db {
+                if sec.area_id.is_none()
+                    && let Some((aid, aname)) = resolve_section_area(sec, self.map_id, d)
+                {
+                    sec.area_id = Some(aid);
+                    if sec.area_name.is_none() {
+                        sec.area_name = aname;
+                    }
+                } else if let Some(aid) = sec.area_id.filter(|&a| a > 0)
+                    && sec.area_name.is_none()
+                {
+                    sec.area_name = lookup_section_area_name(d, self.map_id, aid);
+                }
             }
         }
     }
@@ -502,6 +543,7 @@ impl RouteAdapter for HoYoLabRouteAdapter {
                 anchor_teleport,
                 stops,
                 edges,
+                ..Default::default()
             });
         }
 
@@ -1256,6 +1298,7 @@ fn parse_raw_point_node(
             img_url,
             video_url,
             icon_url,
+            guide_pin_id: None,
         },
     })
 }
@@ -1476,6 +1519,7 @@ fn enrich_stop_floor(stop: &mut RouteStop, map_id: i32, db: Option<&MultimapDb>)
     stop.note = stop.note.trim().to_owned();
     stop.img_url = stop.img_url.trim().to_owned();
     stop.video_url = stop.video_url.trim().to_owned();
+    stop.guide_pin_id = sanitize_guide_pin_id(stop.guide_pin_id.as_deref());
     stop.floor_id = stop
         .floor_id
         .as_deref()
@@ -1499,6 +1543,52 @@ fn enrich_stop_floor(stop: &mut RouteStop, map_id: i32, db: Option<&MultimapDb>)
     {
         stop.floor_name = lbl;
     }
+}
+
+fn lookup_section_area_name(db: &MultimapDb, map_id: i32, area_id: i32) -> Option<String> {
+    db.maps
+        .get(&map_id)
+        .and_then(|m| m.areas.iter().find(|a| a.id == area_id))
+        .map(|a| a.name.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_section_area(
+    sec: &RouteSection,
+    map_id: i32,
+    db: &MultimapDb,
+) -> Option<(i32, Option<String>)> {
+    const AREA_MAX_DIST: f64 = 2500.0;
+    let wps = db.waypoints_for_map(map_id);
+    if wps.is_empty() {
+        return None;
+    }
+    if let Some(ref anchor) = sec.anchor_teleport
+        && !anchor.auto_suggested
+        && let Some(pid_str) = anchor.point_id.as_deref()
+        && let Ok(pid) = pid_str.trim().parse::<i64>()
+        && let Some(wp) = wps.iter().find(|w| w.id == pid && w.area_id > 0)
+    {
+        return Some((wp.area_id, lookup_section_area_name(db, map_id, wp.area_id)));
+    }
+    let (lat, lng) = sec
+        .anchor_teleport
+        .as_ref()
+        .filter(|a| !a.auto_suggested)
+        .map(|a| (a.lat, a.lng))
+        .or_else(|| sec.stops.first().map(|s| (s.lat, s.lng)))?;
+    if !lat.is_finite() || !lng.is_finite() {
+        return None;
+    }
+    let (wp, dist) = wps
+        .iter()
+        .filter(|w| w.area_id > 0 && w.x_pos.is_finite() && w.y_pos.is_finite())
+        .map(|w| (w, (w.y_pos - lat).hypot(w.x_pos - lng)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if dist > AREA_MAX_DIST {
+        return None;
+    }
+    Some((wp.area_id, lookup_section_area_name(db, map_id, wp.area_id)))
 }
 
 fn resolve_section_anchor(
@@ -1947,6 +2037,7 @@ impl RouteAdapter for BetterGiRouteAdapter {
                 img_url: String::new(),
                 video_url: String::new(),
                 icon_url: String::new(),
+                guide_pin_id: None,
             };
             enrich_stop_floor(&mut stop, map_id, db);
             current.push(stop);
@@ -1995,6 +2086,7 @@ impl RouteAdapter for BetterGiRouteAdapter {
                 anchor_teleport,
                 stops,
                 edges,
+                ..Default::default()
             });
         }
 
@@ -2349,6 +2441,7 @@ pub fn build_route_doc_from_pins(
                     img_url: String::new(),
                     video_url: String::new(),
                     icon_url: String::new(),
+                    guide_pin_id: None,
                 };
                 enrich_stop_floor(&mut tp_stop, resolved_map, db);
                 stops.push(tp_stop);
@@ -2379,6 +2472,7 @@ pub fn build_route_doc_from_pins(
                     img_url: p.img_url.clone(),
                     video_url: String::new(),
                     icon_url: p.icon_url.clone(),
+                    guide_pin_id: None,
                 };
                 enrich_stop_floor(&mut stop, resolved_map, db);
                 stops.push(stop);
@@ -2404,6 +2498,7 @@ pub fn build_route_doc_from_pins(
                     anchor_teleport,
                     stops,
                     edges,
+                    ..Default::default()
                 },
             });
         }
@@ -2722,6 +2817,7 @@ mod tests {
                     ..Default::default()
                 }],
                 edges: Vec::new(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -3237,5 +3333,177 @@ mod tests {
             }
         });
         assert!(HoYoLabRouteAdapter.parse(&multi, None).is_err());
+    }
+
+    #[test]
+    fn route_stop_guide_pin_id_sanitization_and_serde_roundtrip() {
+        assert_eq!(sanitize_guide_pin_id(Some("  123456 ")), Some("123456".to_owned()));
+        assert_eq!(sanitize_guide_pin_id(Some("")), None);
+        assert_eq!(sanitize_guide_pin_id(Some("bgi:123")), None);
+        assert_eq!(sanitize_guide_pin_id(Some("123/../4")), None);
+        assert_eq!(sanitize_guide_pin_id(Some(&"9".repeat(25))), None);
+
+        let raw = json!({
+            "format": ROUTE_FORMAT,
+            "version": ROUTE_SCHEMA_VERSION,
+            "title": "Enriched Route",
+            "map_id": 2,
+            "sections": [{
+                "index": 0,
+                "name": "S1",
+                "stops": [
+                    {
+                        "id": "bgi:abcd:1",
+                        "kind": "collectible",
+                        "lat": 10.0,
+                        "lng": 20.0,
+                        "guide_pin_id": " 987654 "
+                    },
+                    {
+                        "id": "bgi:abcd:2",
+                        "kind": "collectible",
+                        "lat": 12.0,
+                        "lng": 22.0,
+                        "guide_pin_id": "https://evil.example/987"
+                    }
+                ]
+            }]
+        });
+        let doc = GhRouteJsonAdapter.parse(&raw, None).unwrap();
+        assert_eq!(doc.sections[0].stops[0].guide_pin_id.as_deref(), Some("987654"));
+        assert_eq!(doc.sections[0].stops[1].guide_pin_id, None);
+        let serialized = doc.to_value().unwrap();
+        assert_eq!(serialized["sections"][0]["stops"][0]["guide_pin_id"], "987654");
+        assert!(serialized["sections"][0]["stops"][1].get("guide_pin_id").is_none());
+    }
+
+    #[test]
+    fn route_section_disabled_serde_roundtrip() {
+        let raw = json!({
+            "format": ROUTE_FORMAT,
+            "version": ROUTE_SCHEMA_VERSION,
+            "title": "Section Filter Test",
+            "map_id": 2,
+            "sections": [
+                {
+                    "index": 0,
+                    "name": "S1",
+                    "stops": [{ "id": "bgi:1", "kind": "collectible", "lat": 1.0, "lng": 2.0 }]
+                },
+                {
+                    "index": 1,
+                    "name": "S2",
+                    "disabled": true,
+                    "stops": [{ "id": "bgi:2", "kind": "collectible", "lat": 3.0, "lng": 4.0 }]
+                }
+            ]
+        });
+        let doc = GhRouteJsonAdapter.parse(&raw, None).unwrap();
+        assert!(!doc.sections[0].disabled);
+        assert!(doc.sections[1].disabled);
+
+        let serialized = doc.to_value().unwrap();
+        assert!(serialized["sections"][0].get("disabled").is_none());
+        assert_eq!(serialized["sections"][1]["disabled"], true);
+
+        let roundtrip = GhRouteJsonAdapter.parse(&serialized, None).unwrap();
+        assert!(!roundtrip.sections[0].disabled);
+        assert!(roundtrip.sections[1].disabled);
+    }
+
+    #[test]
+    fn route_section_area_enrichment_and_serde_roundtrip() {
+        use crate::multimap::{AreaEntry, MapMeta};
+        use std::collections::BTreeMap;
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            2,
+            MapMeta {
+                id: 2,
+                name: "Teyvat".to_owned(),
+                areas: vec![
+                    AreaEntry {
+                        id: 2,
+                        name: "Liyue".to_owned(),
+                        name_en: Some("Liyue".to_owned()),
+                    },
+                    AreaEntry {
+                        id: 11,
+                        name: "Natlan".to_owned(),
+                        name_en: Some("Natlan".to_owned()),
+                    },
+                ],
+                waypoints: vec![
+                    WaypointEntry {
+                        id: 1748,
+                        label_id: 3,
+                        is_primary: true,
+                        x_pos: -1473.0,
+                        y_pos: 1263.0,
+                        area_id: 2,
+                        map_id: 2,
+                        ..Default::default()
+                    },
+                    WaypointEntry {
+                        id: 9001,
+                        label_id: 3,
+                        is_primary: true,
+                        x_pos: -4500.0,
+                        y_pos: -800.0,
+                        area_id: 11,
+                        map_id: 2,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let db = MultimapDb {
+            maps,
+            ..Default::default()
+        };
+
+        let raw = json!({
+            "format": ROUTE_FORMAT,
+            "version": ROUTE_SCHEMA_VERSION,
+            "title": "Cross-Nation Route",
+            "map_id": 2,
+            "sections": [
+                {
+                    "index": 0,
+                    "name": "Liyue Part",
+                    "anchor_teleport": { "point_id": "1748", "lat": 1263.0, "lng": -1473.0 },
+                    "stops": [{ "id": "bgi:1", "kind": "collectible", "lat": 1260.0, "lng": -1520.0 }]
+                },
+                {
+                    "index": 1,
+                    "name": "Natlan Part",
+                    "stops": [{ "id": "bgi:2", "kind": "collectible", "lat": -820.0, "lng": -4490.0 }]
+                },
+                {
+                    "index": 2,
+                    "name": "Far Unknown",
+                    "stops": [{ "id": "bgi:3", "kind": "collectible", "lat": 20000.0, "lng": 20000.0 }]
+                }
+            ]
+        });
+        let doc = GhRouteJsonAdapter.parse(&raw, Some(&db)).unwrap();
+        assert_eq!(doc.sections[0].area_id, Some(2));
+        assert_eq!(doc.sections[0].area_name.as_deref(), Some("Liyue"));
+        assert_eq!(doc.sections[1].area_id, Some(11));
+        assert_eq!(doc.sections[1].area_name.as_deref(), Some("Natlan"));
+        assert_eq!(doc.sections[2].area_id, None);
+        assert_eq!(doc.sections[2].area_name, None);
+
+        let serialized = doc.to_value().unwrap();
+        assert_eq!(serialized["sections"][0]["area_id"], 2);
+        assert_eq!(serialized["sections"][0]["area_name"], "Liyue");
+        assert!(serialized["sections"][2].get("area_id").is_none());
+        assert!(serialized["sections"][2].get("area_name").is_none());
+
+        let roundtrip = GhRouteJsonAdapter.parse(&serialized, None).unwrap();
+        assert_eq!(roundtrip.sections[0].area_id, Some(2));
+        assert_eq!(roundtrip.sections[1].area_name.as_deref(), Some("Natlan"));
     }
 }

@@ -814,8 +814,12 @@ impl ServerCallbacks for AppServerCallbacks {
             .filter_map(|item| normalize_raw_nav_pin(item, map_id, Some(&resolver)))
             .collect();
 
+        let mut any_new_community = false;
         for item in bounded_pins {
             if let Some((pin_id, source)) = community_source_of(item) {
+                if !self.state.guide_fetcher.has_community_source(&pin_id) {
+                    any_new_community = true;
+                }
                 self.state
                     .guide_fetcher
                     .register_community_source(&pin_id, source);
@@ -860,7 +864,7 @@ impl ServerCallbacks for AppServerCallbacks {
         let coverage = if filter_changed { None } else { raw_coverage };
 
         let count = norm_pins.len();
-        let any_unmarked = {
+        let (any_unmarked, cur_for_fallback) = {
             let mut nav = self
                 .state
                 .nav_controller
@@ -868,7 +872,14 @@ impl ServerCallbacks for AppServerCallbacks {
                 .unwrap_or_else(|e| e.into_inner());
             let before = nav.collected_ids.len();
             nav.set_pins(norm_pins, filter_changed, coverage);
-            nav.collected_ids.len() < before
+            let cur_fb = if any_new_community {
+                nav.current_target()
+                    .filter(|p| p.stop_kind.is_some() && p.image_url.is_empty())
+                    .cloned()
+            } else {
+                None
+            };
+            (nav.collected_ids.len() < before, cur_fb)
         };
         if any_unmarked {
             if !self.state.sync_active_route_progress_update() {
@@ -878,6 +889,9 @@ impl ServerCallbacks for AppServerCallbacks {
             self.state.push_lan_snapshot(false);
         }
         self.state.broadcast_active_target_state(false);
+        if let Some(cur) = cur_for_fallback {
+            self.state.ensure_guide(Some(&cur));
+        }
         Ok(count)
     }
 
@@ -1313,7 +1327,9 @@ impl ServerCallbacks for AppServerCallbacks {
 
     fn on_route_command(&self, payload: &Value) -> CoreResult<Value> {
         self.state.record_web_input("on_route_command", payload);
-        self.state.handle_route_command(payload)
+        let res = self.state.handle_route_command(payload)?;
+        self.state.maybe_spawn_route_guide_enrichment();
+        Ok(res)
     }
 
     fn on_lan_companion(&self, payload: &Value) -> CoreResult<Value> {

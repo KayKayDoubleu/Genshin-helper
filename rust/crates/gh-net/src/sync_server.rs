@@ -5488,6 +5488,8 @@ async fn handle_route(
         "load"
             | "clear"
             | "reset"
+            | "reset_section"
+            | "set_sections_enabled"
             | "section"
             | "set_section"
             | "sync_marked"

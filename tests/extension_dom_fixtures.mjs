@@ -438,6 +438,7 @@ async function main() {
       source: `(() => {
         window.__ghMockErrors = [];
         window.__ghRouteCalls = [];
+        window.__ghBgRouteCmds = [];
         window.addEventListener('error', (e) => window.__ghMockErrors.push(e.message || 'error'));
         window.addEventListener('unhandledrejection', (e) => window.__ghMockErrors.push(String(e.reason || 'rejection')));
         const store = { gh_lang: 'en', gh_ui_lang: 'en' };
@@ -502,6 +503,9 @@ async function main() {
                   game_running: true
                 });
               }
+              if (msg && msg.kind && msg.kind.startsWith('GH_CMD_')) {
+                window.__ghBgRouteCmds.push(msg);
+              }
               reply({ ok: true });
             }
           },
@@ -531,6 +535,8 @@ async function main() {
         const exportCall = expSlice.find((c) => c.body && c.body.action === 'export');
         const spuriousLoad = expSlice.some((c) => c.body && c.body.action === 'load_saved');
 
+        const libPickMapCount = document.querySelectorAll('#lib-list .route-item-actions .btn-map').length;
+
         const clickTab = async (name) => {
           document.querySelector('.hub-tab[data-tab="' + name + '"]').click();
           await sleepMs(150);
@@ -552,11 +558,20 @@ async function main() {
         await sleepMs(150);
         const modalVisible = !document.getElementById('preview-modal').hidden;
         const branchGroups = document.querySelectorAll('#preview-branch-list .branch-group').length;
+        const pickOnMapBtn = document.getElementById('btn-preview-pick-on-map');
+        const hasPreviewPickBtn = Boolean(pickOnMapBtn);
         const activateBtn = document.getElementById('btn-preview-activate');
         if (activateBtn) activateBtn.click();
         await sleepMs(150);
         const modalClosedAfter = document.getElementById('preview-modal').hidden;
         const dlCall = window.__ghRouteCalls.find((c) => c.body && c.body.action === 'community_download');
+
+        if (previewBtn) previewBtn.click();
+        await sleepMs(150);
+        if (pickOnMapBtn) pickOnMapBtn.click();
+        await sleepMs(150);
+        const pickImportCmd = window.__ghBgRouteCmds.filter((m) => m && m.kind === 'GH_CMD_ROUTE_IMPORT').pop();
+        const commPickMapCount = document.querySelectorAll('#comm-list .route-item-actions .btn-map').length;
 
         const chkAutoPass = document.getElementById('chk-route-auto-pass');
         const autoPassInit = chkAutoPass ? chkAutoPass.checked : null;
@@ -590,6 +605,10 @@ async function main() {
           chipCategory: chipCatalogCall && chipCatalogCall.body ? chipCatalogCall.body.category : null,
           modalVisible,
           branchGroups,
+          hasPreviewPickBtn,
+          pickImportPayload: pickImportCmd && pickImportCmd.payload ? pickImportCmd.payload : null,
+          libPickMapCount,
+          commPickMapCount,
           modalClosedAfter,
           selectedPaths: dlCall && dlCall.body ? dlCall.body.selected_paths : null,
           autoPassInit,
@@ -612,6 +631,13 @@ async function main() {
       }
       if (!res.modalVisible || res.branchGroups !== 2 || !res.modalClosedAfter) {
         throw new Error(`Preview modal check failed: visible=${res.modalVisible} branches=${res.branchGroups} closed=${res.modalClosedAfter}`);
+      }
+      if (!res.hasPreviewPickBtn || res.libPickMapCount !== 1 || res.commPickMapCount !== 1) {
+        throw new Error(`Expected Pick-on-Web-Map buttons, got modal=${res.hasPreviewPickBtn} lib=${res.libPickMapCount} comm=${res.commPickMapCount}`);
+      }
+      const pPayload = res.pickImportPayload;
+      if (!pPayload || pPayload.fit !== 'all' || pPayload.openDrawer !== true || pPayload.focusMapTab !== true) {
+        throw new Error('Expected Pick-on-Map GH_CMD_ROUTE_IMPORT {fit:"all", openDrawer:true, focusMapTab:true}, got ' + JSON.stringify(pPayload));
       }
       if (!Array.isArray(res.selectedPaths) || res.selectedPaths.length !== 1 || res.selectedPaths[0] !== '0-legend/a.json') {
         throw new Error('Expected selected_paths=["0-legend/a.json"], got ' + JSON.stringify(res.selectedPaths));

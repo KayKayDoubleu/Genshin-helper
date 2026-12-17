@@ -728,6 +728,7 @@
                DESIGN.md system stack (Segoe UI on Windows, full Vietnamese coverage). */
             .gh-root, .gh-root *,
             #gh-route-bar, #gh-route-bar *,
+            #gh-route-drawer, #gh-route-drawer *,
             #gh-recenter-btn, #gh-recenter-btn *,
             #gh-mini-toast, #gh-mini-toast *,
             #gh-manual-loc-dock, #gh-manual-loc-dock *,
@@ -1186,69 +1187,280 @@
                 display: inline-flex;
                 align-items: center;
             }
-            #gh-route-sec-popover {
-                position: absolute;
-                top: calc(100% + 8px);
-                left: 50%;
-                transform: translateX(-50%);
-                min-width: 240px;
-                max-width: 340px;
-                max-height: 280px;
-                overflow-y: auto;
-                padding: 6px;
-                border-radius: 9px;
-                background: rgba(20, 24, 34, 0.98);
-                border: 1px solid rgba(211, 188, 142, 0.52);
-                box-shadow: 0 12px 32px rgba(4, 6, 12, 0.75);
+            #gh-route-drawer {
+                position: fixed;
+                top: 66px;
+                right: 14px;
+                bottom: 16px;
+                width: 312px;
+                max-width: calc(100vw - 28px);
                 z-index: 2147483002;
                 display: flex;
                 flex-direction: column;
-                gap: 4px;
+                gap: 9px;
+                padding: 12px;
+                border-radius: 12px;
+                background: rgba(20, 24, 34, 0.96);
+                backdrop-filter: blur(8px);
+                border: 1px solid rgba(211, 188, 142, 0.34);
+                box-shadow: 0 14px 36px rgba(4, 6, 12, 0.72);
+                color: #F2ECE0;
+                font-size: 12px;
+                font-variant-numeric: lining-nums tabular-nums;
+                box-sizing: border-box;
             }
-            #gh-route-sec-popover .gh-route-sec-opt {
+            #gh-route-drawer * { box-sizing: border-box; }
+            #gh-route-drawer .gh-drawer-head {
+                display: flex;
+                align-items: flex-start;
+                justify-content: space-between;
+                gap: 8px;
+            }
+            #gh-route-drawer .gh-drawer-title-col { min-width: 0; flex: 1; }
+            #gh-route-drawer .gh-drawer-title {
+                font-size: 13px;
+                font-weight: 700;
+                color: #E4CF9F;
+                line-height: 1.3;
+                word-break: break-word;
+            }
+            #gh-route-drawer .gh-drawer-count {
+                display: block;
+                margin-top: 2px;
+                font-size: 11px;
+                color: #B0A89A;
+            }
+            #gh-route-drawer .gh-drawer-close {
+                width: 26px;
+                height: 26px;
+                flex-shrink: 0;
+                border: 1px solid rgba(211, 188, 142, 0.25);
+                border-radius: 7px;
+                background: #222836;
+                color: #B0A89A;
+                font-size: 14px;
+                line-height: 1;
+                cursor: pointer;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+            }
+            #gh-route-drawer .gh-drawer-close:hover {
+                border-color: rgba(211, 188, 142, 0.65);
+                color: #F2ECE0;
+                background: #2B3244;
+            }
+            #gh-route-drawer .gh-drawer-search {
+                width: 100%;
+                height: 30px;
+                padding: 0 9px;
+                border-radius: 7px;
+                border: 1px solid rgba(211, 188, 142, 0.24);
+                background: #141822;
+                color: #F2ECE0;
+                font-size: 12px;
+                outline: none;
+            }
+            #gh-route-drawer .gh-drawer-search:focus {
+                border-color: #D3BC8E;
+            }
+            #gh-route-drawer .gh-drawer-search::placeholder {
+                color: #7D766B;
+            }
+            #gh-route-drawer .gh-drawer-chips {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 5px;
+            }
+            #gh-route-drawer .gh-drawer-chip {
+                height: 24px;
+                padding: 0 8px;
+                border-radius: 999px;
+                border: 1px solid rgba(211, 188, 142, 0.24);
+                background: #222836;
+                color: #D8D0C2;
+                font-size: 11px;
+                font-weight: 600;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            #gh-route-drawer .gh-drawer-chip:hover {
+                border-color: rgba(211, 188, 142, 0.58);
+                background: #2B3244;
+                color: #F2ECE0;
+            }
+            #gh-route-drawer .gh-drawer-chip.is-on {
+                background: rgba(82, 196, 160, 0.18);
+                border-color: rgba(82, 196, 160, 0.6);
+                color: #7AE0BE;
+            }
+            #gh-route-drawer .gh-drawer-list {
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow-y: auto;
+                display: flex;
+                flex-direction: column;
+                gap: 5px;
+                padding-right: 2px;
+            }
+            #gh-route-drawer .gh-drawer-row {
                 display: flex;
                 align-items: center;
-                gap: 8px;
+                gap: 7px;
                 width: 100%;
-                padding: 6px 8px;
-                border: 1px solid transparent;
-                border-radius: 6px;
-                background: transparent;
-                color: #ECEFF4;
+                padding: 7px 8px;
+                border: 1px solid rgba(211, 188, 142, 0.14);
+                border-radius: 8px;
+                background: rgba(34, 40, 54, 0.72);
+                color: #F2ECE0;
                 font-size: 12px;
-                font-weight: 500;
-                text-align: left;
                 cursor: pointer;
             }
-            #gh-route-sec-popover .gh-route-sec-opt:hover {
-                background: #262E40;
-                border-color: rgba(211, 188, 142, 0.32);
+            #gh-route-drawer .gh-drawer-row:hover,
+            #gh-route-drawer .gh-drawer-row.is-hovered {
+                background: #293142;
+                border-color: rgba(211, 188, 142, 0.48);
             }
-            #gh-route-sec-popover .gh-route-sec-opt.is-active {
+            #gh-route-drawer .gh-drawer-row.is-active {
                 background: rgba(211, 188, 142, 0.16);
-                border-color: rgba(228, 207, 159, 0.65);
+                border-color: rgba(228, 207, 159, 0.72);
             }
-            #gh-route-sec-popover .gh-route-sec-opt.is-done {
-                opacity: 0.72;
+            #gh-route-drawer .gh-drawer-row.is-disabled {
+                opacity: 0.48;
+                background: rgba(22, 26, 36, 0.56);
             }
-            #gh-route-sec-popover .gh-route-sec-swatch {
+            #gh-route-drawer .gh-drawer-row.is-done {
+                opacity: 0.76;
+            }
+            #gh-route-drawer .gh-drawer-chk {
+                width: 14px;
+                height: 14px;
+                margin: 0;
+                accent-color: #D3BC8E;
+                flex-shrink: 0;
+                cursor: pointer;
+            }
+            #gh-route-drawer .gh-drawer-dot {
                 width: 8px;
                 height: 8px;
                 border-radius: 50%;
                 flex-shrink: 0;
             }
-            #gh-route-sec-popover .gh-route-sec-name {
+            #gh-route-drawer .gh-drawer-badge {
+                flex-shrink: 0;
+                padding: 1px 5px;
+                border-radius: 4px;
+                background: rgba(255, 255, 255, 0.08);
+                color: #E4CF9F;
+                font-family: 'JetBrains Mono', Consolas, monospace !important;
+                font-size: 10.5px;
+                font-weight: 700;
+            }
+            #gh-route-drawer .gh-drawer-name {
                 flex: 1 1 auto;
                 min-width: 0;
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
+                font-weight: 500;
             }
-            #gh-route-sec-popover .gh-route-sec-count {
+            #gh-route-drawer .gh-drawer-prog {
                 flex-shrink: 0;
                 font-size: 11px;
-                color: #A49B8C;
-                font-variant-numeric: lining-nums tabular-nums;
+                color: #B0A89A;
+            }
+            #gh-route-drawer .gh-drawer-reset {
+                width: 22px;
+                height: 22px;
+                flex-shrink: 0;
+                margin: 0;
+                padding: 0;
+                border: 1px solid rgba(211, 188, 142, 0.24);
+                border-radius: 6px;
+                background: #222836;
+                color: #B0A89A;
+                font-size: 12px;
+                line-height: 1;
+                cursor: pointer;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            }
+            #gh-route-drawer .gh-drawer-reset:hover {
+                border-color: rgba(211, 188, 142, 0.68);
+                background: #2B3244;
+                color: #E4CF9F;
+            }
+            #gh-route-drawer .gh-drawer-empty {
+                padding: 18px 8px;
+                text-align: center;
+                color: #8F877A;
+                font-size: 12px;
+            }
+            #gh-route-drawer .gh-drawer-foot {
+                border-top: 1px solid rgba(211, 188, 142, 0.16);
+                padding-top: 8px;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+            #gh-route-drawer .gh-drawer-hint {
+                font-size: 11px;
+                color: #B0A89A;
+                line-height: 1.35;
+            }
+            #gh-route-drawer .gh-drawer-export {
+                width: 100%;
+                height: 30px;
+                border-radius: 7px;
+                border: 1px solid rgba(82, 196, 160, 0.55);
+                background: rgba(82, 196, 160, 0.14);
+                color: #A7F3D0;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            #gh-route-drawer .gh-drawer-export:hover:not(:disabled) {
+                background: rgba(82, 196, 160, 0.24);
+                border-color: rgba(82, 196, 160, 0.85);
+            }
+            #gh-route-drawer .gh-drawer-export:disabled {
+                opacity: 0.45;
+                cursor: default;
+            }
+            .gh-route-overview-leg {
+                fill: none;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+                pointer-events: none;
+                opacity: 0.72;
+            }
+            .gh-route-overview-leg.is-disabled {
+                opacity: 0.24;
+                stroke-dasharray: 5 5;
+            }
+            .gh-route-overview-leg.is-hovered {
+                opacity: 1;
+            }
+            .gh-route-overview-hit {
+                fill: none;
+                stroke: transparent;
+                stroke-width: 14;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+                pointer-events: stroke;
+                cursor: pointer;
+            }
+            .gh-route-sec-badge {
+                pointer-events: all;
+                cursor: pointer;
+            }
+            .gh-route-sec-badge.is-disabled {
+                opacity: 0.45;
+            }
+            .gh-route-sec-badge.is-hovered circle {
+                stroke-width: 2.8;
             }
             #gh-route-bar .gh-route-sec b {
                 font-weight: 700;
@@ -1324,6 +1536,58 @@
             #gh-route-bar .gh-route-btn.is-stop:hover:not(:disabled) {
                 border-color: rgba(248, 113, 113, 0.65);
                 background: rgba(248, 113, 113, 0.14);
+                color: #fecaca;
+            }
+            #gh-route-bar .gh-route-reset-wrap {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+            }
+            #gh-route-bar .gh-route-reset-caret {
+                font-size: 10px;
+                color: #D3BC8E;
+                margin-left: 1px;
+            }
+            #gh-route-reset-menu {
+                position: absolute;
+                top: calc(100% + 6px);
+                right: 0;
+                min-width: 210px;
+                padding: 5px;
+                border-radius: 10px;
+                background: rgba(20, 24, 34, 0.98);
+                backdrop-filter: blur(8px);
+                border: 1px solid rgba(211, 188, 142, 0.36);
+                box-shadow: 0 12px 28px rgba(4, 6, 12, 0.72);
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+                z-index: 2147483003;
+            }
+            #gh-route-reset-menu .gh-reset-opt {
+                display: flex;
+                align-items: center;
+                width: 100%;
+                padding: 7px 10px;
+                border: 0;
+                border-radius: 7px;
+                background: transparent;
+                color: #F2ECE0;
+                font-size: 12px;
+                font-weight: 500;
+                text-align: left;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            #gh-route-reset-menu .gh-reset-opt:hover {
+                background: #293142;
+                color: #E4CF9F;
+            }
+            #gh-route-reset-menu .gh-reset-opt.is-danger {
+                color: #fca5a5;
+            }
+            #gh-route-reset-menu .gh-reset-opt.is-danger:hover {
+                background: rgba(248, 113, 113, 0.16);
                 color: #fecaca;
             }
             #gh-popup-navigate-btn {
@@ -1803,7 +2067,8 @@
     }
 
     function ensureAreaSwitch(ctx, areaId, areaName, isUnderground = false) {
-        if (!areaId && !areaName) return 'none';
+        const hasAreaId = areaId !== undefined && areaId !== null && areaId !== '';
+        if (!hasAreaId && !areaName) return 'none';
         try {
             const gisVm = resolveGisVm(ctx);
             const store = gisVm && gisVm.$store ? gisVm.$store : null;
@@ -1813,7 +2078,7 @@
             if (store && store.state && Array.isArray(store.state.areaList) && store.state.areaList.length > 0) {
                 const map2Areas = store.state.areaList.filter(a => a && Number(a.map_id) === 2);
                 const pool = map2Areas.length > 0 ? map2Areas : store.state.areaList;
-                let targetArea = (areaId !== undefined && areaId !== null)
+                let targetArea = hasAreaId
                     ? pool.find(a => Number(a.id) === Number(areaId))
                     : null;
                 if (!targetArea && targetCleanName) {
@@ -7529,7 +7794,8 @@
 
             const legs = Array.isArray(activeTspRoute.legs) ? activeTspRoute.legs : [];
             const stops = Array.isArray(activeTspRoute.ordered_pins) ? activeTspRoute.ordered_pins : [];
-            if (legs.length === 0 && stops.length === 0) {
+            const overviewSections = Array.isArray(activeTspRoute.overview_sections) ? activeTspRoute.overview_sections : [];
+            if (legs.length === 0 && stops.length === 0 && overviewSections.length === 0) {
                 clearTspRouteFromMap();
                 return false;
             }
@@ -7582,6 +7848,51 @@
                 legGeom.push({ idx: i, leg: legs[i], p1, p2 });
             }
 
+            const PAD_VP = 240;
+            let vpRect = null;
+            if (typeof map.getSize === 'function' && typeof map.containerPointToLayerPoint === 'function') {
+                const sz = map.getSize();
+                if (sz && Number.isFinite(sz.x) && Number.isFinite(sz.y) && sz.x > 0 && sz.y > 0) {
+                    const tl = map.containerPointToLayerPoint([0, 0]);
+                    const br = map.containerPointToLayerPoint([sz.x, sz.y]);
+                    if (tl && br && Number.isFinite(tl.x) && Number.isFinite(br.x)) {
+                        vpRect = {
+                            minX: Math.min(tl.x, br.x) - PAD_VP,
+                            minY: Math.min(tl.y, br.y) - PAD_VP,
+                            maxX: Math.max(tl.x, br.x) + PAD_VP,
+                            maxY: Math.max(tl.y, br.y) + PAD_VP
+                        };
+                    }
+                }
+            }
+
+            const overviewGeom = [];
+            for (let i = 0; i < overviewSections.length; i++) {
+                const sec = overviewSections[i];
+                if (!sec || !Array.isArray(sec.points) || sec.points.length === 0) continue;
+                const pts = [];
+                let sMinX = Infinity, sMinY = Infinity, sMaxX = -Infinity, sMaxY = -Infinity;
+                for (const rawPt of sec.points) {
+                    if (!Array.isArray(rawPt) || rawPt.length < 2) continue;
+                    const la = Number(rawPt[0]);
+                    const ln = Number(rawPt[1]);
+                    if (!Number.isFinite(la) || !Number.isFinite(ln)) continue;
+                    const p = map.latLngToLayerPoint([la, ln]);
+                    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+                    pts.push(p);
+                    if (p.x < sMinX) sMinX = p.x;
+                    if (p.y < sMinY) sMinY = p.y;
+                    if (p.x > sMaxX) sMaxX = p.x;
+                    if (p.y > sMaxY) sMaxY = p.y;
+                }
+                if (pts.length === 0) continue;
+                if (vpRect && (sMaxX < vpRect.minX || sMinX > vpRect.maxX || sMaxY < vpRect.minY || sMinY > vpRect.maxY)) {
+                    continue;
+                }
+                for (const p of pts) trackPt(p);
+                overviewGeom.push({ sec, pts });
+            }
+
             const stopGeom = [];
             for (let i = 0; i < stops.length; i++) {
                 const s = stops[i];
@@ -7592,14 +7903,26 @@
             }
 
             if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+                tspSvgEl.replaceChildren();
+                tspSvgEl.style.display = 'none';
                 return false;
             }
 
             const pad = 52;
-            const vbX = Math.floor(minX - pad);
-            const vbY = Math.floor(minY - pad);
-            const vbW = Math.max(2, Math.ceil((maxX - minX) + pad * 2));
-            const vbH = Math.max(2, Math.ceil((maxY - minY) + pad * 2));
+            let vbLeft = Math.floor(minX - pad);
+            let vbTop = Math.floor(minY - pad);
+            let vbRight = Math.ceil(maxX + pad);
+            let vbBottom = Math.ceil(maxY + pad);
+            if (overviewGeom.length > 0 && vpRect) {
+                vbLeft = Math.max(vbLeft, Math.floor(vpRect.minX));
+                vbTop = Math.max(vbTop, Math.floor(vpRect.minY));
+                vbRight = Math.min(vbRight, Math.ceil(vpRect.maxX));
+                vbBottom = Math.min(vbBottom, Math.ceil(vpRect.maxY));
+            }
+            const vbX = vbLeft;
+            const vbY = vbTop;
+            const vbW = Math.max(2, vbRight - vbLeft);
+            const vbH = Math.max(2, vbBottom - vbTop);
 
             tspSvgEl.setAttribute('width', String(vbW));
             tspSvgEl.setAttribute('height', String(vbH));
@@ -7610,10 +7933,83 @@
                 tspSvgEl.removeChild(tspSvgEl.firstChild);
             }
 
+            const overviewGroup = document.createElementNS(SVG_NS, 'g');
+            overviewGroup.setAttribute('class', 'gh-route-overview-layer');
             const defs = document.createElementNS(SVG_NS, 'defs');
             const legsGroup = document.createElementNS(SVG_NS, 'g');
             const arrowsGroup = document.createElementNS(SVG_NS, 'g');
             const stopsGroup = document.createElementNS(SVG_NS, 'g');
+
+            const bindOverviewEvents = (node, sIdx) => {
+                node.addEventListener('mouseenter', () => setHoveredRouteSection(sIdx));
+                node.addEventListener('mouseleave', () => {
+                    if (hoveredRouteSectionIdx === sIdx) setHoveredRouteSection(-1);
+                });
+                node.addEventListener('mousedown', (ev) => { ev.stopPropagation(); });
+                node.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    ev.preventDefault();
+                    sendRouteSectionSelect(sIdx, { focus: true });
+                });
+            };
+
+            for (const entry of overviewGeom) {
+                const { sec, pts } = entry;
+                const sIdx = Number(sec.index);
+                const col = /^#[0-9a-fA-F]{3,8}$/.test(sec.color || '') ? sec.color : '#38bdf8';
+                const stateCls = (sec.enabled === false ? ' is-disabled' : '')
+                    + (hoveredRouteSectionIdx === sIdx ? ' is-hovered' : '');
+                if (pts.length >= 2) {
+                    const pathD = pts
+                        .map((p, k) => `${k === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                        .join(' ');
+                    const halo = document.createElementNS(SVG_NS, 'path');
+                    halo.setAttribute('class', 'gh-route-overview-leg' + stateCls);
+                    halo.setAttribute('d', pathD);
+                    halo.setAttribute('stroke', 'rgba(15, 23, 42, 0.55)');
+                    halo.setAttribute('stroke-width', '4.5');
+                    overviewGroup.appendChild(halo);
+
+                    const line = document.createElementNS(SVG_NS, 'path');
+                    line.setAttribute('class', 'gh-route-overview-leg' + stateCls);
+                    line.setAttribute('data-sec-idx', String(sIdx));
+                    line.setAttribute('d', pathD);
+                    line.setAttribute('stroke', col);
+                    line.setAttribute('stroke-width', '2.2');
+                    overviewGroup.appendChild(line);
+
+                    const hit = document.createElementNS(SVG_NS, 'path');
+                    hit.setAttribute('class', 'gh-route-overview-hit');
+                    hit.setAttribute('data-sec-idx', String(sIdx));
+                    hit.setAttribute('d', pathD);
+                    bindOverviewEvents(hit, sIdx);
+                    overviewGroup.appendChild(hit);
+                }
+
+                const bPt = pts[0];
+                const badge = document.createElementNS(SVG_NS, 'g');
+                badge.setAttribute('class', 'gh-route-sec-badge' + stateCls);
+                badge.setAttribute('data-sec-idx', String(sIdx));
+                const bc = document.createElementNS(SVG_NS, 'circle');
+                bc.setAttribute('cx', bPt.x.toFixed(1));
+                bc.setAttribute('cy', bPt.y.toFixed(1));
+                bc.setAttribute('r', '9.5');
+                bc.setAttribute('fill', '#141822');
+                bc.setAttribute('stroke', col);
+                bc.setAttribute('stroke-width', '2');
+                const bt = document.createElementNS(SVG_NS, 'text');
+                bt.setAttribute('x', bPt.x.toFixed(1));
+                bt.setAttribute('y', bPt.y.toFixed(1));
+                bt.setAttribute('fill', '#F2ECE0');
+                bt.setAttribute('font-size', '8.5');
+                bt.setAttribute('font-weight', '700');
+                bt.setAttribute('text-anchor', 'middle');
+                bt.setAttribute('dominant-baseline', 'central');
+                bt.textContent = `S${sIdx + 1}`;
+                badge.append(bc, bt);
+                bindOverviewEvents(badge, sIdx);
+                overviewGroup.appendChild(badge);
+            }
 
             for (const entry of legGeom) {
                 const { idx, leg, p1, p2 } = entry;
@@ -7721,6 +8117,7 @@
                 stopsGroup.appendChild(badge);
             }
 
+            tspSvgEl.appendChild(overviewGroup);
             tspSvgEl.appendChild(defs);
             tspSvgEl.appendChild(legsGroup);
             tspSvgEl.appendChild(arrowsGroup);
@@ -7739,7 +8136,8 @@
         }
         const legs = Array.isArray(routeData.legs) ? routeData.legs : [];
         const stops = Array.isArray(routeData.ordered_pins) ? routeData.ordered_pins : [];
-        if (legs.length === 0 && stops.length === 0) {
+        const overviewSections = Array.isArray(routeData.overview_sections) ? routeData.overview_sections : [];
+        if (legs.length === 0 && stops.length === 0 && overviewSections.length === 0) {
             clearTspRouteFromMap();
             return false;
         }
@@ -8065,6 +8463,127 @@
     }
 
     let routeSecPickerOpen = false;
+    let routeResetMenuOpen = false;
+    let routeDrawerEl = null;
+    let routeDrawerQuery = '';
+    let routeDrawerHideDone = false;
+    let hoveredRouteSectionIdx = -1;
+    let pendingRouteFitTimer = null;
+    let pendingRouteFitTries = 0;
+    let routeSecToggleBusy = false;
+    let routeDrawerKeyHandler = null;
+    let routeResetMenuKeyHandler = null;
+    let routeResetMenuClickHandler = null;
+
+    function _syncRouteResetMenuListeners(open) {
+        if (open) {
+            if (!routeResetMenuKeyHandler) {
+                routeResetMenuKeyHandler = (ev) => {
+                    if (ev.key !== 'Escape' || !routeResetMenuOpen) return;
+                    routeResetMenuOpen = false;
+                    _syncRouteResetMenuListeners(false);
+                    renderRouteBar(activeWebRoute);
+                };
+                document.addEventListener('keydown', routeResetMenuKeyHandler, true);
+            }
+            if (!routeResetMenuClickHandler) {
+                routeResetMenuClickHandler = (ev) => {
+                    if (!routeResetMenuOpen) return;
+                    const wrap = ev.target && ev.target.closest ? ev.target.closest('.gh-route-reset-wrap') : null;
+                    if (!wrap) {
+                        routeResetMenuOpen = false;
+                        _syncRouteResetMenuListeners(false);
+                        renderRouteBar(activeWebRoute);
+                    }
+                };
+                document.addEventListener('click', routeResetMenuClickHandler, true);
+            }
+        } else {
+            if (routeResetMenuKeyHandler) {
+                document.removeEventListener('keydown', routeResetMenuKeyHandler, true);
+                routeResetMenuKeyHandler = null;
+            }
+            if (routeResetMenuClickHandler) {
+                document.removeEventListener('click', routeResetMenuClickHandler, true);
+                routeResetMenuClickHandler = null;
+            }
+        }
+    }
+
+    function sendRouteReset(scope, sectionIndex = null) {
+        if (!activeWebRoute || !activeWebRoute.active) return;
+        routeResetMenuOpen = false;
+        _syncRouteResetMenuListeners(false);
+        const body = scope === 'section'
+            ? (Number.isInteger(sectionIndex) ? { action: 'reset_section', section_index: sectionIndex } : { action: 'reset_section' })
+            : { action: 'reset' };
+        extRequest('/route', { method: 'POST', body })
+            .then((res) => {
+                if (res && res.active) {
+                    handleRouteUpdatedEvent(res);
+                    if (scope === 'section') {
+                        const resolvedIdx = Number.isInteger(sectionIndex)
+                            ? sectionIndex
+                            : Number(res.active_section || 0);
+                        setLog(tr('page.route.reset_section_done', { sec: resolvedIdx + 1 }), '#38bdf8');
+                    } else {
+                        setLog(tr('page.route.reset_done'), '#38bdf8');
+                    }
+                }
+            })
+            .catch(() => {});
+    }
+
+    function _clearPendingRouteFit() {
+        if (pendingRouteFitTimer) {
+            clearTimeout(pendingRouteFitTimer);
+            pendingRouteFitTimer = null;
+        }
+        pendingRouteFitTries = 0;
+    }
+
+    function _routeFitBoundsOpts(maxZoom = 0.1) {
+        if (routeSecPickerOpen) {
+            return { paddingTopLeft: [60, 80], paddingBottomRight: [350, 60], maxZoom, animate: true };
+        }
+        return { padding: [90, 90], maxZoom, animate: true };
+    }
+
+    function setHoveredRouteSection(idx) {
+        const nextIdx = (typeof idx === 'number' && Number.isFinite(idx)) ? idx : -1;
+        if (hoveredRouteSectionIdx === nextIdx) return;
+        hoveredRouteSectionIdx = nextIdx;
+        if (tspSvgEl) {
+            const nodes = tspSvgEl.querySelectorAll('[data-sec-idx]');
+            for (const el of nodes) {
+                const match = Number(el.getAttribute('data-sec-idx')) === nextIdx;
+                el.classList.toggle('is-hovered', match);
+            }
+        }
+        if (routeDrawerEl) {
+            const rows = routeDrawerEl.querySelectorAll('.gh-drawer-row[data-sec-idx]');
+            for (const row of rows) {
+                const match = Number(row.getAttribute('data-sec-idx')) === nextIdx;
+                row.classList.toggle('is-hovered', match);
+            }
+        }
+    }
+
+    function _syncRouteDrawerKeyListener(open) {
+        if (open && !routeDrawerKeyHandler) {
+            routeDrawerKeyHandler = (ev) => {
+                if (ev.key !== 'Escape' || !routeSecPickerOpen) return;
+                if (document.getElementById('gh-diag-note-modal')) return;
+                routeSecPickerOpen = false;
+                setHoveredRouteSection(-1);
+                renderRouteBar(activeWebRoute);
+            };
+            document.addEventListener('keydown', routeDrawerKeyHandler, true);
+        } else if (!open && routeDrawerKeyHandler) {
+            document.removeEventListener('keydown', routeDrawerKeyHandler, true);
+            routeDrawerKeyHandler = null;
+        }
+    }
 
     function sendRouteSectionSelect(nextIdx, opts = {}) {
         if (!activeWebRoute || !activeWebRoute.active) return;
@@ -8083,11 +8602,36 @@
             .catch(() => {});
     }
 
-    async function handleRouteExportCommand() {
+    function sendRouteSectionsEnabled(disabledIndices) {
+        if (!activeWebRoute || !activeWebRoute.active || routeSecToggleBusy) return;
+        const cleaned = Array.isArray(disabledIndices)
+            ? Array.from(new Set(disabledIndices.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v >= 0)))
+            : [];
+        routeSecToggleBusy = true;
+        extRequest('/route', {
+            method: 'POST',
+            body: { action: 'set_sections_enabled', disabled_indices: cleaned }
+        })
+            .then((res) => {
+                if (res && res.active) {
+                    handleRouteUpdatedEvent(res, { fit: false });
+                }
+            })
+            .catch(() => {})
+            .finally(() => {
+                routeSecToggleBusy = false;
+            });
+    }
+
+    async function handleRouteExportCommand(opts = {}) {
         try {
+            const body = { action: 'export' };
+            if (opts && opts.onlyEnabled) {
+                body.only_enabled = true;
+            }
             const res = await extRequest('/route', {
                 method: 'POST',
-                body: { action: 'export' }
+                body
             });
             if (res && res.doc) {
                 const fname = String(res.filename || 'route.ghroute.json');
@@ -8127,24 +8671,287 @@
                     is_teleport: a.kind === 'teleport'
                 });
             }
+            const hasCollectible = stops.some((s) => s && s.kind === 'collectible');
             const orderedPins = stops
-                .filter((s) => s && !s.collected && typeof s.lat === 'number' && typeof s.lng === 'number')
+                .filter((s) => s && !s.collected && typeof s.lat === 'number' && typeof s.lng === 'number'
+                    && (!hasCollectible || (s.kind !== 'waypoint' && s.kind !== 'teleport')))
                 .map((s, idx) => ({ step: idx + 1, lat: s.lat, lng: s.lng }));
-            if (legs.length === 0 && orderedPins.length === 0) {
+            const activeIdx = Number(routeStatus.active_section || 0);
+            const summaries = Array.isArray(routeStatus.sections_summary) ? routeStatus.sections_summary : [];
+            const overviewSections = summaries
+                .filter((sec) => sec && Number(sec.index) !== activeIdx && Array.isArray(sec.points) && sec.points.length > 0)
+                .map((sec) => ({
+                    index: Number(sec.index),
+                    name: sec.name ? String(sec.name) : `Section ${Number(sec.index) + 1}`,
+                    color: /^#[0-9a-fA-F]{3,8}$/.test(sec.color || '') ? sec.color : '#38bdf8',
+                    enabled: sec.enabled !== false,
+                    done: Number(sec.done || 0),
+                    total: Number(sec.total || 0),
+                    points: sec.points
+                }));
+            if (legs.length === 0 && orderedPins.length === 0 && overviewSections.length === 0) {
                 clearTspRouteFromMap();
                 return;
             }
             renderTspRouteOnMap({
                 map_id: routeStatus.map_id || 2,
                 legs,
-                ordered_pins: orderedPins
+                ordered_pins: orderedPins,
+                overview_sections: overviewSections
             });
         } catch (e) {}
+    }
+
+    function _renderRouteDrawerBody(routeStatus) {
+        if (!routeDrawerEl || !routeDrawerEl._refs || !routeStatus || !routeStatus.active) return;
+        const refs = routeDrawerEl._refs;
+        const summaries = Array.isArray(routeStatus.sections_summary) ? routeStatus.sections_summary : [];
+        const totalSec = Math.max(summaries.length, Number(routeStatus.section_count || 1));
+        const activeIdx = Number(routeStatus.active_section || 0);
+        const disabledList = summaries
+            .filter((sec) => sec && sec.enabled === false)
+            .map((sec) => Number(sec.index));
+        const disabledSet = new Set(disabledList);
+        const enabledCount = summaries.length > 0
+            ? Math.max(0, summaries.length - disabledSet.size)
+            : Number(routeStatus.enabled_section_count !== undefined ? routeStatus.enabled_section_count : totalSec);
+
+        refs.titleEl.textContent = tr('page.route.drawer_title');
+        refs.countEl.textContent = tr('page.route.drawer_count', { enabled: enabledCount, total: totalSec });
+        refs.searchEl.placeholder = tr('page.route.drawer_search');
+        if (refs.searchEl.value !== routeDrawerQuery) {
+            refs.searchEl.value = routeDrawerQuery;
+        }
+        refs.fitBtn.textContent = tr('page.route.drawer_fit_all');
+        refs.allBtn.textContent = tr('page.route.drawer_select_all');
+        refs.activeOnlyBtn.textContent = tr('page.route.drawer_only_active');
+        refs.hideDoneBtn.textContent = tr('page.route.drawer_hide_done');
+        refs.hideDoneBtn.classList.toggle('is-on', routeDrawerHideDone);
+
+        const q = routeDrawerQuery.trim().toLowerCase();
+        const rows = [];
+        summaries.forEach((sec, idx) => {
+            const sIdx = Number(sec && sec.index !== undefined ? sec.index : idx);
+            const sDone = Number((sec && sec.done) || 0);
+            const sTotal = Number((sec && sec.total) || 0);
+            const isDone = sTotal > 0 && sDone >= sTotal;
+            const isEnabled = !sec || sec.enabled !== false;
+            const secTitle = sec && sec.name ? String(sec.name) : `Section ${sIdx + 1}`;
+            if (routeDrawerHideDone && isDone && sIdx !== activeIdx) return;
+            if (q && !secTitle.toLowerCase().includes(q) && !`s${sIdx + 1}`.includes(q)) return;
+
+            const row = document.createElement('div');
+            row.className = 'gh-drawer-row'
+                + (sIdx === activeIdx ? ' is-active' : '')
+                + (!isEnabled ? ' is-disabled' : '')
+                + (isDone ? ' is-done' : '')
+                + (hoveredRouteSectionIdx === sIdx ? ' is-hovered' : '');
+            row.setAttribute('role', 'option');
+            row.setAttribute('aria-selected', sIdx === activeIdx ? 'true' : 'false');
+            row.setAttribute('data-sec-idx', String(sIdx));
+
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.className = 'gh-drawer-chk';
+            chk.checked = isEnabled;
+            chk.setAttribute('aria-label', secTitle);
+            chk.addEventListener('click', (ev) => { ev.stopPropagation(); });
+            chk.addEventListener('change', (ev) => {
+                ev.stopPropagation();
+                const nextDisabled = new Set(disabledList);
+                if (chk.checked) nextDisabled.delete(sIdx);
+                else nextDisabled.add(sIdx);
+                sendRouteSectionsEnabled(Array.from(nextDisabled));
+            });
+
+            const dot = document.createElement('span');
+            dot.className = 'gh-drawer-dot';
+            dot.style.background = (sec && typeof sec.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(sec.color))
+                ? sec.color
+                : '#38bdf8';
+
+            const badge = document.createElement('span');
+            badge.className = 'gh-drawer-badge';
+            badge.textContent = `S${sIdx + 1}`;
+
+            const nameEl = document.createElement('span');
+            nameEl.className = 'gh-drawer-name';
+            nameEl.textContent = secTitle;
+            nameEl.title = secTitle;
+
+            const progEl = document.createElement('span');
+            progEl.className = 'gh-drawer-prog';
+            progEl.textContent = !isEnabled
+                ? tr('page.route.drawer_disabled_tag')
+                : (isDone ? `${sDone}/${sTotal} ✓` : `${sDone}/${sTotal}`);
+
+            row.append(chk, dot, badge, nameEl, progEl);
+            if (sDone > 0) {
+                const secResetBtn = document.createElement('button');
+                secResetBtn.type = 'button';
+                secResetBtn.className = 'gh-drawer-reset';
+                secResetBtn.textContent = '↺';
+                const resetLabel = tr('page.route.drawer_reset_sec_title', { sec: sIdx + 1 });
+                secResetBtn.title = resetLabel;
+                secResetBtn.setAttribute('aria-label', resetLabel);
+                secResetBtn.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    sendRouteReset('section', sIdx);
+                });
+                row.appendChild(secResetBtn);
+            }
+            row.addEventListener('mouseenter', () => setHoveredRouteSection(sIdx));
+            row.addEventListener('mouseleave', () => {
+                if (hoveredRouteSectionIdx === sIdx) setHoveredRouteSection(-1);
+            });
+            row.addEventListener('click', (ev) => {
+                if (ev.target === chk || (ev.target && ev.target.closest && ev.target.closest('.gh-drawer-reset'))) return;
+                ev.stopPropagation();
+                sendRouteSectionSelect(sIdx, { focus: true });
+            });
+            rows.push(row);
+        });
+
+        if (rows.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'gh-drawer-empty';
+            empty.textContent = tr('page.route.drawer_empty');
+            refs.listEl.replaceChildren(empty);
+        } else {
+            refs.listEl.replaceChildren(...rows);
+        }
+
+        const disabledCount = disabledSet.size;
+        refs.hintEl.hidden = disabledCount === 0;
+        if (disabledCount > 0) {
+            refs.hintEl.textContent = tr('page.route.drawer_disabled_hint', { count: disabledCount });
+        }
+        refs.exportBtn.textContent = tr('page.route.drawer_export_enabled', { count: enabledCount });
+        refs.exportBtn.disabled = enabledCount === 0;
+    }
+
+    function renderRouteDrawer(routeStatus) {
+        if (!routeSecPickerOpen || !routeStatus || !routeStatus.active) {
+            if (routeDrawerEl) {
+                try { routeDrawerEl.remove(); } catch (e) {}
+                routeDrawerEl = null;
+            }
+            try { document.body && document.body.classList.remove('gh-has-route-drawer'); } catch (e) {}
+            _syncRouteDrawerKeyListener(false);
+            return;
+        }
+        injectThemeStyles();
+        try { document.body && document.body.classList.add('gh-has-route-drawer'); } catch (e) {}
+        _syncRouteDrawerKeyListener(true);
+
+        if (!routeDrawerEl || !routeDrawerEl.isConnected || !routeDrawerEl._shellBuilt) {
+            const old = document.getElementById('gh-route-drawer');
+            if (old) old.remove();
+            const drawer = document.createElement('aside');
+            drawer.id = 'gh-route-drawer';
+            drawer.setAttribute('role', 'complementary');
+
+            const head = document.createElement('div');
+            head.className = 'gh-drawer-head';
+            const titleCol = document.createElement('div');
+            titleCol.className = 'gh-drawer-title-col';
+            const titleEl = document.createElement('div');
+            titleEl.className = 'gh-drawer-title';
+            const countEl = document.createElement('span');
+            countEl.className = 'gh-drawer-count';
+            titleCol.append(titleEl, countEl);
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'gh-drawer-close';
+            closeBtn.textContent = '×';
+            closeBtn.title = tr('page.route.drawer_close');
+            closeBtn.setAttribute('aria-label', tr('page.route.drawer_close'));
+            closeBtn.addEventListener('click', () => {
+                routeSecPickerOpen = false;
+                setHoveredRouteSection(-1);
+                renderRouteBar(activeWebRoute);
+            });
+            head.append(titleCol, closeBtn);
+
+            const searchEl = document.createElement('input');
+            searchEl.type = 'search';
+            searchEl.className = 'gh-drawer-search';
+            searchEl.addEventListener('input', () => {
+                routeDrawerQuery = searchEl.value || '';
+                if (activeWebRoute && activeWebRoute.active) {
+                    _renderRouteDrawerBody(activeWebRoute);
+                }
+            });
+
+            const chips = document.createElement('div');
+            chips.className = 'gh-drawer-chips';
+            const mkChip = (cls, onClick) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'gh-drawer-chip' + (cls ? ` ${cls}` : '');
+                b.addEventListener('click', onClick);
+                return b;
+            };
+            const fitBtn = mkChip('', () => {
+                if (activeWebRoute && activeWebRoute.active) {
+                    focusAllRouteSectionsOnMap(activeWebRoute);
+                }
+            });
+            const allBtn = mkChip('', () => {
+                sendRouteSectionsEnabled([]);
+            });
+            const activeOnlyBtn = mkChip('', () => {
+                if (!activeWebRoute || !activeWebRoute.active) return;
+                const sums = Array.isArray(activeWebRoute.sections_summary) ? activeWebRoute.sections_summary : [];
+                const actIdx = Number(activeWebRoute.active_section || 0);
+                const disabled = sums
+                    .map((s, idx) => Number(s && s.index !== undefined ? s.index : idx))
+                    .filter((idx) => idx !== actIdx);
+                sendRouteSectionsEnabled(disabled);
+            });
+            const hideDoneBtn = mkChip('', () => {
+                routeDrawerHideDone = !routeDrawerHideDone;
+                if (activeWebRoute && activeWebRoute.active) {
+                    _renderRouteDrawerBody(activeWebRoute);
+                }
+            });
+            chips.append(fitBtn, allBtn, activeOnlyBtn, hideDoneBtn);
+
+            const listEl = document.createElement('div');
+            listEl.className = 'gh-drawer-list';
+            listEl.setAttribute('role', 'listbox');
+
+            const foot = document.createElement('div');
+            foot.className = 'gh-drawer-foot';
+            const hintEl = document.createElement('div');
+            hintEl.className = 'gh-drawer-hint';
+            const exportBtn = document.createElement('button');
+            exportBtn.type = 'button';
+            exportBtn.className = 'gh-drawer-export';
+            exportBtn.addEventListener('click', () => {
+                handleRouteExportCommand({ onlyEnabled: true });
+            });
+            foot.append(hintEl, exportBtn);
+
+            drawer.append(head, searchEl, chips, listEl, foot);
+            (document.body || document.documentElement).appendChild(drawer);
+            drawer._shellBuilt = true;
+            drawer._refs = { titleEl, countEl, searchEl, fitBtn, allBtn, activeOnlyBtn, hideDoneBtn, listEl, hintEl, exportBtn };
+            routeDrawerEl = drawer;
+        }
+        _renderRouteDrawerBody(routeStatus);
     }
 
     function renderRouteBar(routeStatus) {
         if (!routeStatus || !routeStatus.active) {
             routeSecPickerOpen = false;
+            routeResetMenuOpen = false;
+            _syncRouteResetMenuListeners(false);
+            hoveredRouteSectionIdx = -1;
+            routeDrawerQuery = '';
+            routeDrawerHideDone = false;
+            renderRouteDrawer(null);
             if (ghRouteBarEl) {
                 try { ghRouteBarEl.remove(); } catch (e) {}
                 ghRouteBarEl = null;
@@ -8207,17 +9014,16 @@
         const prevBtn = iconBtn('chevron-left', tr('page.route.prev_sec_title'));
         prevBtn.disabled = secCount <= 1;
         prevBtn.addEventListener('click', () => {
-            routeSecPickerOpen = false;
-            sendRouteSectionSelect(secIdx - 1);
+            sendRouteSectionSelect(secIdx - 1, { focus: true });
         });
 
-        // "S1/7" (section) + "0/7" (collected in this section) — clickable section picker popover
+        // "S1/7" (section) + "0/7" (collected in this section) — toggles persistent section drawer
         const secWrap = document.createElement('span');
         secWrap.className = 'gh-route-sec-wrap';
         const secBtn = document.createElement('button');
         secBtn.type = 'button';
         secBtn.className = 'gh-route-sec gh-route-sec-btn';
-        secBtn.title = tr('page.route.section_picker_title');
+        secBtn.title = tr('page.route.drawer_open_hint');
         secBtn.setAttribute('aria-expanded', routeSecPickerOpen ? 'true' : 'false');
         const secMain = document.createElement('b');
         secMain.textContent = `S${secIdx + 1}/${secCount}`;
@@ -8234,63 +9040,16 @@
         secBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
             routeSecPickerOpen = !routeSecPickerOpen;
+            if (!routeSecPickerOpen) setHoveredRouteSection(-1);
             renderRouteBar(activeWebRoute);
         });
         secWrap.appendChild(secBtn);
-
-        if (routeSecPickerOpen && summaries.length > 0) {
-            const pop = document.createElement('div');
-            pop.id = 'gh-route-sec-popover';
-            pop.setAttribute('role', 'listbox');
-            summaries.forEach((sec, idx) => {
-                const sIdx = Number(sec && sec.index !== undefined ? sec.index : idx);
-                const sDone = Number((sec && sec.done) || 0);
-                const sTotal = Number((sec && sec.total) || 0);
-                const isDone = sTotal > 0 && sDone >= sTotal;
-                const opt = document.createElement('button');
-                opt.type = 'button';
-                opt.className = 'gh-route-sec-opt'
-                    + (sIdx === secIdx ? ' is-active' : '')
-                    + (isDone ? ' is-done' : '');
-                const swatch = document.createElement('span');
-                swatch.className = 'gh-route-sec-swatch';
-                const col = sec && typeof sec.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(sec.color)
-                    ? sec.color
-                    : '#38bdf8';
-                swatch.style.background = col;
-                const nameEl = document.createElement('span');
-                nameEl.className = 'gh-route-sec-name';
-                const secTitle = sec && sec.name ? String(sec.name) : `Section ${sIdx + 1}`;
-                nameEl.textContent = `S${sIdx + 1} · ${secTitle}`;
-                const cntEl = document.createElement('span');
-                cntEl.className = 'gh-route-sec-count';
-                cntEl.textContent = isDone ? `${sDone}/${sTotal} ✓` : `${sDone}/${sTotal}`;
-                opt.append(swatch, nameEl, cntEl);
-                opt.addEventListener('click', (ev) => {
-                    ev.stopPropagation();
-                    routeSecPickerOpen = false;
-                    sendRouteSectionSelect(sIdx, { focus: true });
-                });
-                pop.appendChild(opt);
-            });
-            secWrap.appendChild(pop);
-            const onDocClick = (ev) => {
-                if (!ghRouteBarEl || !secWrap.contains(ev.target)) {
-                    document.removeEventListener('click', onDocClick, true);
-                    if (routeSecPickerOpen) {
-                        routeSecPickerOpen = false;
-                        if (activeWebRoute) renderRouteBar(activeWebRoute);
-                    }
-                }
-            };
-            setTimeout(() => document.addEventListener('click', onDocClick, true), 0);
-        }
+        renderRouteDrawer(routeStatus);
 
         const nextBtn = iconBtn('chevron-right', tr('page.route.next_sec_title'));
         nextBtn.disabled = secCount <= 1;
         nextBtn.addEventListener('click', () => {
-            routeSecPickerOpen = false;
-            sendRouteSectionSelect(secIdx + 1);
+            sendRouteSectionSelect(secIdx + 1, { focus: true });
         });
 
         const viewRouteBtn = document.createElement('button');
@@ -8317,21 +9076,65 @@
         expBtn.textContent = tr('page.route.export_btn');
         expBtn.addEventListener('click', () => { handleRouteExportCommand(); });
 
+        const resetWrap = document.createElement('span');
+        resetWrap.className = 'gh-route-reset-wrap';
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'gh-route-btn';
-        resetBtn.textContent = tr('page.route.reset_btn');
         resetBtn.title = tr('page.route.reset_title');
-        resetBtn.addEventListener('click', () => {
-            extRequest('/route', { method: 'POST', body: { action: 'reset' } })
-                .then((res) => {
-                    if (res && res.active) {
-                        handleRouteUpdatedEvent(res);
-                        setLog(tr('page.route.reset_done'), '#38bdf8');
-                    }
-                })
-                .catch(() => {});
-        });
+        const resetLabel = document.createElement('span');
+        resetLabel.textContent = tr('page.route.reset_btn');
+        resetBtn.appendChild(resetLabel);
+        if (secCount <= 1) {
+            routeResetMenuOpen = false;
+            _syncRouteResetMenuListeners(false);
+            resetBtn.addEventListener('click', () => {
+                sendRouteReset('all');
+            });
+            resetWrap.appendChild(resetBtn);
+        } else {
+            const resetCaret = document.createElement('span');
+            resetCaret.className = 'gh-route-reset-caret';
+            resetCaret.setAttribute('aria-hidden', 'true');
+            resetCaret.textContent = '▾';
+            resetBtn.appendChild(resetCaret);
+            resetBtn.setAttribute('aria-expanded', routeResetMenuOpen ? 'true' : 'false');
+            resetBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                routeResetMenuOpen = !routeResetMenuOpen;
+                _syncRouteResetMenuListeners(routeResetMenuOpen);
+                renderRouteBar(activeWebRoute);
+            });
+            resetWrap.appendChild(resetBtn);
+            if (routeResetMenuOpen) {
+                const menu = document.createElement('div');
+                menu.id = 'gh-route-reset-menu';
+                menu.setAttribute('role', 'menu');
+
+                const secOpt = document.createElement('button');
+                secOpt.type = 'button';
+                secOpt.className = 'gh-reset-opt';
+                secOpt.setAttribute('role', 'menuitem');
+                secOpt.textContent = tr('page.route.reset_section_opt', { sec: secIdx + 1 });
+                secOpt.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    sendRouteReset('section', secIdx);
+                });
+
+                const allOpt = document.createElement('button');
+                allOpt.type = 'button';
+                allOpt.className = 'gh-reset-opt is-danger';
+                allOpt.setAttribute('role', 'menuitem');
+                allOpt.textContent = tr('page.route.reset_all_opt', { count: secCount });
+                allOpt.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    sendRouteReset('all');
+                });
+
+                menu.append(secOpt, allOpt);
+                resetWrap.appendChild(menu);
+            }
+        }
 
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
@@ -8354,8 +9157,113 @@
             sep(),
             group(prevBtn, secWrap, nextBtn),
             sep(),
-            group(viewRouteBtn, followBtn, expBtn, resetBtn, stopBtn)
+            group(viewRouteBtn, followBtn, expBtn, resetWrap, stopBtn)
         );
+    }
+
+    function _ensureRouteAreaVisible(ctx, routeStatus, mode = 'section') {
+        const out = { switched: false, exitedCave: false, exitPromise: null };
+        try {
+            if (!ctx || !ctx.map || !routeStatus || Number(routeStatus.map_id || 2) !== 2 || getCurrentWebMapId() !== 2) {
+                return out;
+            }
+            const gisVm = resolveGisVm(ctx);
+            const store = gisVm && gisVm.$store ? gisVm.$store : null;
+
+            let targetUnderground = false;
+            if (mode !== 'all') {
+                const stops = Array.isArray(routeStatus.active_stops) ? routeStatus.active_stops : [];
+                targetUnderground = Boolean(
+                    (routeStatus.anchor_teleport && routeStatus.anchor_teleport.is_underground) ||
+                    (stops.length > 0 && stops.every((s) => s && s.is_underground))
+                );
+            }
+            if (!targetUnderground) {
+                const activeLayerInfo = store && store.state ? store.state.layeredExplorationInfo : null;
+                const hasCanvasLayer = Boolean(gisVm && gisVm.canvasLayeredImageLayer);
+                const elevatorEl = document.querySelector('#underground-elevator, .underground-elevator');
+                const inExploration = Boolean(activeLayerInfo || hasCanvasLayer || (elevatorEl && elevatorEl.offsetWidth > 0));
+                if (inExploration) {
+                    if (typeof ctx.map.setMaxBounds === 'function') {
+                        ctx.map.setMaxBounds(null);
+                    }
+                    if (gisVm && gisVm.setMaxBoundsFn && typeof ctx.map.off === 'function') {
+                        ctx.map.off('zoomend', gisVm.setMaxBoundsFn);
+                    }
+                    if (gisVm && typeof gisVm.onQuitExploreAPointGroup === 'function') {
+                        out.exitPromise = Promise.resolve(gisVm.onQuitExploreAPointGroup()).catch(() => {});
+                    } else {
+                        exitUndergroundExploration();
+                    }
+                    out.exitedCave = true;
+                }
+            }
+
+            const curArea = store && store.state ? store.state.areaInfo : null;
+            if (curArea && Number(curArea.id) === 0) {
+                return out;
+            }
+
+            let targetAreaId = null;
+            let targetAreaName = null;
+            const summaries = Array.isArray(routeStatus.sections_summary) ? routeStatus.sections_summary : [];
+            if (mode === 'all') {
+                const enabledSums = summaries.filter((s) => s && s.enabled !== false);
+                const poolSums = enabledSums.length > 0 ? enabledSums : summaries;
+                const distinctIds = new Set();
+                let singleName = null;
+                for (const sec of poolSums) {
+                    const aid = (sec && sec.area_id !== undefined && sec.area_id !== null) ? Number(sec.area_id) : null;
+                    if (aid && aid > 0) {
+                        distinctIds.add(aid);
+                        if (!singleName && sec.area_name) singleName = String(sec.area_name);
+                    }
+                }
+                if (distinctIds.size === 1) {
+                    targetAreaId = Array.from(distinctIds)[0];
+                    targetAreaName = singleName;
+                } else {
+                    targetAreaId = 0;
+                    targetAreaName = 'Teyvat';
+                }
+            } else {
+                if (routeStatus.section_area_id !== undefined && routeStatus.section_area_id !== null && Number(routeStatus.section_area_id) > 0) {
+                    targetAreaId = Number(routeStatus.section_area_id);
+                    targetAreaName = routeStatus.section_area_name ? String(routeStatus.section_area_name) : null;
+                } else {
+                    const actIdx = Number(routeStatus.active_section || 0);
+                    const actSum = summaries.find((s) => s && Number(s.index) === actIdx) || summaries[actIdx] || null;
+                    if (actSum && actSum.area_id !== undefined && actSum.area_id !== null && Number(actSum.area_id) > 0) {
+                        targetAreaId = Number(actSum.area_id);
+                        targetAreaName = actSum.area_name ? String(actSum.area_name) : null;
+                    }
+                }
+                if (targetAreaId === null && routeStatus.section_name && store && store.state && Array.isArray(store.state.areaList)) {
+                    const secLow = String(routeStatus.section_name).toLowerCase();
+                    const matched = store.state.areaList.find((a) =>
+                        a && Number(a.map_id) === 2 && Number(a.id) > 0 && a.name && secLow.includes(String(a.name).trim().toLowerCase())
+                    );
+                    if (matched) {
+                        targetAreaId = Number(matched.id);
+                        targetAreaName = matched.name;
+                    }
+                }
+                if (targetAreaId === null) {
+                    targetAreaId = 0;
+                    targetAreaName = 'Teyvat';
+                }
+            }
+
+            if (targetAreaId !== null && (!curArea || Number(curArea.id) !== Number(targetAreaId))) {
+                const areaRes = ensureAreaSwitch(ctx, targetAreaId, targetAreaName, false);
+                if (areaRes === 'changed') {
+                    out.switched = true;
+                    lastMinimapAreaSwitchId = Number(targetAreaId);
+                    lastMinimapAreaSwitchTs = Date.now();
+                }
+            }
+        } catch (e) {}
+        return out;
     }
 
     function focusActiveRouteOnMap(routeStatus) {
@@ -8363,6 +9271,7 @@
             if (!routeStatus || !routeStatus.active) return false;
             const ctx = findMapContext();
             if (!ctx || !ctx.map || Number(routeStatus.map_id || 2) !== getCurrentWebMapId()) return false;
+            const areaRes = _ensureRouteAreaVisible(ctx, routeStatus, 'section');
             const anchor = routeStatus.anchor_teleport;
             const stops = Array.isArray(routeStatus.active_stops) ? routeStatus.active_stops : [];
             const firstStop = stops.find((s) => s && !s.collected) || stops[0] || null;
@@ -8381,25 +9290,132 @@
             routeInspecting = true;
             setAutoPanPinned(false, { silent: true });
 
-            if (pts.length >= 2 && typeof ctx.map.fitBounds === 'function') {
-                let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
-                for (const [la, ln] of pts) {
-                    if (la < minLat) minLat = la;
-                    if (la > maxLat) maxLat = la;
-                    if (ln < minLng) minLng = ln;
-                    if (ln > maxLng) maxLng = ln;
+            const applyFocusView = () => {
+                if (pts.length >= 2 && typeof ctx.map.fitBounds === 'function') {
+                    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+                    for (const [la, ln] of pts) {
+                        if (la < minLat) minLat = la;
+                        if (la > maxLat) maxLat = la;
+                        if (ln < minLng) minLng = ln;
+                        if (ln > maxLng) maxLng = ln;
+                    }
+                    if ((maxLat - minLat) > 40 || (maxLng - minLng) > 40) {
+                        ctx.map.fitBounds([[minLat, minLng], [maxLat, maxLng]], _routeFitBoundsOpts(0.1));
+                        return true;
+                    }
                 }
-                if ((maxLat - minLat) > 40 || (maxLng - minLng) > 40) {
-                    ctx.map.fitBounds([[minLat, minLng], [maxLat, maxLng]], { padding: [90, 90], maxZoom: 0.1, animate: true });
-                    renderRouteBar(activeWebRoute);
+
+                if (focus && typeof focus.lat === 'number' && typeof focus.lng === 'number') {
+                    const targetZoom = Math.min(Math.max(ctx.map.getZoom(), -1.2), 0.0);
+                    ctx.map.setView([focus.lat, focus.lng], targetZoom, { animate: true });
                     return true;
                 }
-            }
+                return false;
+            };
 
-            if (focus && typeof focus.lat === 'number' && typeof focus.lng === 'number') {
-                const targetZoom = Math.min(Math.max(ctx.map.getZoom(), -1.2), 0.0);
-                ctx.map.setView([focus.lat, focus.lng], targetZoom, { animate: true });
+            if (applyFocusView()) {
                 renderRouteBar(activeWebRoute);
+                if (areaRes && areaRes.exitPromise) {
+                    Promise.race([
+                        areaRes.exitPromise,
+                        new Promise((r) => setTimeout(r, 1200))
+                    ]).finally(() => {
+                        if (activeWebRoute && activeWebRoute.active) {
+                            try { applyFocusView(); } catch (e) {}
+                        }
+                    });
+                }
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function focusAllRouteSectionsOnMap(routeStatus) {
+        try {
+            if (!routeStatus || !routeStatus.active) {
+                _clearPendingRouteFit();
+                return false;
+            }
+            const ctx = findMapContext();
+            if (!ctx || !ctx.map) {
+                if (!pendingRouteFitTimer && pendingRouteFitTries < 12) {
+                    pendingRouteFitTries += 1;
+                    pendingRouteFitTimer = setTimeout(() => {
+                        pendingRouteFitTimer = null;
+                        if (activeWebRoute && activeWebRoute.active) {
+                            focusAllRouteSectionsOnMap(activeWebRoute);
+                        }
+                    }, 350);
+                }
+                return false;
+            }
+            _clearPendingRouteFit();
+            if (Number(routeStatus.map_id || 2) !== getCurrentWebMapId()) return false;
+            const areaRes = _ensureRouteAreaVisible(ctx, routeStatus, 'all');
+
+            const pts = [];
+            const summaries = Array.isArray(routeStatus.sections_summary) ? routeStatus.sections_summary : [];
+            const pushPointsFrom = (list) => {
+                for (const sec of list) {
+                    if (!sec || !Array.isArray(sec.points)) continue;
+                    for (const pt of sec.points) {
+                        if (!Array.isArray(pt) || pt.length < 2) continue;
+                        const la = Number(pt[0]);
+                        const ln = Number(pt[1]);
+                        if (Number.isFinite(la) && Number.isFinite(ln)) pts.push([la, ln]);
+                    }
+                }
+            };
+            pushPointsFrom(summaries.filter((sec) => sec && sec.enabled !== false));
+            if (pts.length === 0) pushPointsFrom(summaries);
+            if (pts.length === 0) {
+                const anchor = routeStatus.anchor_teleport;
+                if (anchor && typeof anchor.lat === 'number' && typeof anchor.lng === 'number') {
+                    pts.push([anchor.lat, anchor.lng]);
+                }
+                const stops = Array.isArray(routeStatus.active_stops) ? routeStatus.active_stops : [];
+                for (const s of stops) {
+                    if (s && typeof s.lat === 'number' && typeof s.lng === 'number') pts.push([s.lat, s.lng]);
+                }
+            }
+            if (pts.length === 0) return false;
+
+            routeInspecting = true;
+            setAutoPanPinned(false, { silent: true });
+            const applyFocusView = () => {
+                if (pts.length >= 2 && typeof ctx.map.fitBounds === 'function') {
+                    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+                    for (const [la, ln] of pts) {
+                        if (la < minLat) minLat = la;
+                        if (la > maxLat) maxLat = la;
+                        if (ln < minLng) minLng = ln;
+                        if (ln > maxLng) maxLng = ln;
+                    }
+                    if ((maxLat - minLat) > 1e-4 || (maxLng - minLng) > 1e-4) {
+                        ctx.map.fitBounds([[minLat, minLng], [maxLat, maxLng]], _routeFitBoundsOpts(0.1));
+                        return true;
+                    }
+                }
+                if (typeof ctx.map.setView === 'function') {
+                    ctx.map.setView([pts[0][0], pts[0][1]], 0, { animate: true });
+                    return true;
+                }
+                return false;
+            };
+
+            if (applyFocusView()) {
+                renderRouteBar(activeWebRoute);
+                if (areaRes && areaRes.exitPromise) {
+                    Promise.race([
+                        areaRes.exitPromise,
+                        new Promise((r) => setTimeout(r, 1200))
+                    ]).finally(() => {
+                        if (activeWebRoute && activeWebRoute.active) {
+                            try { applyFocusView(); } catch (e) {}
+                        }
+                    });
+                }
                 return true;
             }
         } catch (e) {}
@@ -8480,11 +9496,13 @@
     }
 
     function handleRouteUpdatedEvent(statusData, opts = {}) {
+        const prevSecIdx = (activeWebRoute && activeWebRoute.active) ? Number(activeWebRoute.active_section || 0) : null;
         const hadActiveHoyolabRoute = Boolean(
             activeWebRoute && activeWebRoute.active && (!activeWebRoute.provider || activeWebRoute.provider === 'hoyolab')
         );
         activeWebRoute = (statusData && statusData.active) ? statusData : null;
         if (!activeWebRoute) {
+            _clearPendingRouteFit();
             routeInspecting = false;
             renderRouteBar(null);
             clearTspRouteFromMap();
@@ -8493,9 +9511,18 @@
             }
             return;
         }
+        if (routeResetMenuOpen && prevSecIdx !== Number(activeWebRoute.active_section || 0)) {
+            routeResetMenuOpen = false;
+            _syncRouteResetMenuListeners(false);
+        }
+        if (opts && opts.openDrawer === true) {
+            routeSecPickerOpen = true;
+        }
         renderRouteBar(activeWebRoute);
         renderWebRouteOverlay(activeWebRoute);
-        if (opts && opts.fit) {
+        if (opts && opts.fit === 'all') {
+            focusAllRouteSectionsOnMap(activeWebRoute);
+        } else if (opts && opts.fit) {
             focusActiveRouteOnMap(activeWebRoute);
         }
     }
@@ -9337,7 +10364,12 @@
         } else if (cmd === 'GH_CMD_ROUTE_IMPORT') {
             extRequest('/route', { method: 'GET' })
                 .then((res) => {
-                    if (res && res.active) handleRouteUpdatedEvent(res, { fit: Boolean(cmdData.fit) });
+                    if (res && res.active) {
+                        handleRouteUpdatedEvent(res, {
+                            fit: cmdData.fit === 'all' ? 'all' : Boolean(cmdData.fit),
+                            openDrawer: Boolean(cmdData.openDrawer)
+                        });
+                    }
                 })
                 .catch(() => {});
         } else if (cmd === 'GH_CMD_ROUTE_CLEAR') {
@@ -9709,6 +10741,15 @@
             if (manualLocCtxEl) { manualLocCtxEl.remove(); manualLocCtxEl = null; }
         } catch (e) {}
         try {
+            _clearPendingRouteFit();
+            _syncRouteDrawerKeyListener(false);
+            _syncRouteResetMenuListeners(false);
+            routeResetMenuOpen = false;
+            if (routeDrawerEl) {
+                routeDrawerEl.remove();
+                routeDrawerEl = null;
+            }
+            if (document.body) document.body.classList.remove('gh-has-route-drawer');
             if (ghRouteBarEl) {
                 ghRouteBarEl.remove();
                 ghRouteBarEl = null;

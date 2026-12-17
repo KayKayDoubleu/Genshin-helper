@@ -38,6 +38,7 @@ const MAP_TAB_ALLOWED_ROUTE_ACTIONS = new Set([
   'load',
   'clear',
   'reset',
+  'reset_section',
   'sync_marked',
   'export',
   'status',
@@ -46,6 +47,7 @@ const MAP_TAB_ALLOWED_ROUTE_ACTIONS = new Set([
   'step_prev',
   'step_next',
   'set_section',
+  'set_sections_enabled',
   'section',
   'mark_stop',
   'unmark_stop',
@@ -505,6 +507,42 @@ let pollGeneration = 0;
 let cachedI18nBundles = null;
 let firefoxAuthToken = null;
 let firefoxTokenInflight = null;
+let pendingRouteDrawerHint = null;
+const ROUTE_DRAWER_HINT_TTL_MS = 20000;
+
+function focusMapTabForPort(preferredProvider = null) {
+  const allPorts = Array.from(ports).filter(
+    (p) => p && p.sender && p.sender.tab && typeof p.sender.tab.id === 'number'
+  );
+  if (allPorts.length === 0) return Promise.resolve(null);
+  let chosen = null;
+  if (preferredProvider) {
+    chosen = allPorts.find((p) => (
+      GHMapProviders.detectProviderFromUrl(p.sender.tab.url || '') === preferredProvider
+    )) || null;
+  }
+  if (!chosen && primaryMapTabId !== null) {
+    chosen = allPorts.find((p) => p.sender.tab.id === primaryMapTabId) || null;
+  }
+  if (!chosen) chosen = allPorts[0];
+  const tab = chosen.sender.tab;
+  return new Promise((resolve) => {
+    const activateTab = () => {
+      chrome.tabs.update(tab.id, { active: true }, () => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        resolve(tab.id);
+      });
+    };
+    if (typeof tab.windowId === 'number') {
+      chrome.windows.update(tab.windowId, { focused: true }, () => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        activateTab();
+      });
+    } else {
+      activateTab();
+    }
+  });
+}
 
 async function loadI18nBundlesInSw() {
   if (
@@ -2138,7 +2176,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               ? 25000
               : (path.startsWith('/app_update') || path.startsWith('/cross_map_import_history') || path.startsWith('/wish_url') ? 25000 : 12000)));
     const extraHeaders = trustedExt ? null : { 'X-GH-Caller-Tier': 'map-tab' };
-    fetchApi(path, method, requestBody, timeoutMs, extraHeaders).then(sendResponse);
+    fetchApi(path, method, requestBody, timeoutMs, extraHeaders).then((result) => {
+      sendResponse(result);
+      if (!trustedExt && path === '/route' && method === 'GET' && pendingRouteDrawerHint) {
+        if (Date.now() - pendingRouteDrawerHint.ts > ROUTE_DRAWER_HINT_TTL_MS) {
+          pendingRouteDrawerHint = null;
+        } else if (result && result.ok && result.data && result.data.active) {
+          const hint = pendingRouteDrawerHint;
+          pendingRouteDrawerHint = null;
+          const targetPort = (senderTabId !== null ? getConnectedPortForTab(senderTabId) : null)
+            || Array.from(ports)[0]
+            || null;
+          if (targetPort) {
+            try {
+              targetPort.postMessage({
+                kind: 'SERVER_EVENT',
+                data: {
+                  ...hint.payload,
+                  type: 'GH_CMD_ROUTE_IMPORT',
+                  _local_cmd: true
+                }
+              });
+            } catch (e) {}
+          }
+        }
+      }
+    });
     return true;
   }
 
@@ -3228,8 +3291,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.kind === 'GH_CMD_ROUTE_EXPORT' || msg.kind === 'GH_CMD_ROUTE_IMPORT' || msg.kind === 'GH_CMD_ROUTE_CLEAR') {
+  if (msg.kind === 'GH_CMD_ROUTE_EXPORT' || msg.kind === 'GH_CMD_ROUTE_CLEAR') {
     forwardCommandToMapTab(msg.kind, msg.payload || {}, msg.kind === 'GH_CMD_ROUTE_CLEAR').then(sendResponse);
+    return true;
+  }
+
+  if (msg.kind === 'GH_CMD_ROUTE_IMPORT') {
+    const rawPayload = (msg.payload && typeof msg.payload === 'object') ? msg.payload : {};
+    const focusMapTab = Boolean(rawPayload.focusMapTab);
+    const preferredProvider = (typeof rawPayload.provider === 'string' && rawPayload.provider.trim())
+      ? rawPayload.provider.trim().toLowerCase()
+      : null;
+    const forwardPayload = { ...rawPayload };
+    delete forwardPayload.focusMapTab;
+
+    (async () => {
+      const fwd = await forwardCommandToMapTab(
+        'GH_CMD_ROUTE_IMPORT',
+        forwardPayload,
+        false,
+        preferredProvider ? { preferredProvider } : {}
+      );
+      if (!focusMapTab) {
+        sendResponse(fwd);
+        return;
+      }
+      if (fwd && fwd.ok) {
+        const focusedTabId = await focusMapTabForPort(preferredProvider);
+        sendResponse({ ...fwd, focused: true, tabId: focusedTabId });
+        return;
+      }
+      if (!fwd || fwd.noTab) {
+        pendingRouteDrawerHint = {
+          payload: {
+            openDrawer: rawPayload.openDrawer !== false,
+            fit: rawPayload.fit || 'all',
+            provider: preferredProvider
+          },
+          ts: Date.now()
+        };
+        const reqProvider = preferredProvider ? GHMapProviders.getProvider(preferredProvider) : null;
+        const targetUrl = (reqProvider && reqProvider.defaultUrl) ? reqProvider.defaultUrl : MAP_DEFAULT_URL;
+        chrome.tabs.create({ url: targetUrl, active: true }, (created) => {
+          const err = chrome.runtime && chrome.runtime.lastError;
+          if (err) {
+            pendingRouteDrawerHint = null;
+            sendResponse({ ok: false, error: err.message || 'Failed to open map tab' });
+            return;
+          }
+          sendResponse({
+            ok: true,
+            openedTab: true,
+            tabId: created && typeof created.id === 'number' ? created.id : null
+          });
+        });
+        return;
+      }
+      sendResponse(fwd);
+    })();
     return true;
   }
 

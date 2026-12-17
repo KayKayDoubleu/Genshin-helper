@@ -392,11 +392,22 @@ function Select-CheckPlan {
         'rust/crates/gh-app/src/minimap_recorder.rs'
         'rust/crates/gh-app/src/mmap_guide.rs'
         'rust/crates/gh-core/src/cross_map_import.rs'
+        'rust/crates/gh-core/src/gamepad.rs'
         'rust/crates/gh-core/src/i18n.rs'
         'rust/crates/gh-sim/src/compact.rs'
         'rust/crates/gh-sim/src/compositor.rs'
         'rust/crates/gh-sim/src/import_diag.rs'
         'rust/crates/gh-sim/src/video.rs'
+    )
+    # Pure nav/route/state/callback edits without CV/tracking/locator/sim/dataset changes run the
+    # 9 scripted nav/radar scenarios on sess_20261127_011805 in `-Tier auto`; `-Tier full` and any
+    # CV/tracking edit still run all 18 full video sessions + 11 scenarios.
+    $qaNavOnlyPaths = @(
+        'rust/crates/gh-core/src/nav_controller.rs'
+        'rust/crates/gh-core/src/route_doc.rs'
+        'rust/crates/gh-core/src/tsp_route.rs'
+        'rust/crates/gh-app/src/callbacks.rs'
+        'rust/crates/gh-app/src/state.rs'
     )
     $qaMatches = @(
         $paths | Where-Object {
@@ -425,6 +436,7 @@ function Select-CheckPlan {
 
     $explicitList = @(Normalize-CheckNames -RawChecks $ExplicitChecks)
     $plan = New-Object System.Collections.Generic.List[object]
+    $qaScope = 'full'
 
     foreach ($name in $script:CheckOrder) {
         $selected = $false
@@ -511,7 +523,12 @@ function Select-CheckPlan {
                 'qa' {
                     if ($qaMatches.Count -gt 0) {
                         $selected = $true
-                        $reason = Format-MatchReason -MatchedPaths $qaMatches
+                        if (@($qaMatches | Where-Object { $_ -notin $qaNavOnlyPaths }).Count -eq 0) {
+                            $qaScope = 'nav-scenarios'
+                            $reason = "nav-scenarios: $(Format-MatchReason -MatchedPaths $qaMatches)"
+                        } else {
+                            $reason = Format-MatchReason -MatchedPaths $qaMatches
+                        }
                     }
                 }
                 'web-bench' {
@@ -544,6 +561,7 @@ function Select-CheckPlan {
         ChangedPaths      = $paths
         RecommendWebBench = $recommendWebBench
         WebBenchMatches   = $webBenchRecommendMatches
+        QaScope           = $qaScope
     }
 }
 
@@ -2427,6 +2445,7 @@ function Build-RealExecutors {
         [string[]]$QaOnly = @(),
         [int]$QaJobs = 0,
         [switch]$QaNoCache,
+        [switch]$QaScenariosOnly,
         [switch]$AllowBaselineChange,
         [hashtable]$SimState = $null
     )
@@ -2658,6 +2677,9 @@ function Build-RealExecutors {
             }
             if ($QaNoCache) {
                 $qaArgs.Add('--no-cache')
+            }
+            if ($QaScenariosOnly) {
+                $qaArgs.Add('--scenarios-only')
             }
             $reusedBuild = ($null -ne $stateRef.Build)
             $bin = & $getSharedSimExe 'qa'
@@ -2929,6 +2951,12 @@ function Invoke-SelfTest {
             RecWb    = $false
         }
         @{
+            Name     = 'rust/crates/gh-core/src/gamepad.rs (qa-excluded) -> clippy, nextest (no qa)'
+            Paths    = @('rust/crates/gh-core/src/gamepad.rs')
+            Expected = @('guards', 'audit', 'clippy', 'nextest')
+            RecWb    = $false
+        }
+        @{
             Name     = 'rust/crates/gh-core/src/i18n.rs (qa-excluded locale-only) -> clippy, nextest (no qa)'
             Paths    = @('rust/crates/gh-core/src/i18n.rs')
             Expected = @('guards', 'audit', 'clippy', 'nextest')
@@ -3072,6 +3100,21 @@ function Invoke-SelfTest {
     $explicitPlPlan = Select-CheckPlan -ChangedPaths @('README.md') -Tier 'auto' -ExplicitChecks @('provider-live,provider-fixtures,multimap-unit,guards')
     $explicitPlGot = (@($explicitPlPlan.Plan | Where-Object { $_.Selected } | ForEach-Object { $_.Name }) -join ',')
     Assert-True ($explicitPlGot -eq 'guards,multimap-unit,provider-fixtures,provider-live') "explicit -Checks preserves multimap/provider order: got=[$explicitPlGot]"
+
+    foreach ($navPath in @('rust/crates/gh-app/src/state.rs', 'rust/crates/gh-app/src/callbacks.rs', 'rust/crates/gh-core/src/nav_controller.rs', 'rust/crates/gh-core/src/route_doc.rs', 'rust/crates/gh-core/src/tsp_route.rs')) {
+        $navSel = Select-CheckPlan -ChangedPaths @($navPath) -Tier 'auto'
+        Assert-True ($navSel.QaScope -eq 'nav-scenarios') "auto nav-only path [$navPath] sets QaScope=nav-scenarios (got=$($navSel.QaScope))"
+    }
+    foreach ($fullPaths in @(
+        @('rust/crates/gh-cv/src/locator.rs'),
+        @('rust/crates/gh-app/src/tracking_loop.rs'),
+        @('rust/crates/gh-app/src/state.rs', 'rust/crates/gh-cv/src/locator.rs')
+    )) {
+        $fSel = Select-CheckPlan -ChangedPaths $fullPaths -Tier 'auto'
+        Assert-True ($fSel.QaScope -eq 'full') "auto CV/tracking path [$($fullPaths -join ',')] keeps QaScope=full (got=$($fSel.QaScope))"
+    }
+    $tierFullState = Select-CheckPlan -ChangedPaths @('rust/crates/gh-app/src/state.rs') -Tier 'full'
+    Assert-True ($tierFullState.QaScope -eq 'full') "tier full on state.rs keeps QaScope=full (got=$($tierFullState.QaScope))"
 
     # Extra args parser for repeatable -QaOnly, -QaJobs, -QaNoCache
     $parsedExtra = Parse-ExtraArgs -RawArgs @('-QaOnly', 'sess_A', '-QaOnly', 'sess_B,sess_C', '-QaOnly:sess_D', '-QaJobs', '4', '-QaNoCache')
@@ -3796,12 +3839,16 @@ try {
         [Console]::Out.WriteLine("[env] Linked worktree: using its own CARGO_TARGET_DIR=$($envInfo.WorktreeTargetDir) (shared dir would mix build units between worktrees)")
     }
 
+    $qaAutoScenariosOnly = ($selection.QaScope -eq 'nav-scenarios' -and $qaOnlyList.Count -eq 0)
+    $effectiveQaOnly = if ($qaAutoScenariosOnly) { @('sess_20261127_011805') } else { $qaOnlyList }
+
     $executors = Build-RealExecutors `
         -EnvInfo $envInfo `
         -MergeBase $mergeBase `
-        -QaOnly $qaOnlyList `
+        -QaOnly $effectiveQaOnly `
         -QaJobs $qaJobs `
         -QaNoCache:$qaNoCache `
+        -QaScenariosOnly:$qaAutoScenariosOnly `
         -AllowBaselineChange:$AllowBaselineChange `
         -SimState $simState
 

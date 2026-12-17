@@ -265,10 +265,46 @@ function buildMockBridgeAndMapScript() {
           window.__ghMockRouteState = { ok: true, active: false };
           data = window.__ghMockRouteState;
         } else if (act === 'reset' && window.__ghMockRouteState && window.__ghMockRouteState.active) {
-          window.__ghMockRouteState = { ...window.__ghMockRouteState, active_section: 0, section_done: 0 };
+          const sums = (window.__ghMockRouteState.sections_summary || []).map((s) => ({ ...s, done: 0 }));
+          window.__ghMockRouteState = {
+            ...window.__ghMockRouteState,
+            active_section: 0,
+            section_done: 0,
+            route_done: 0,
+            sections_summary: sums
+          };
+          data = window.__ghMockRouteState;
+        } else if (act === 'reset_section' && window.__ghMockRouteState && window.__ghMockRouteState.active) {
+          const actIdx = Number(window.__ghMockRouteState.active_section || 0);
+          const rawIdx = rec.body && rec.body.section_index !== undefined && rec.body.section_index !== null
+            ? Number(rec.body.section_index)
+            : actIdx;
+          const sums = (window.__ghMockRouteState.sections_summary || []).map((s) =>
+            Number(s.index) === rawIdx ? { ...s, done: 0 } : { ...s }
+          );
+          const routeDone = sums.reduce((acc, s) => acc + Number(s.done || 0), 0);
+          const curSum = sums.find((s) => Number(s.index) === actIdx);
+          window.__ghMockRouteState = {
+            ...window.__ghMockRouteState,
+            section_done: curSum ? Number(curSum.done || 0) : window.__ghMockRouteState.section_done,
+            route_done: routeDone,
+            sections_summary: sums
+          };
           data = window.__ghMockRouteState;
         } else if (act === 'section' && window.__ghMockRouteState && window.__ghMockRouteState.active) {
           window.__ghMockRouteState = { ...window.__ghMockRouteState, active_section: Number(rec.body.section_index || 0) };
+          data = window.__ghMockRouteState;
+        } else if (act === 'set_sections_enabled' && window.__ghMockRouteState && window.__ghMockRouteState.active) {
+          const dis = new Set(Array.isArray(rec.body.disabled_indices) ? rec.body.disabled_indices.map(Number) : []);
+          const sums = (window.__ghMockRouteState.sections_summary || []).map((s) => ({
+            ...s,
+            enabled: !dis.has(Number(s.index))
+          }));
+          window.__ghMockRouteState = {
+            ...window.__ghMockRouteState,
+            enabled_section_count: sums.filter((s) => s.enabled !== false).length,
+            sections_summary: sums
+          };
           data = window.__ghMockRouteState;
         }
       }
@@ -1895,6 +1931,165 @@ async function main() {
       return { ok: importOk && exportOk && clearOk, importOk, exportOk, clearOk };
     })()`);
     record('appsample_route_commands_import_export_clear', asRouteCmdRes.ok, JSON.stringify(asRouteCmdRes));
+
+    // (h4a) AppSample All-Sections Overview SVG + Persistent Side Drawer (#gh-route-drawer)
+    const asDrawerRes = await page.eval(`(async () => {
+      window.__ghMockRouteState = {
+        ok: true,
+        active: true,
+        title: 'Multi Artifact Route',
+        map_id: 2,
+        active_section: 0,
+        section_count: 3,
+        enabled_section_count: 3,
+        section_done: 0,
+        section_total: 2,
+        section_color: '#52C4A0',
+        active_edges: [[0, 1]],
+        active_stops: [
+          { id: 'appsample:401', kind: 'collectible', lat: -2000, lng: 1500, collected: false },
+          { id: 'appsample:402', kind: 'collectible', lat: -1950, lng: 1550, collected: false }
+        ],
+        sections_summary: [
+          { index: 0, name: 'Chenyu Vale', color: '#52C4A0', done: 0, total: 2, enabled: true, points: [[-2000, 1500], [-1950, 1550]] },
+          { index: 1, name: 'Liyue Chasm', color: '#D3BC8E', done: 0, total: 3, enabled: true, points: [[-1850, 1400], [-1800, 1440], [-1760, 1470]] },
+          { index: 2, name: 'Fontaine North', color: '#60A5FA', done: 1, total: 2, enabled: true, points: [[-1700, 1600], [-1640, 1650]] }
+        ]
+      };
+      window.__ghMockRouteExportDoc = { filename: 'multi_route.ghroute.json', doc: { schema: 1, title: 'Multi Artifact Route', map_id: 2, sections: [] } };
+      const fitStart = window.__ghFitBoundsCalls.length;
+      const reqStart = window.__ghRequests.length;
+
+      window.__ghSendServerEvent({ type: 'GH_CMD_ROUTE_IMPORT', fit: 'all', openDrawer: true });
+      await waitUntil(
+        () => Boolean(
+          document.getElementById('gh-route-drawer') &&
+          document.querySelectorAll('#gh-route-drawer .gh-drawer-row').length === 3 &&
+          document.querySelectorAll('#gh-tsp-route-svg .gh-route-overview-leg').length >= 2 &&
+          document.querySelectorAll('#gh-tsp-route-svg .gh-route-sec-badge').length === 2
+        ),
+        { label: 'AppSample all-sections overview SVG and persistent drawer render' }
+      );
+      const fitCalledOk = window.__ghFitBoundsCalls.length > fitStart;
+      const activeStopLegIsolatedOk = Boolean(
+        document.querySelectorAll('#gh-tsp-route-svg .gh-route-leg').length === 1 &&
+        document.querySelectorAll('#gh-tsp-route-svg .gh-tsp-stop').length === 2 &&
+        document.body.classList.contains('gh-has-route-drawer')
+      );
+
+      // Click S2 row -> switches active_section without closing drawer
+      const reqSecStart = window.__ghRequests.length;
+      const row1 = document.querySelector('#gh-route-drawer .gh-drawer-row[data-sec-idx="1"]');
+      row1?.click();
+      await waitUntil(
+        () => window.__ghRequests.slice(reqSecStart).some((r) => r.path === '/route' && r.body && r.body.action === 'section' && r.body.section_index === 1),
+        { label: 'Drawer row click switches section' }
+      );
+      const drawerStayedOpen = Boolean(document.getElementById('gh-route-drawer'));
+
+      // Uncheck S3 -> POST set_sections_enabled([2]) & updates .is-disabled
+      const reqEnStart = window.__ghRequests.length;
+      const chk2 = document.querySelector('#gh-route-drawer .gh-drawer-row[data-sec-idx="2"] .gh-drawer-chk');
+      if (chk2) {
+        chk2.checked = false;
+        chk2.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await waitUntil(
+        () => Boolean(
+          window.__ghRequests.slice(reqEnStart).some((r) => r.path === '/route' && r.body && r.body.action === 'set_sections_enabled' && Array.isArray(r.body.disabled_indices) && r.body.disabled_indices.includes(2)) &&
+          document.querySelector('#gh-route-drawer .gh-drawer-row[data-sec-idx="2"]')?.classList.contains('is-disabled') &&
+          document.querySelector('#gh-tsp-route-svg .gh-route-sec-badge[data-sec-idx="2"]')?.classList.contains('is-disabled')
+        ),
+        { label: 'Drawer checkbox disables section in backend, row, and overview SVG' }
+      );
+
+      // Click Export Selected -> POST export with only_enabled: true
+      const reqExpStart = window.__ghRequests.length;
+      document.querySelector('#gh-route-drawer .gh-drawer-export')?.click();
+      await waitUntil(
+        () => window.__ghRequests.slice(reqExpStart).some((r) => r.path === '/route' && r.body && r.body.action === 'export' && r.body.only_enabled === true),
+        { label: 'Drawer export sends only_enabled: true' }
+      );
+
+      // Multi-section Reset button opens popover menu instead of immediate full reset
+      const reqResetStart = window.__ghRequests.length;
+      const barResetBtn = document.querySelector('#gh-route-bar .gh-route-reset-wrap .gh-route-btn');
+      barResetBtn?.click();
+      await waitUntil(
+        () => document.querySelectorAll('#gh-route-reset-menu .gh-reset-opt').length === 2,
+        { label: 'Reset popover shows section vs entire route options' }
+      );
+      const immediateFullReset = window.__ghRequests.slice(reqResetStart).some((r) => r.path === '/route' && r.body && r.body.action === 'reset');
+      document.querySelector('#gh-route-reset-menu .gh-reset-opt:not(.is-danger)')?.click();
+      await waitUntil(
+        () => window.__ghRequests.slice(reqResetStart).some((r) => r.path === '/route' && r.body && r.body.action === 'reset_section') && !document.getElementById('gh-route-reset-menu'),
+        { label: 'Reset section menu option sends reset_section and closes menu' }
+      );
+
+      // Drawer row S3 has done: 1 -> clicking .gh-drawer-reset sends reset_section for section 2 while preserving active section 1
+      const reqRowResetStart = window.__ghRequests.length;
+      const row2Reset = document.querySelector('#gh-route-drawer .gh-drawer-row[data-sec-idx="2"] .gh-drawer-reset');
+      row2Reset?.click();
+      await waitUntil(
+        () => window.__ghRequests.slice(reqRowResetStart).some((r) => r.path === '/route' && r.body && r.body.action === 'reset_section' && r.body.section_index === 2) &&
+          !document.querySelector('#gh-route-drawer .gh-drawer-row[data-sec-idx="2"] .gh-drawer-reset'),
+        { label: 'Drawer row reset button clears S3 done progress via reset_section(2)' }
+      );
+      const resetMenuOk = !immediateFullReset && Number(window.__ghMockRouteState.active_section) === 1;
+
+      // Clear route -> removes drawer & class
+      window.__ghSendServerEvent({ type: 'GH_CMD_ROUTE_CLEAR' });
+      await waitUntil(
+        () => !document.getElementById('gh-route-drawer') && !document.body.classList.contains('gh-has-route-drawer'),
+        { label: 'Drawer removed on route clear' }
+      );
+      window.__ghMockRouteState = { ok: true, active: false };
+      const clearedOk = !document.getElementById('gh-route-drawer') && !document.body.classList.contains('gh-has-route-drawer');
+
+      return {
+        ok: fitCalledOk && activeStopLegIsolatedOk && drawerStayedOpen && resetMenuOk && clearedOk,
+        fitCalledOk,
+        activeStopLegIsolatedOk,
+        drawerStayedOpen,
+        resetMenuOk,
+        clearedOk
+      };
+    })()`);
+    record('appsample_route_overview_and_drawer', asDrawerRes.ok, JSON.stringify(asDrawerRes));
+
+    // (h4a-bis) Waypoint and teleport stops stay in polyline legs but do not render .gh-tsp-stop number badges
+    const asWpFilterRes = await page.eval(`(async () => {
+      window.__ghSendServerEvent({
+        type: 'ROUTE_UPDATED',
+        active: true,
+        title: 'Mixed Breadcrumbs Route',
+        provider: 'bettergi',
+        map_id: 2,
+        active_section: 0,
+        section_count: 1,
+        section_done: 0,
+        section_total: 2,
+        section_color: '#38bdf8',
+        active_edges: [[0, 1], [1, 2], [2, 3], [3, 4]],
+        active_stops: [
+          { id: '119', kind: 'teleport', lat: -2100, lng: 1400, collected: false },
+          { id: 'bgi:wp:1', kind: 'waypoint', lat: -2000, lng: 1480, collected: false },
+          { id: 'bgi:col:1', kind: 'collectible', lat: -1900, lng: 1560, collected: false },
+          { id: 'bgi:wp:2', kind: 'waypoint', lat: -1800, lng: 1640, collected: false },
+          { id: 'bgi:col:2', kind: 'collectible', lat: -1700, lng: 1720, collected: false }
+        ]
+      });
+      await waitUntil(
+        () => document.querySelectorAll('#gh-tsp-route-svg .gh-route-leg').length === 4 &&
+          document.querySelectorAll('#gh-tsp-route-svg .gh-tsp-stop').length === 2,
+        { label: 'Waypoint/teleport hidden from numbered .gh-tsp-stop badges while keeping 4 legs' }
+      );
+      const labels = Array.from(document.querySelectorAll('#gh-tsp-route-svg .gh-tsp-stop-label')).map((n) => n.textContent.trim());
+      window.__ghSendServerEvent({ type: 'GH_CMD_ROUTE_CLEAR' });
+      await waitUntil(() => !document.getElementById('gh-tsp-route-svg'), { label: 'Cleanup after Mixed Breadcrumbs Route' });
+      return { ok: labels.join(',') === '1,2', labels };
+    })()`);
+    record('appsample_route_hides_waypoint_and_teleport_stop_numbers', asWpFilterRes.ok, JSON.stringify(asWpFilterRes));
 
     // (h4b) AppSample Route smart mark parity: guest route stop local_only, guest sync_marked skip, signed-in filter-OFF & foundPending wait
     const asRouteMarkRes = await page.eval(`(async () => {

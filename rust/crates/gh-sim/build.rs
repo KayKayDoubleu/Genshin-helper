@@ -207,9 +207,15 @@ fn hash_qa_sources(manifest_dir: &Path) -> String {
                     | "rust/crates/gh-app/src/minimap_recorder.rs"
                     | "rust/crates/gh-app/src/mmap_guide.rs"
                     | "rust/crates/gh-core/src/cross_map_import.rs"
+                    | "rust/crates/gh-core/src/gamepad.rs"
                     | "rust/crates/gh-core/src/i18n.rs"
+                    | "rust/crates/gh-net/src/community_guide.rs"
+                    | "rust/crates/gh-net/src/cross_map_service.rs"
                     | "rust/crates/gh-net/src/hoyolab_sync.rs"
+                    | "rust/crates/gh-net/src/lan_companion.rs"
+                    | "rust/crates/gh-net/src/lan_companion_ui.html"
                     | "rust/crates/gh-net/src/update_check.rs"
+                    | "rust/crates/gh-net/src/wish_validator.rs"
             )
     });
     files.sort_by(|a, b| a.0.cmp(&b.0));

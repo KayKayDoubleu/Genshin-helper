@@ -11,8 +11,8 @@ use crate::pin_guide::{
     walk_label_tree,
 };
 use gh_core::atomic_io::{
-    create_dir_all_no_reparse, ensure_no_reparse_in_path, open_file_no_follow_read,
-    write_json_atomic,
+    create_dir_all_no_reparse, ensure_no_reparse_in_path, is_reparse_or_symlink,
+    open_file_no_follow_read, read_bytes_no_follow_bounded, write_bytes_atomic, write_json_atomic,
 };
 use gh_core::multimap::MultimapDb;
 use gh_core::route_doc::{
@@ -30,8 +30,19 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_HOYOLAB_GUIDE_POINTS_BYTES: usize = 64 * 1024 * 1024;
+const HOYOLAB_GUIDE_CACHE_TTL_SECS: u64 = 12 * 3600;
+const GUIDE_GRID_CELL_M: f64 = 40.0;
+const MAX_GUIDE_INDEX_CACHE_MAPS: usize = 16;
+const HOYOLAB_LABEL_ARTIFACT: i32 = 114;
+const HOYOLAB_PARENT_SPECIALTIES: i32 = 10;
+const HOYOLAB_PARENT_ORES: i32 = 11;
+const HOYOLAB_PARENT_ENEMIES: i32 = 50;
+const HOYOLAB_PARENT_EXPERIENCE: i32 = 51;
+const HOYOLAB_PARENT_MATERIALS: i32 = 60;
 
 const CACHE_SUBDIR: &str = "community_routes";
 const CACHE_TTL_SECS: u64 = 6 * 3600;
@@ -640,7 +651,7 @@ fn download_cache_filename(
         let joined = sorted.join("|");
         sel_sig = format!(":sel_{:016x}", fnv1a64(joined.as_bytes()));
     }
-    let key = format!("{source}:{pack_id}:{map_id}:{lang}{sel_sig}");
+    let key = format!("v3:{source}:{pack_id}:{map_id}:{lang}{sel_sig}");
     format!("dl_{:016x}.ghroute.json", fnv1a64(key.as_bytes()))
 }
 
@@ -1057,6 +1068,41 @@ fn resolve_bgi_item_label(
         en_alias: String::new(),
         icon_url: String::new(),
     }
+}
+
+fn resolve_bgi_target_label_ids(raw_zh: &str, entries: &[LabelIndexEntry]) -> HashSet<i32> {
+    let mut out = HashSet::new();
+    for raw_part in raw_zh.split(['+', '＋', '、', '&', ',', '，', '/']) {
+        let token = raw_part.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((_, _, _, Some(hint))) = bgi_shorthand_override(token)
+            && let Some(entry) = find_label_entry_by_zh(entries, hint)
+            && entry.label_id > 0
+        {
+            out.insert(entry.label_id);
+        }
+        if let Some(entry) = find_label_entry_by_zh(entries, token)
+            && entry.label_id > 0
+        {
+            out.insert(entry.label_id);
+        }
+    }
+    out
+}
+
+fn read_cached_bgi_label_index_any_lang(cache_dir: &Path) -> Vec<LabelIndexEntry> {
+    for short in ["vi", "en", "ja"] {
+        let fname = label_index_cache_file(short);
+        if let Some(val) = read_disk_cache(cache_dir, &fname, u64::MAX)
+            && let Ok(entries) = serde_json::from_value::<Vec<LabelIndexEntry>>(val)
+            && !entries.is_empty()
+        {
+            return entries;
+        }
+    }
+    Vec::new()
 }
 
 /// Extra popular Japanese yomigana & English community nicknames for common BetterGI items/mobs/ores.
@@ -2890,6 +2936,18 @@ fn download_community_route_with_endpoints(
         && let Some(cached_val) = read_disk_cache(cache_dir, &cache_fname, CACHE_TTL_SECS)
         && let Ok(mut doc) = GhRouteJsonAdapter.parse(&cached_val, db)
     {
+        if route_doc_needs_guide_enrichment(&doc) {
+            let _ = enrich_route_doc_guide_pins_with_endpoints(
+                cache_dir,
+                &mut doc,
+                Some(&req.pack_id),
+                None,
+                None,
+                false,
+                None,
+                endpoints,
+            );
+        }
         if let Some(title) = req.title_override.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             doc.title = title.to_owned();
         }
@@ -3307,6 +3365,19 @@ fn download_community_route_with_endpoints(
         }
     };
 
+    if route_doc_needs_guide_enrichment(&doc) {
+        let _ = enrich_route_doc_guide_pins_with_endpoints(
+            cache_dir,
+            &mut doc,
+            Some(&req.pack_id),
+            None,
+            None,
+            false,
+            None,
+            endpoints,
+        );
+    }
+
     if let Ok(val) = doc.to_value() {
         write_disk_cache(cache_dir, &cache_fname, &val);
     }
@@ -3334,6 +3405,815 @@ fn download_community_route_with_endpoints(
         total_selected_files,
         truncated_files,
     })
+}
+
+fn is_numeric_pin_id(id: &str) -> bool {
+    let t = id.trim();
+    !t.is_empty() && t.len() <= 24 && t.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Returns `true` when `doc` has at least one `Collectible` stop without an inline image,
+/// numeric HoYoLAB ID, or resolved `guide_pin_id`.
+pub fn route_doc_needs_guide_enrichment(doc: &RouteDocument) -> bool {
+    doc.sections.iter().flat_map(|s| &s.stops).any(|s| {
+        s.kind == RouteStopKind::Collectible
+            && s.guide_pin_id.is_none()
+            && s.img_url.trim().is_empty()
+            && !is_numeric_pin_id(&s.id)
+    })
+}
+
+#[derive(Debug, Clone)]
+struct GuideCandidatePin {
+    id: i64,
+    lat: f64,
+    lng: f64,
+    label_id: i32,
+    floor_id: Option<i32>,
+}
+
+struct HoyolabGuidePointIndex {
+    pins: Vec<GuideCandidatePin>,
+    grid: HashMap<(i32, i32), Vec<usize>>,
+    parent_children: HashMap<i32, HashSet<i32>>,
+}
+
+type GuideIndexCacheKey = (PathBuf, i32);
+type GuideIndexCacheVal = (u64, u64, Arc<HoyolabGuidePointIndex>);
+static HOYOLAB_GUIDE_INDEX_CACHE: OnceLock<Mutex<HashMap<GuideIndexCacheKey, GuideIndexCacheVal>>> =
+    OnceLock::new();
+
+fn parse_i32_loose(v: &Value) -> Option<i32> {
+    v.as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i32>().ok()))
+}
+
+fn parse_i64_loose(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+fn parse_f64_loose(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+}
+
+fn collect_descendant_label_ids(node: &Value, depth: usize, out: &mut HashSet<i32>) {
+    if depth > 8 {
+        return;
+    }
+    if let Some(id) = node.get("id").and_then(parse_i32_loose).filter(|&i| i > 0) {
+        out.insert(id);
+    }
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for ch in children {
+            collect_descendant_label_ids(ch, depth + 1, out);
+        }
+    }
+}
+
+impl HoyolabGuidePointIndex {
+    fn from_json(point_list_env: &Value, label_tree_env: Option<&Value>) -> Option<Self> {
+        let data = point_list_env
+            .get("data")
+            .filter(|v| v.is_object())
+            .unwrap_or(point_list_env);
+        let raw_points = data
+            .get("point_list")
+            .and_then(Value::as_array)
+            .or_else(|| point_list_env.as_array())?;
+
+        let mut pins = Vec::with_capacity(raw_points.len());
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for pt in raw_points {
+            let Some(obj) = pt.as_object() else {
+                continue;
+            };
+            let Some(id) = obj.get("id").and_then(parse_i64_loose).filter(|&v| v > 0) else {
+                continue;
+            };
+            let Some(label_id) = obj.get("label_id").and_then(parse_i32_loose).filter(|&v| v > 0)
+            else {
+                continue;
+            };
+            let Some(lng) = obj.get("x_pos").and_then(parse_f64_loose) else {
+                continue;
+            };
+            let Some(lat) = obj.get("y_pos").and_then(parse_f64_loose) else {
+                continue;
+            };
+            if !lat.is_finite() || !lng.is_finite() {
+                continue;
+            }
+            let pg_floor = obj
+                .get("point_group")
+                .and_then(Value::as_object)
+                .and_then(|pg| pg.get("floor_id"))
+                .and_then(parse_i32_loose)
+                .filter(|&f| f > 0);
+            let ext_floor = obj
+                .get("ext_attrs_map")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("floor_id"))
+                .and_then(parse_i32_loose)
+                .filter(|&f| f > 0);
+            let floor_id = pg_floor.or(ext_floor);
+
+            let idx = pins.len();
+            pins.push(GuideCandidatePin {
+                id,
+                lat,
+                lng,
+                label_id,
+                floor_id,
+            });
+            let cx = (lng / GUIDE_GRID_CELL_M).floor() as i32;
+            let cy = (lat / GUIDE_GRID_CELL_M).floor() as i32;
+            grid.entry((cx, cy)).or_default().push(idx);
+        }
+        if pins.is_empty() {
+            return None;
+        }
+
+        let mut parent_children: HashMap<i32, HashSet<i32>> = HashMap::new();
+        if let Some(tree_arr) = label_tree_env
+            .and_then(|env| env.get("data").and_then(|d| d.get("tree")).or_else(|| env.get("tree")))
+            .and_then(Value::as_array)
+        {
+            for cat in tree_arr {
+                let mut child_ids = HashSet::new();
+                if let Some(children) = cat.get("children").and_then(Value::as_array) {
+                    for ch in children {
+                        collect_descendant_label_ids(ch, 0, &mut child_ids);
+                    }
+                }
+                if child_ids.is_empty() {
+                    continue;
+                }
+                if let Some(cat_id) = cat.get("id").and_then(parse_i32_loose).filter(|&i| i > 0) {
+                    parent_children
+                        .entry(cat_id)
+                        .or_default()
+                        .extend(child_ids.iter().copied());
+                }
+                let name_low = cat
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if let Some(canon_id) = match name_low.as_str() {
+                    "local specialties" => Some(HOYOLAB_PARENT_SPECIALTIES),
+                    "ores" => Some(HOYOLAB_PARENT_ORES),
+                    "enemies" => Some(HOYOLAB_PARENT_ENEMIES),
+                    "experience" => Some(HOYOLAB_PARENT_EXPERIENCE),
+                    "inventory / materials" => Some(HOYOLAB_PARENT_MATERIALS),
+                    _ => None,
+                } {
+                    parent_children
+                        .entry(canon_id)
+                        .or_default()
+                        .extend(child_ids.iter().copied());
+                }
+            }
+        }
+
+        Some(Self {
+            pins,
+            grid,
+            parent_children,
+        })
+    }
+}
+
+fn file_mtime_epoch_secs(path: &Path) -> Option<u64> {
+    ensure_no_reparse_in_path(path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return None;
+    }
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+fn guide_file_is_fresh(path: &Path, ttl_secs: u64) -> bool {
+    file_mtime_epoch_secs(path)
+        .is_some_and(|mtime| now_secs().saturating_sub(mtime) < ttl_secs)
+}
+
+fn read_cached_json_no_follow(path: &Path, max_bytes: usize) -> Option<Value> {
+    let bytes = read_bytes_no_follow_bounded(path, max_bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn fetch_json_bytes_allowed(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    max_bytes: usize,
+    allow_loopback: bool,
+) -> Option<(Vec<u8>, Value)> {
+    if !is_allowed_community_url(url, allow_loopback) {
+        return None;
+    }
+    let resp = client.get(url).headers(hoyolab_headers(false)).send().ok()?;
+    let bytes = read_limited_bytes(resp, max_bytes).ok()?;
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    if let Some(rc) = val.get("retcode").and_then(Value::as_i64)
+        && rc != 0
+    {
+        return None;
+    }
+    Some((bytes, val))
+}
+
+fn load_or_build_hoyolab_guide_index(
+    cache_dir: &Path,
+    map_id: i32,
+    allow_network: bool,
+    client_opt: Option<&reqwest::blocking::Client>,
+    endpoints: &CommunityEndpoints,
+) -> Option<Arc<HoyolabGuidePointIndex>> {
+    if map_id <= 0 {
+        return None;
+    }
+    let effective_network = allow_network
+        && !(endpoints.allow_loopback && endpoints.hoyolab_static_base == PROD_HOYOLAB_STATIC_BASE);
+
+    let pt_path = cache_dir.join(format!("crossmap_hoyo_pts_map{map_id}_v1.json"));
+    let tree_path = cache_dir.join(format!("crossmap_hoyo_tree_map{map_id}_v1.json"));
+
+    let pt_fresh = guide_file_is_fresh(&pt_path, HOYOLAB_GUIDE_CACHE_TTL_SECS);
+    let tree_fresh = guide_file_is_fresh(&tree_path, HOYOLAB_GUIDE_CACHE_TTL_SECS);
+
+    if !endpoints.allow_loopback
+        && let Some(pt_mtime) = file_mtime_epoch_secs(&pt_path)
+    {
+        let tree_mtime = file_mtime_epoch_secs(&tree_path).unwrap_or(0);
+        let can_use_mem = !effective_network || (pt_fresh && (tree_fresh || tree_mtime > 0));
+        if can_use_mem
+            && let Ok(guard) = HOYOLAB_GUIDE_INDEX_CACHE
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+            && let Some((c_pt, c_tree, idx)) = guard.get(&(cache_dir.to_path_buf(), map_id))
+            && *c_pt == pt_mtime
+            && *c_tree == tree_mtime
+        {
+            return Some(Arc::clone(idx));
+        }
+    }
+
+    let owned_client = if effective_network && client_opt.is_none() {
+        build_blocking_client(endpoints.allow_loopback).ok()
+    } else {
+        None
+    };
+    let cli_ref = client_opt.or(owned_client.as_ref());
+
+    let pt_val: Value = if !effective_network || pt_fresh {
+        read_cached_json_no_follow(&pt_path, MAX_HOYOLAB_GUIDE_POINTS_BYTES)?
+    } else if let Some(cli) = cli_ref {
+        let base = endpoints.hoyolab_static_base.trim_end_matches('/');
+        let url = format!("{base}/v2/map/point/list?map_id={map_id}&app_sn=ys_obc&lang=en-us");
+        if let Some((bytes, val)) = fetch_json_bytes_allowed(
+            cli,
+            &url,
+            MAX_HOYOLAB_GUIDE_POINTS_BYTES,
+            endpoints.allow_loopback,
+        ) {
+            if create_dir_all_no_reparse(cache_dir).is_ok()
+                && ensure_no_reparse_in_path(cache_dir).is_ok()
+            {
+                let _ = write_bytes_atomic(&pt_path, &bytes);
+            }
+            val
+        } else {
+            read_cached_json_no_follow(&pt_path, MAX_HOYOLAB_GUIDE_POINTS_BYTES)?
+        }
+    } else {
+        read_cached_json_no_follow(&pt_path, MAX_HOYOLAB_GUIDE_POINTS_BYTES)?
+    };
+
+    let tree_val: Option<Value> = if !effective_network || tree_fresh {
+        read_cached_json_no_follow(&tree_path, MAX_TREE_JSON_BYTES)
+    } else if let Some(cli) = cli_ref {
+        let base = endpoints.hoyolab_static_base.trim_end_matches('/');
+        let url = format!("{base}/v1/map/label/tree?map_id={map_id}&app_sn=ys_obc&lang=en-us");
+        if let Some((bytes, val)) = fetch_json_bytes_allowed(
+            cli,
+            &url,
+            MAX_TREE_JSON_BYTES,
+            endpoints.allow_loopback,
+        ) {
+            if create_dir_all_no_reparse(cache_dir).is_ok()
+                && ensure_no_reparse_in_path(cache_dir).is_ok()
+            {
+                let _ = write_bytes_atomic(&tree_path, &bytes);
+            }
+            Some(val)
+        } else {
+            read_cached_json_no_follow(&tree_path, MAX_TREE_JSON_BYTES)
+        }
+    } else {
+        read_cached_json_no_follow(&tree_path, MAX_TREE_JSON_BYTES)
+    };
+
+    let built = Arc::new(HoyolabGuidePointIndex::from_json(&pt_val, tree_val.as_ref())?);
+    if !endpoints.allow_loopback {
+        let pt_mtime = file_mtime_epoch_secs(&pt_path).unwrap_or(0);
+        let tree_mtime = file_mtime_epoch_secs(&tree_path).unwrap_or(0);
+        if let Ok(mut guard) = HOYOLAB_GUIDE_INDEX_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            if guard.len() >= MAX_GUIDE_INDEX_CACHE_MAPS {
+                guard.clear();
+            }
+            guard.insert(
+                (cache_dir.to_path_buf(), map_id),
+                (pt_mtime, tree_mtime, Arc::clone(&built)),
+            );
+        }
+    }
+    Some(built)
+}
+
+#[inline]
+fn guide_candidate_cost(
+    cand: &GuideCandidatePin,
+    lat: f64,
+    lng: f64,
+    stop_floor_id: Option<i32>,
+    anchor_floor_id: Option<i32>,
+    allowed: &HashSet<i32>,
+    max_radius: f64,
+) -> Option<(f64, f64)> {
+    if cand.id <= 0 || !allowed.contains(&cand.label_id) {
+        return None;
+    }
+    if let Some(sfid) = stop_floor_id
+        && cand.floor_id != Some(sfid)
+    {
+        return None;
+    }
+    let dist = (cand.lat - lat).hypot(cand.lng - lng);
+    if !dist.is_finite() || dist > max_radius {
+        return None;
+    }
+    let floor_penalty = if stop_floor_id.is_none() && cand.floor_id != anchor_floor_id {
+        2.0
+    } else {
+        0.0
+    };
+    Some((dist + floor_penalty, dist))
+}
+
+fn collect_guide_candidates(
+    index: &HoyolabGuidePointIndex,
+    lat: f64,
+    lng: f64,
+    stop_floor_id: Option<i32>,
+    anchor_floor_id: Option<i32>,
+    allowed: &HashSet<i32>,
+    max_radius: f64,
+) -> Vec<(usize, f64)> {
+    if allowed.is_empty() || !lat.is_finite() || !lng.is_finite() {
+        return Vec::new();
+    }
+    let cx = (lng / GUIDE_GRID_CELL_M).floor() as i32;
+    let cy = (lat / GUIDE_GRID_CELL_M).floor() as i32;
+    let mut out = Vec::new();
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            let Some(bucket) = index.grid.get(&(cx + dx, cy + dy)) else {
+                continue;
+            };
+            for &idx in bucket {
+                if let Some((eff, _)) = guide_candidate_cost(
+                    &index.pins[idx],
+                    lat,
+                    lng,
+                    stop_floor_id,
+                    anchor_floor_id,
+                    allowed,
+                    max_radius,
+                ) {
+                    out.push((idx, eff));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn find_best_guide_candidate<'a>(
+    index: &'a HoyolabGuidePointIndex,
+    lat: f64,
+    lng: f64,
+    stop_floor_id: Option<i32>,
+    anchor_floor_id: Option<i32>,
+    allowed: &HashSet<i32>,
+    max_radius: f64,
+) -> Option<&'a GuideCandidatePin> {
+    if allowed.is_empty() || !lat.is_finite() || !lng.is_finite() {
+        return None;
+    }
+    let cx = (lng / GUIDE_GRID_CELL_M).floor() as i32;
+    let cy = (lat / GUIDE_GRID_CELL_M).floor() as i32;
+    let mut best: Option<(f64, f64, &'a GuideCandidatePin)> = None;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            let Some(bucket) = index.grid.get(&(cx + dx, cy + dy)) else {
+                continue;
+            };
+            for &idx in bucket {
+                let cand = &index.pins[idx];
+                let Some((eff, dist)) = guide_candidate_cost(
+                    cand,
+                    lat,
+                    lng,
+                    stop_floor_id,
+                    anchor_floor_id,
+                    allowed,
+                    max_radius,
+                ) else {
+                    continue;
+                };
+                let better = match best {
+                    None => true,
+                    Some((best_eff, best_dist, best_pin)) => {
+                        eff < best_eff
+                            || ((eff - best_eff).abs() < 1e-9
+                                && (dist < best_dist
+                                    || ((dist - best_dist).abs() < 1e-9 && cand.id < best_pin.id)))
+                    }
+                };
+                if better {
+                    best = Some((eff, dist, cand));
+                }
+            }
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+fn match_route_doc_guide_pins(
+    doc: &mut RouteDocument,
+    index: &HoyolabGuidePointIndex,
+    label_entries: &[LabelIndexEntry],
+    pack_id_hint: Option<&str>,
+    category_hint: Option<&str>,
+    raw_item_zh_hint: Option<&str>,
+) -> usize {
+    let effective_pack = pack_id_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| doc.source.path_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+    let bgi_info = effective_pack.and_then(|pid| resolve_bgi_pack_info(pid, "en").ok());
+    let effective_category = category_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| bgi_info.as_ref().map(|i| i.category.clone()));
+    let effective_raw_zh = raw_item_zh_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| bgi_info.as_ref().and_then(|i| i.raw_item_zh.clone()));
+
+    let mut primary = HashSet::new();
+    let primary_radius: f64;
+    let mut fallback: Option<(HashSet<i32>, f64)> = None;
+
+    if doc.source.provider.eq_ignore_ascii_case("hoyolab") && bgi_info.is_none() {
+        for sec in &doc.sections {
+            for s in &sec.stops {
+                if s.label_id > 0
+                    && is_numeric_pin_id(&s.id)
+                    && !gh_core::route_doc::TELEPORT_LABEL_IDS.contains(&s.label_id)
+                {
+                    primary.insert(s.label_id);
+                }
+            }
+        }
+        if !primary.is_empty() {
+            primary_radius = 20.0;
+        } else {
+            for pid in [
+                HOYOLAB_PARENT_SPECIALTIES,
+                HOYOLAB_PARENT_ORES,
+                HOYOLAB_PARENT_ENEMIES,
+                HOYOLAB_PARENT_EXPERIENCE,
+                HOYOLAB_PARENT_MATERIALS,
+            ] {
+                if let Some(children) = index.parent_children.get(&pid) {
+                    primary.extend(children.iter().copied());
+                }
+            }
+            primary.insert(HOYOLAB_LABEL_ARTIFACT);
+            primary_radius = 12.0;
+        }
+    } else if effective_category.as_deref() == Some("artifacts")
+        || effective_pack.is_some_and(|p| p.starts_with("bgi_artifacts_"))
+    {
+        primary.insert(HOYOLAB_LABEL_ARTIFACT);
+        primary_radius = 20.0;
+    } else if let Some(ref zh) = effective_raw_zh {
+        let exact = resolve_bgi_target_label_ids(zh, label_entries);
+        let is_combo_or_all = zh.contains('+')
+            || zh.contains('＋')
+            || zh.contains('、')
+            || zh.contains("一条龙");
+        let parent_id = match effective_category.as_deref() {
+            Some("specialties") => Some(HOYOLAB_PARENT_SPECIALTIES),
+            Some("minerals") => Some(HOYOLAB_PARENT_ORES),
+            Some("monsters" | "mora") => Some(HOYOLAB_PARENT_ENEMIES),
+            _ => None,
+        };
+        let parent_set = parent_id
+            .and_then(|pid| index.parent_children.get(&pid))
+            .filter(|s| !s.is_empty())
+            .cloned();
+        if !exact.is_empty() {
+            primary = exact;
+            primary_radius = match effective_category.as_deref() {
+                Some("minerals" | "monsters" | "mora") => 25.0,
+                _ => 20.0,
+            };
+            if (is_combo_or_all || effective_category.as_deref() == Some("monsters"))
+                && let Some(pset) = parent_set
+            {
+                let fb_rad = if effective_category.as_deref() == Some("monsters") {
+                    20.0
+                } else {
+                    18.0
+                };
+                fallback = Some((pset, fb_rad));
+            }
+        } else if let Some(pset) = parent_set {
+            primary = pset;
+            primary_radius = match effective_category.as_deref() {
+                Some("specialties") => 18.0,
+                _ => 25.0,
+            };
+        } else {
+            return 0;
+        }
+    } else if matches!(effective_category.as_deref(), Some("mora" | "monsters")) {
+        let Some(pset) = index
+            .parent_children
+            .get(&HOYOLAB_PARENT_ENEMIES)
+            .filter(|s| !s.is_empty())
+            .cloned()
+        else {
+            return 0;
+        };
+        primary = pset;
+        primary_radius = 25.0;
+    } else {
+        return 0;
+    }
+
+    if primary.is_empty() {
+        return 0;
+    }
+
+    let mut matched_count = 0usize;
+    for sec in &mut doc.sections {
+        let anchor_floor_id = sec
+            .anchor_teleport
+            .as_ref()
+            .and_then(|a| a.floor_id.as_deref())
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|&f| f > 0);
+        let eligible: Vec<(usize, Option<i32>)> = sec
+            .stops
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.kind == RouteStopKind::Collectible
+                    && s.guide_pin_id.is_none()
+                    && s.img_url.trim().is_empty()
+                    && !is_numeric_pin_id(&s.id)
+            })
+            .map(|(idx, s)| {
+                let sfid = s
+                    .floor_id
+                    .as_deref()
+                    .and_then(|f| f.trim().parse::<i32>().ok())
+                    .filter(|&f| f > 0);
+                (idx, sfid)
+            })
+            .collect();
+        if eligible.is_empty() {
+            continue;
+        }
+
+        let mut assigned_pin_idx: Vec<Option<usize>> = vec![None; eligible.len()];
+        let mut claimed_pins: HashSet<usize> = HashSet::new();
+
+        // Pass 1: section-scoped 1-to-1 optimal bipartite matching on primary labels.
+        let mut primary_edges: Vec<(usize, usize, f64)> = Vec::new();
+        for (u, &(stop_idx, stop_floor_id)) in eligible.iter().enumerate() {
+            let stop = &sec.stops[stop_idx];
+            for (pin_idx, cost) in collect_guide_candidates(
+                index,
+                stop.lat,
+                stop.lng,
+                stop_floor_id,
+                anchor_floor_id,
+                &primary,
+                primary_radius,
+            ) {
+                primary_edges.push((u, pin_idx, cost));
+            }
+        }
+        if !primary_edges.is_empty() {
+            for (u, (pin_idx, _)) in
+                gh_core::map_bridge::solve_bipartite_one_to_one(&primary_edges, true)
+            {
+                assigned_pin_idx[u] = Some(pin_idx);
+                claimed_pins.insert(pin_idx);
+            }
+        }
+
+        // Pass 2: 1-to-1 optimal bipartite matching on fallback labels for remaining stops.
+        if let Some((ref fb_labels, fb_rad)) = fallback {
+            let mut fb_edges: Vec<(usize, usize, f64)> = Vec::new();
+            for (u, &(stop_idx, stop_floor_id)) in eligible.iter().enumerate() {
+                if assigned_pin_idx[u].is_some() {
+                    continue;
+                }
+                let stop = &sec.stops[stop_idx];
+                for (pin_idx, cost) in collect_guide_candidates(
+                    index,
+                    stop.lat,
+                    stop.lng,
+                    stop_floor_id,
+                    anchor_floor_id,
+                    fb_labels,
+                    fb_rad,
+                ) {
+                    if !claimed_pins.contains(&pin_idx) {
+                        fb_edges.push((u, pin_idx, cost));
+                    }
+                }
+            }
+            if !fb_edges.is_empty() {
+                for (u, (pin_idx, _)) in
+                    gh_core::map_bridge::solve_bipartite_one_to_one(&fb_edges, true)
+                {
+                    assigned_pin_idx[u] = Some(pin_idx);
+                    claimed_pins.insert(pin_idx);
+                }
+            }
+        }
+
+        // Pass 3: cluster reuse fallback only for genuine excess stops sharing one HoYoLAB pin.
+        for (u, &(stop_idx, stop_floor_id)) in eligible.iter().enumerate() {
+            let stop = &mut sec.stops[stop_idx];
+            if let Some(pin_idx) = assigned_pin_idx[u] {
+                stop.guide_pin_id = Some(index.pins[pin_idx].id.to_string());
+                matched_count += 1;
+                continue;
+            }
+            let picked = find_best_guide_candidate(
+                index,
+                stop.lat,
+                stop.lng,
+                stop_floor_id,
+                anchor_floor_id,
+                &primary,
+                primary_radius,
+            )
+            .or_else(|| {
+                fallback.as_ref().and_then(|(fb_labels, fb_rad)| {
+                    find_best_guide_candidate(
+                        index,
+                        stop.lat,
+                        stop.lng,
+                        stop_floor_id,
+                        anchor_floor_id,
+                        fb_labels,
+                        *fb_rad,
+                    )
+                })
+            });
+            if let Some(best) = picked {
+                stop.guide_pin_id = Some(best.id.to_string());
+                matched_count += 1;
+            }
+        }
+    }
+    matched_count
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enrich_route_doc_guide_pins_with_endpoints(
+    cache_dir: &Path,
+    doc: &mut RouteDocument,
+    pack_id_hint: Option<&str>,
+    category_hint: Option<&str>,
+    raw_item_zh_hint: Option<&str>,
+    allow_network: bool,
+    client_opt: Option<&reqwest::blocking::Client>,
+    endpoints: &CommunityEndpoints,
+) -> usize {
+    if !route_doc_needs_guide_enrichment(doc) {
+        return 0;
+    }
+    let effective_network = allow_network
+        && !(endpoints.allow_loopback && endpoints.hoyolab_static_base == PROD_HOYOLAB_STATIC_BASE);
+    let owned_client = if effective_network && client_opt.is_none() {
+        build_blocking_client(endpoints.allow_loopback).ok()
+    } else {
+        None
+    };
+    let cli_ref = client_opt.or(owned_client.as_ref());
+
+    let effective_pack = pack_id_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| doc.source.path_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+    let bgi_info = effective_pack.and_then(|pid| resolve_bgi_pack_info(pid, "en").ok());
+    let has_raw_zh = raw_item_zh_hint
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || bgi_info
+            .as_ref()
+            .and_then(|i| i.raw_item_zh.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
+
+    let mut label_entries = read_cached_bgi_label_index_any_lang(cache_dir);
+    if label_entries.is_empty()
+        && has_raw_zh
+        && effective_network
+        && let Some(cli) = cli_ref
+    {
+        label_entries = fetch_multilang_label_index(cli, endpoints, cache_dir, "en", false);
+    }
+
+    let Some(index) = load_or_build_hoyolab_guide_index(
+        cache_dir,
+        doc.map_id,
+        allow_network,
+        cli_ref,
+        endpoints,
+    ) else {
+        return 0;
+    };
+
+    match_route_doc_guide_pins(
+        doc,
+        &index,
+        &label_entries,
+        pack_id_hint,
+        category_hint,
+        raw_item_zh_hint,
+    )
+}
+
+/// Auto-matches eligible route stops against HoYoLAB's public static map catalog (`point/list` +
+/// `label/tree`), downloading missing/stale cache files on demand when permitted.
+pub fn enrich_route_doc_guide_pins(
+    cache_dir: &Path,
+    doc: &mut RouteDocument,
+    pack_id_hint: Option<&str>,
+    category_hint: Option<&str>,
+    raw_item_zh_hint: Option<&str>,
+) -> usize {
+    enrich_route_doc_guide_pins_with_endpoints(
+        cache_dir,
+        doc,
+        pack_id_hint,
+        category_hint,
+        raw_item_zh_hint,
+        true,
+        None,
+        &CommunityEndpoints::default(),
+    )
+}
+
+/// Cache-only variant of [`enrich_route_doc_guide_pins`] (zero network I/O).
+pub fn enrich_route_doc_guide_pins_cached_only(
+    cache_dir: &Path,
+    doc: &mut RouteDocument,
+    pack_id_hint: Option<&str>,
+    category_hint: Option<&str>,
+    raw_item_zh_hint: Option<&str>,
+) -> usize {
+    enrich_route_doc_guide_pins_with_endpoints(
+        cache_dir,
+        doc,
+        pack_id_hint,
+        category_hint,
+        raw_item_zh_hint,
+        false,
+        None,
+        &CommunityEndpoints::default(),
+    )
 }
 
 #[cfg(test)]
@@ -4061,5 +4941,437 @@ mod tests {
         // Chunk 1 fetched 6 files (9,000 stops), chunk 2 (6 more) stopped early vs 10; total HTTP requests <= 1 tree + 12 (never exceeded 13)
         assert!(req_count.load(Ordering::Relaxed) <= 13);
         stop_mock(&base, handle);
+    }
+
+    #[test]
+    fn enrich_route_guide_pins_matches_artifacts_combos_floors_and_skips_waypoints() {
+        use gh_core::route_doc::{RouteSection, RouteSource, RouteStop};
+        let tmp = TempTestDir::new("guide_enrich");
+        let cache = tmp.path();
+
+        // Write synthetic HoYoLAB point/list & label/tree for map 2
+        let pts_json = json!({
+            "retcode": 0,
+            "data": {
+                "point_list": [
+                    { "id": 10001, "label_id": 114, "x_pos": 100.0, "y_pos": 200.0, "z_level": 0, "icon_sign": 1, "point_group": null },
+                    { "id": 10002, "label_id": 160, "x_pos": 101.0, "y_pos": 200.0, "z_level": 0, "icon_sign": 1, "point_group": null },
+                    { "id": 20001, "label_id": 301, "x_pos": 500.0, "y_pos": 600.0, "point_group": { "floor_id": 55 } },
+                    { "id": 20002, "label_id": 301, "x_pos": 500.5, "y_pos": 600.5, "point_group": { "floor_id": 99 } },
+                    { "id": 30001, "label_id": 302, "x_pos": 700.0, "y_pos": 800.0, "point_group": null },
+                    { "id": 40001, "label_id": 303, "x_pos": 900.0, "y_pos": 900.0, "point_group": null },
+                    { "id": 50001, "label_id": 55,  "x_pos": 1100.0, "y_pos": 1100.0, "point_group": null },
+                    { "id": 50002, "label_id": 160, "x_pos": 1101.0, "y_pos": 1100.0, "point_group": null }
+                ]
+            }
+        });
+        let tree_zh = json!({
+            "retcode": 0,
+            "data": {
+                "tree": [
+                    {
+                        "id": 10,
+                        "name": "特产",
+                        "children": [
+                            { "id": 301, "name": "鬼兜虫" },
+                            { "id": 302, "name": "海灵芝" },
+                            { "id": 303, "name": "绯樱绣球" }
+                        ]
+                    },
+                    {
+                        "id": 50,
+                        "name": "敌人",
+                        "children": [
+                            { "id": 55, "name": "丘丘人" }
+                        ]
+                    },
+                    {
+                        "id": 60,
+                        "name": "材料",
+                        "children": [
+                            { "id": 160, "name": "甜甜花" }
+                        ]
+                    }
+                ]
+            }
+        });
+        let tree_en = json!({
+            "retcode": 0,
+            "data": {
+                "tree": [
+                    {
+                        "id": 10,
+                        "name": "Local Specialties",
+                        "children": [
+                            { "id": 301, "name": "Onikabuto" },
+                            { "id": 302, "name": "Sea Ganoderma" },
+                            { "id": 303, "name": "Sakura Bloom" }
+                        ]
+                    },
+                    {
+                        "id": 50,
+                        "name": "Enemies",
+                        "children": [
+                            { "id": 55, "name": "Hilichurl" }
+                        ]
+                    },
+                    {
+                        "id": 60,
+                        "name": "Inventory / Materials",
+                        "children": [
+                            { "id": 160, "name": "Sweet Flower" }
+                        ]
+                    }
+                ]
+            }
+        });
+
+        write_bytes_atomic(
+            &cache.join("crossmap_hoyo_pts_map2_v1.json"),
+            serde_json::to_vec(&pts_json).unwrap().as_slice(),
+        )
+        .unwrap();
+        write_bytes_atomic(
+            &cache.join("crossmap_hoyo_tree_map2_v1.json"),
+            serde_json::to_vec(&tree_en).unwrap().as_slice(),
+        )
+        .unwrap();
+
+        let (base, hits, handle) = spawn_mock_http(move |path, _| {
+            if path.contains("lang=zh-cn") {
+                (200, tree_zh.clone())
+            } else {
+                (200, tree_en.clone())
+            }
+        });
+        let endpoints = CommunityEndpoints {
+            hoyolab_static_base: format!("{base}/hl"),
+            allow_loopback: true,
+            ..Default::default()
+        };
+
+        // 1. Artifact route: matches label 114 even though Sweet Flower (160) is also close; skips Waypoint and Teleport.
+        let mut art_doc = RouteDocument {
+            title: "Artifacts A".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: Some("bgi_artifacts_a".to_owned()),
+                ..Default::default()
+            },
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    RouteStop {
+                        id: "3".to_owned(),
+                        kind: RouteStopKind::Teleport,
+                        lat: 200.0,
+                        lng: 100.0,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "bgi:art:0".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 200.0,
+                        lng: 100.0,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "bgi:art:1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 205.0,
+                        lng: 100.0,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "bgi:art:far".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 260.0,
+                        lng: 100.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let n_art = enrich_route_doc_guide_pins_cached_only(cache, &mut art_doc, None, None, None);
+        assert_eq!(n_art, 1);
+        assert_eq!(art_doc.sections[0].stops[0].guide_pin_id, None, "teleport skipped");
+        assert_eq!(art_doc.sections[0].stops[1].guide_pin_id, None, "waypoint skipped");
+        assert_eq!(art_doc.sections[0].stops[2].guide_pin_id.as_deref(), Some("10001"));
+        assert_eq!(art_doc.sections[0].stops[2].id, "bgi:art:1", "stop.id untouched");
+        assert_eq!(art_doc.sections[0].stops[3].guide_pin_id, None, "too far (>20m)");
+
+        // 2. BetterGI combo specialty folder "鬼兜虫+海灵芝": fetches label index via mock endpoint,
+        // matches floor-filtered 20002 (floor 99), 30001 (Sea Ganoderma), and parent fallback 40001 (<=18m).
+        let mut combo_doc = RouteDocument {
+            title: "Combo".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: Some("bgi_dir:repo/pathing/地方特产/稻妻/鬼兜虫+海灵芝/".to_owned()),
+                ..Default::default()
+            },
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    RouteStop {
+                        id: "bgi:c:0".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 600.0,
+                        lng: 500.0,
+                        floor_id: Some("99".to_owned()),
+                        is_underground: true,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "bgi:c:1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 802.0,
+                        lng: 700.0,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "bgi:c:2".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 905.0,
+                        lng: 900.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let n_combo = enrich_route_doc_guide_pins_with_endpoints(
+            cache,
+            &mut combo_doc,
+            None,
+            None,
+            None,
+            true,
+            None,
+            &endpoints,
+        );
+        assert_eq!(n_combo, 3);
+        assert_eq!(combo_doc.sections[0].stops[0].guide_pin_id.as_deref(), Some("20002"));
+        assert_eq!(combo_doc.sections[0].stops[1].guide_pin_id.as_deref(), Some("30001"));
+        assert_eq!(combo_doc.sections[0].stops[2].guide_pin_id.as_deref(), Some("40001"));
+        assert!(hits.load(Ordering::Relaxed) >= 1);
+
+        // 3. Curated Mora pack matches Enemies (55 -> 50001) and never Sweet Flower (160 -> 50002).
+        let mut mora_doc = RouteDocument {
+            title: "Mora".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: Some("bgi_mora_elite400".to_owned()),
+                ..Default::default()
+            },
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![RouteStop {
+                    id: "bgi:m:0".to_owned(),
+                    kind: RouteStopKind::Collectible,
+                    lat: 1102.0,
+                    lng: 1101.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let n_mora = enrich_route_doc_guide_pins_cached_only(cache, &mut mora_doc, None, None, None);
+        assert_eq!(n_mora, 1);
+        assert_eq!(mora_doc.sections[0].stops[0].guide_pin_id.as_deref(), Some("50001"));
+
+        // 4. HoYoLAB custom stops: matches custom stop via route labels, falls back to catalog when
+        // no official stop is present (within 12m), and skips stops with existing img_url or numeric IDs.
+        let mut hoyo_doc = RouteDocument {
+            title: "HoYo Custom".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "hoyolab".to_owned(),
+                path_id: Some("share_123".to_owned()),
+                ..Default::default()
+            },
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    RouteStop {
+                        id: "30001".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        label_id: 302,
+                        lat: 800.0,
+                        lng: 700.0,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "custom_1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 804.0,
+                        lng: 700.0,
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "custom_has_img".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 801.0,
+                        lng: 700.0,
+                        img_url: "https://example.com/existing.png".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let n_hoyo = enrich_route_doc_guide_pins_cached_only(cache, &mut hoyo_doc, None, None, None);
+        assert_eq!(n_hoyo, 1);
+        assert_eq!(hoyo_doc.sections[0].stops[0].guide_pin_id, None, "numeric id skipped");
+        assert_eq!(hoyo_doc.sections[0].stops[1].guide_pin_id.as_deref(), Some("30001"));
+        assert_eq!(hoyo_doc.sections[0].stops[2].guide_pin_id, None, "existing img_url skipped");
+
+        let mut hoyo_all_custom = RouteDocument {
+            title: "HoYo All Custom".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "hoyolab".to_owned(),
+                path_id: Some("share_456".to_owned()),
+                ..Default::default()
+            },
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![RouteStop {
+                    id: "custom_only_1".to_owned(),
+                    kind: RouteStopKind::Collectible,
+                    lat: 905.0,
+                    lng: 900.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let n_hoyo_all =
+            enrich_route_doc_guide_pins_cached_only(cache, &mut hoyo_all_custom, None, None, None);
+        assert_eq!(n_hoyo_all, 1);
+        assert_eq!(
+            hoyo_all_custom.sections[0].stops[0].guide_pin_id.as_deref(),
+            Some("40001")
+        );
+
+        stop_mock(&base, handle);
+    }
+
+    #[test]
+    fn enrich_route_guide_pins_uses_bipartite_one_to_one_before_reusing_cluster_pin() {
+        use gh_core::route_doc::{RouteSection, RouteSource, RouteStop};
+        let dir = TempTestDir::new("gh_route_guide_bipartite_test");
+        let cache = dir.path();
+
+        let pts_json = json!({
+            "retcode": 0,
+            "data": {
+                "point_list": [
+                    { "id": 5292, "label_id": 114, "x_pos": -2251.9, "y_pos": 1276.5 },
+                    { "id": 5294, "label_id": 114, "x_pos": -2235.4, "y_pos": 1273.9 },
+                    { "id": 5270, "label_id": 114, "x_pos": -1515.3, "y_pos": 1257.0 }
+                ]
+            }
+        });
+        let tree_en = json!({
+            "retcode": 0,
+            "data": { "tree": [{ "id": 10, "name": "Experience", "children": [{ "id": 114, "name": "Artifact" }] }] }
+        });
+        write_bytes_atomic(
+            &cache.join("crossmap_hoyo_pts_map2_v1.json"),
+            serde_json::to_vec(&pts_json).unwrap().as_slice(),
+        )
+        .unwrap();
+        write_bytes_atomic(
+            &cache.join("crossmap_hoyo_tree_map2_v1.json"),
+            serde_json::to_vec(&tree_en).unwrap().as_slice(),
+        )
+        .unwrap();
+
+        let mut doc = RouteDocument {
+            title: "Artifacts Bipartite".to_owned(),
+            map_id: 2,
+            source: RouteSource {
+                provider: "bettergi".to_owned(),
+                path_id: Some("bgi_artifacts_a".to_owned()),
+                ..Default::default()
+            },
+            sections: vec![
+                // Case A (like S4): both stops sit closest to 5292 (9.0m & 10.2m), while 5294 is 9.6m from stop 0.
+                // Greedy would assign BOTH to 5292; 1-to-1 bipartite must pair stop 0 -> 5294 and stop 1 -> 5292.
+                RouteSection {
+                    index: 0,
+                    name: "S4".to_owned(),
+                    stops: vec![
+                        RouteStop {
+                            id: "bgi:s4:0".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: 1279.2,
+                            lng: -2243.3,
+                            ..Default::default()
+                        },
+                        RouteStop {
+                            id: "bgi:s4:1".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: 1284.8,
+                            lng: -2257.8,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                // Case B (like S1): 3 clustered stops near 1 single HoYoLAB pin -> Pass 3 still assigns 5270 to all 3.
+                RouteSection {
+                    index: 1,
+                    name: "S1".to_owned(),
+                    stops: vec![
+                        RouteStop {
+                            id: "bgi:s1:0".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: 1262.5,
+                            lng: -1520.8,
+                            ..Default::default()
+                        },
+                        RouteStop {
+                            id: "bgi:s1:1".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: 1264.0,
+                            lng: -1520.9,
+                            ..Default::default()
+                        },
+                        RouteStop {
+                            id: "bgi:s1:2".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: 1264.0,
+                            lng: -1520.9,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let matched = enrich_route_doc_guide_pins_cached_only(cache, &mut doc, None, None, None);
+        assert_eq!(matched, 5);
+        assert_eq!(doc.sections[0].stops[0].guide_pin_id.as_deref(), Some("5294"));
+        assert_eq!(doc.sections[0].stops[1].guide_pin_id.as_deref(), Some("5292"));
+        assert_eq!(doc.sections[1].stops[0].guide_pin_id.as_deref(), Some("5270"));
+        assert_eq!(doc.sections[1].stops[1].guide_pin_id.as_deref(), Some("5270"));
+        assert_eq!(doc.sections[1].stops[2].guide_pin_id.as_deref(), Some("5270"));
     }
 }

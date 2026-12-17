@@ -266,6 +266,8 @@ pub struct QaOptions {
     pub cache_dir: Option<PathBuf>,
     /// Optional directory where per-session `<session>.jsonl` `ObservedFrame` poses are written.
     pub dump_poses_dir: Option<PathBuf>,
+    /// Run only scripted scenarios (skipping full video session replays).
+    pub scenarios_only: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -2734,6 +2736,12 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
     if opts.jobs == Some(0) {
         return Err("--jobs must be >= 1".to_owned());
     }
+    if opts.scenarios_only && opts.bless {
+        return Err("--scenarios-only cannot be combined with --bless".to_owned());
+    }
+    if opts.scenarios_only && opts.dump_poses_dir.is_some() {
+        return Err("--scenarios-only cannot be combined with --dump-poses".to_owned());
+    }
     let session_dirs = discover_sessions(&opts.sessions_dir, &opts.only)?;
 
     let mut baseline = if opts.bless {
@@ -2781,8 +2789,16 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             .filter(|sc| session_dirs_by_name.contains_key(&sc.session))
             .collect()
     };
+    if opts.scenarios_only && selected_scenarios.is_empty() {
+        return Err("no scenarios matched --scenarios-only filter".to_owned());
+    }
+    let sessions_to_run: Vec<PathBuf> = if opts.scenarios_only {
+        Vec::new()
+    } else {
+        session_dirs.clone()
+    };
 
-    let total_work = session_dirs.len() + selected_scenarios.len();
+    let total_work = sessions_to_run.len() + selected_scenarios.len();
     let cache_enabled = !opts.no_cache && !opts.bless && opts.dump_poses_dir.is_none();
     let cache_dir = opts
         .cache_dir
@@ -2854,13 +2870,13 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
             ffmpeg_sha256.clone(),
             Some(frame_cache_dir.clone()),
         );
-        let mut ser_results = Vec::with_capacity(session_dirs.len());
+        let mut ser_results = Vec::with_capacity(sessions_to_run.len());
         let mut ds_fp_cache = HashMap::new();
         let mut sess_fp_cache: HashMap<PathBuf, Option<SessionInputFingerprint>> = HashMap::new();
         let mut ctx_wall_s = 0.0f64;
         let ser_t0 = Instant::now();
 
-        for sdir in &session_dirs {
+        for sdir in &sessions_to_run {
             let session_name = sdir
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -3095,7 +3111,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
     } else {
         // Parallel worker pool + shared read-only datasets + deterministic output coordinator.
         let mut coord = OutputCoordinator::new(
-            session_dirs.len(),
+            sessions_to_run.len(),
             selected_scenarios.len(),
             opts.bless,
         );
@@ -3105,7 +3121,7 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
         let mut pending_sessions = Vec::new();
         let mut pending_scenarios = Vec::new();
 
-        for (idx, sdir) in session_dirs.iter().enumerate() {
+        for (idx, sdir) in sessions_to_run.iter().enumerate() {
             let session_name = sdir
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -3705,6 +3721,8 @@ pub fn run_qa(opts: &QaOptions) -> Result<QaReport, String> {
         schema_version: QA_REPORT_SCHEMA_VERSION,
         mode: if opts.bless {
             "bless".to_owned()
+        } else if opts.scenarios_only {
+            "scenarios".to_owned()
         } else {
             "qa".to_owned()
         },
@@ -4005,6 +4023,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert!(bless_rep.passed);
@@ -4046,6 +4065,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert!(qa_rep.passed);
@@ -4077,6 +4097,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert!(!tamper_rep.passed);
@@ -4412,6 +4433,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap_err();
         assert!(err.contains("--max-map-mismatches"), "got: {err}");
@@ -5150,6 +5172,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
 
@@ -5169,6 +5192,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert!(qa_rep.passed, "provenance mismatch must NEVER fail QA");
@@ -5426,6 +5450,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert!(bless.passed);
@@ -5536,6 +5561,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
 
@@ -5634,6 +5660,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
 
@@ -5701,6 +5728,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
 
@@ -5730,6 +5758,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap_err();
         assert!(err.contains("scenarios directory does not exist"), "got: {err}");
@@ -5950,6 +5979,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert!(bless.passed);
@@ -5972,6 +6002,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: Some(dump_ser.clone()),
+            scenarios_only: false,
         })
         .unwrap();
 
@@ -5991,6 +6022,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: Some(dump_par.clone()),
+            scenarios_only: false,
         })
         .unwrap();
 
@@ -6032,6 +6064,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: Some(cache_dir.clone()),
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         let rep_warm2 = run_qa(&QaOptions {
@@ -6050,6 +6083,7 @@ mod tests {
             no_frame_cache: false,
             cache_dir: Some(cache_dir),
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap();
         assert_eq!(rep_warm1.sessions[0].reason, rep_warm2.sessions[0].reason);
@@ -6072,8 +6106,84 @@ mod tests {
             no_frame_cache: false,
             cache_dir: None,
             dump_poses_dir: None,
+            scenarios_only: false,
         })
         .unwrap_err();
         assert!(err.contains("--jobs must be >= 1"), "got: {err}");
+    }
+
+    #[test]
+    fn run_qa_scenarios_only_validation() {
+        let tmp = TempDir::new("gh_sim_qa_scenarios_only_val");
+        let (sessions_dir, data_dir, baseline_path, gt_file) =
+            setup_synthetic_qa_session(&tmp, "sess_sc_only", 3);
+        let empty_scenarios = tmp.0.join("empty_scenarios");
+        std::fs::create_dir_all(&empty_scenarios).unwrap();
+
+        let mk_opts = |bless: bool, dump_poses_dir: Option<PathBuf>, scenarios_dir: Option<PathBuf>| {
+            QaOptions {
+                sessions_dir: sessions_dir.clone(),
+                data_dir: data_dir.clone(),
+                ffmpeg_path: None,
+                baseline_path: baseline_path.clone(),
+                gt_file: gt_file.clone(),
+                scenarios_dir,
+                only: vec![],
+                out_dir: None,
+                bless,
+                overrides: QaThresholdOverrides::default(),
+                jobs: Some(1),
+                no_cache: true,
+                no_frame_cache: false,
+                cache_dir: None,
+                dump_poses_dir,
+                scenarios_only: true,
+            }
+        };
+
+        let err_bless = run_qa(&mk_opts(true, None, Some(empty_scenarios.clone()))).unwrap_err();
+        assert!(err_bless.contains("--scenarios-only"), "got: {err_bless}");
+
+        let err_dump = run_qa(&mk_opts(false, Some(tmp.0.join("poses")), Some(empty_scenarios.clone())))
+            .unwrap_err();
+        assert!(err_dump.contains("--dump-poses"), "got: {err_dump}");
+
+        let err_empty = run_qa(&mk_opts(false, None, Some(empty_scenarios))).unwrap_err();
+        assert_eq!(err_empty, "no scenarios matched --scenarios-only filter");
+
+        // Running with one matching scenario skips session replay and reports mode="scenarios".
+        let scenarios_dir = tmp.0.join("scenarios");
+        std::fs::create_dir_all(&scenarios_dir).unwrap();
+        std::fs::write(
+            scenarios_dir.join("01_ok.json"),
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "name": "sc_only_pass",
+                "session": "sess_sc_only",
+                "description": "single scenario without full session replay",
+                "inputs": [
+                    {
+                        "frame": 1,
+                        "web_input": {
+                            "callback": "on_nearby_pins",
+                            "payload": {
+                                "map_id": 2,
+                                "pins": [{"id": "101", "lat": 100.0, "lng": 200.0, "name": "Pin A"}]
+                            }
+                        }
+                    },
+                    {"frame": 2, "hotkey": "nav_next"}
+                ],
+                "expect": [{"frame": 2, "nav": {"target_id": "101"}}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let rep = run_qa(&mk_opts(false, None, Some(scenarios_dir))).unwrap();
+        assert!(rep.passed);
+        assert_eq!(rep.mode, "scenarios");
+        assert_eq!(rep.total_sessions, 0);
+        assert_eq!(rep.scenarios.len(), 1);
+        assert_eq!(rep.scenario_summary.pass, 1);
     }
 }

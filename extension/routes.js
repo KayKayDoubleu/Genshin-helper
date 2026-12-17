@@ -541,6 +541,35 @@
       actions.appendChild(btnLoad);
       if (btnReset) actions.appendChild(btnReset);
       actions.appendChild(btnExp);
+      if (Number(r.section_count || 0) > 1) {
+        const btnPickOnMap = el('button', 'btn btn-map btn-sm', t('routes.lib.pick_on_map_btn'));
+        btnPickOnMap.type = 'button';
+        btnPickOnMap.addEventListener('click', async () => {
+          btnPickOnMap.disabled = true;
+          const res = await apiRequest('/route', 'POST', { action: 'load_saved', filename: r.filename });
+          btnPickOnMap.disabled = false;
+          if (res && res.ok) {
+            await sendBg({
+              kind: 'GH_CMD_ROUTE_IMPORT',
+              payload: {
+                fit: 'all',
+                openDrawer: true,
+                focusMapTab: true,
+                provider: r.provider || null
+              }
+            }).catch(() => {});
+            const msg = t('routes.msg.loaded', { title: r.title || r.filename });
+            showBanner(msg, 'ok');
+            showToast(msg, 'ok');
+            await Promise.all([refreshStatus(), loadSavedLibrary()]);
+          } else {
+            const err = formatApiError(res && res.error);
+            showBanner(err, 'err');
+            showToast(err, 'err');
+          }
+        });
+        actions.appendChild(btnPickOnMap);
+      }
       actions.appendChild(btnDel);
       card.appendChild(actions);
       return card;
@@ -847,6 +876,7 @@
   const previewBranchList = document.getElementById('preview-branch-list');
   const previewCountLabel = document.getElementById('preview-count-label');
   const btnPreviewExport = document.getElementById('btn-preview-export');
+  const btnPreviewPickOnMap = document.getElementById('btn-preview-pick-on-map');
   const btnPreviewActivate = document.getElementById('btn-preview-activate');
 
   function categoryBadgeLabel(cat) {
@@ -901,6 +931,7 @@
     const noneSelected = checked.length === 0;
     if (btnPreviewActivate) btnPreviewActivate.disabled = noneSelected;
     if (btnPreviewExport) btnPreviewExport.disabled = noneSelected;
+    if (btnPreviewPickOnMap) btnPreviewPickOnMap.disabled = noneSelected;
   }
 
   function applyPreviewPreset(mode) {
@@ -925,6 +956,7 @@
 
   async function executeCommunityDownload(pack, opts = {}) {
     const exportOnly = Boolean(opts.exportOnly);
+    const openOnMap = Boolean(opts.openOnMap);
     const triggerBtn = opts.triggerBtn || null;
     const extraBtns = Array.isArray(opts.disableBtns) ? opts.disableBtns : [];
     const selectedPaths = Array.isArray(opts.selectedPaths) ? opts.selectedPaths : [];
@@ -980,7 +1012,15 @@
           showBanner(msg, 'ok');
           showToast(msg, 'ok');
         } else {
-          await sendBg({ kind: 'GH_CMD_ROUTE_IMPORT', payload: { fit: true } }).catch(() => {});
+          const docProvider = (res.data.document.source && res.data.document.source.provider)
+            ? String(res.data.document.source.provider)
+            : null;
+          await sendBg({
+            kind: 'GH_CMD_ROUTE_IMPORT',
+            payload: openOnMap
+              ? { fit: 'all', openDrawer: true, focusMapTab: true, provider: docProvider }
+              : { fit: true }
+          }).catch(() => {});
           const msg = t('routes.msg.downloaded_ready', { title: docTitle, secs: secCount });
           showBanner(msg, 'ok');
           showToast(msg, 'ok');
@@ -1023,6 +1063,7 @@
     }
     if (btnPreviewActivate) btnPreviewActivate.disabled = true;
     if (btnPreviewExport) btnPreviewExport.disabled = true;
+    if (btnPreviewPickOnMap) btnPreviewPickOnMap.disabled = true;
     if (previewCountLabel) previewCountLabel.textContent = '';
 
     const skNodes = [];
@@ -1159,6 +1200,17 @@
     });
   }
 
+  if (btnPreviewPickOnMap) {
+    btnPreviewPickOnMap.addEventListener('click', () => {
+      if (!activePreviewPack) return;
+      const pack = activePreviewPack;
+      const selectedPaths = collectPreviewSelectedPaths();
+      const titleOverride = previewCustomTitle ? previewCustomTitle.value.trim() : '';
+      closePreviewModal();
+      executeCommunityDownload(pack, { exportOnly: false, selectedPaths, titleOverride, openOnMap: true });
+    });
+  }
+
   if (btnPreviewExport) {
     btnPreviewExport.addEventListener('click', () => {
       if (!activePreviewPack) return;
@@ -1244,6 +1296,19 @@
         btnPreview.type = 'button';
         btnPreview.addEventListener('click', () => openPreviewModal(pack));
         actions.appendChild(btnPreview);
+      }
+      if (pack.has_branches || Number(pack.section_hint || 0) > 1) {
+        const btnPickOnMap = el('button', 'btn btn-map btn-sm', t('routes.comm.pick_on_map_btn'));
+        btnPickOnMap.type = 'button';
+        btnPickOnMap.addEventListener('click', () => {
+          executeCommunityDownload(pack, {
+            exportOnly: false,
+            triggerBtn: btnPickOnMap,
+            disableBtns: [btnDownload, btnExport],
+            openOnMap: true
+          });
+        });
+        actions.appendChild(btnPickOnMap);
       }
       card.appendChild(actions);
       return card;

@@ -488,6 +488,7 @@ pub fn build_single_pin_route_doc(db: &MultimapDb, pin: &NavPin, map_name: &str)
         img_url: pin.image_url.clone(),
         video_url: String::new(),
         icon_url: String::new(),
+        guide_pin_id: pin.guide_pin_id.clone(),
     };
     RouteDocument {
         format: ROUTE_FORMAT.to_owned(),
@@ -507,6 +508,7 @@ pub fn build_single_pin_route_doc(db: &MultimapDb, pin: &NavPin, map_name: &str)
             anchor_teleport,
             stops: vec![stop],
             edges: Vec::new(),
+            ..Default::default()
         }],
     }
 }
@@ -540,6 +542,7 @@ mod tests {
                     anchor_teleport: Some(RouteAnchor { lat: 520.0, lng: 980.0, ..Default::default() }),
                     stops: vec![stop(500.0, 1000.0), stop(600.0, 1200.0)],
                     edges: vec![],
+                    ..Default::default()
                 },
                 RouteSection {
                     index: 1,
@@ -554,6 +557,7 @@ mod tests {
                     }),
                     stops: vec![stop(800.0, 9000.0), stop(900.0, 9300.0)],
                     edges: vec![],
+                    ..Default::default()
                 },
             ],
             ..Default::default()

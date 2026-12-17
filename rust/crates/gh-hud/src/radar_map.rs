@@ -2354,7 +2354,7 @@ impl LayeredHandler for RadarUiState {
         &mut self,
         ctx: &mut LayeredWindowCtx<'_>,
         msg: u32,
-        wparam: usize,
+        _wparam: usize,
         _lparam: isize,
     ) -> Option<isize> {
         match msg {
@@ -2372,11 +2372,7 @@ impl LayeredHandler for RadarUiState {
                 Some(0)
             }
             WM_APP_RADAR_EDIT => {
-                let want = wparam != 0;
-                {
-                    let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                    g.edit_mode = want;
-                }
+                let want = self.shared.lock().unwrap_or_else(|e| e.into_inner()).edit_mode;
                 ctx.set_edit_mode(want);
                 if !want {
                     self.live_interaction_rect = None;
@@ -2776,9 +2772,7 @@ impl RadarMapController {
             g.edit_started = Instant::now();
         }
         if self.host.is_thread_running() {
-            let _ = self
-                .host
-                .post_message(WM_APP_RADAR_EDIT, usize::from(enabled), 0);
+            let _ = self.host.post_message(WM_APP_RADAR_EDIT, 0, 0);
         }
     }
 
@@ -4906,6 +4900,44 @@ mod tests {
             ctrl.host.wait_until_state(Duration::from_secs(15), || !ctrl.is_visible()),
             "leaving Edit Mode without a scene must hide the Radar"
         );
+        ctrl.close();
+        assert!(!ctrl.is_running());
+    }
+
+    #[test]
+    fn stale_wm_app_radar_edit_wparam_does_not_clobber_edit_mode() {
+        let assets = Arc::new(MockRadarAssets::new());
+        let ctrl = RadarMapController::new_with_offset(
+            assets,
+            None,
+            DEFAULT_RADAR_ZOOM,
+            gh_core::config::DEFAULT_RADAR_OPACITY,
+            false,
+            None,
+            crate::layered::OFFSCREEN_TEST_OFFSET,
+        );
+        assert!(ctrl.is_running());
+
+        ctrl.set_edit_mode(true);
+        ctrl.set_edit_mode(false);
+        assert!(ctrl.host.post_message(WM_APP_RADAR_EDIT, 1, 0));
+
+        let before = ctrl.host.wda_refresh_count();
+        assert!(ctrl.host.set_capture_visible(false));
+        assert!(
+            ctrl.host
+                .wait_until_state(Duration::from_secs(5), || ctrl.host.wda_refresh_count() > before),
+            "FIFO barrier message should be processed on the radar UI thread"
+        );
+        assert!(
+            !ctrl.is_edit_mode(),
+            "stale WM_APP_RADAR_EDIT(1) must not re-enable shared edit_mode"
+        );
+        assert!(
+            !ctrl.host.is_edit_mode(),
+            "stale WM_APP_RADAR_EDIT(1) must not re-enable host edit_mode"
+        );
+
         ctrl.close();
         assert!(!ctrl.is_running());
     }

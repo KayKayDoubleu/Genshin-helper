@@ -380,6 +380,18 @@
   gap: 6px;
 }
 
+.btn-map {
+  background: rgba(82, 196, 160, 0.14);
+  border: 1px solid rgba(82, 196, 160, 0.55);
+  color: #A7F3D0;
+}
+
+.btn-map:hover:not(:disabled) {
+  background: rgba(82, 196, 160, 0.24);
+  border-color: rgba(82, 196, 160, 0.88);
+  color: #D1FAE5;
+}
+
 .btn.is-loading {
   position: relative;
   opacity: 0.85;

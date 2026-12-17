@@ -52,7 +52,8 @@ use gh_net::community_guide::{CommunitySource, text_for_hud_lang};
 use gh_net::community_routes::{
     CommunityCatalogRequest, CommunityDownloadProgress, CommunityDownloadRequest,
     CommunityPreviewRequest, DownloadProgressRegistry, download_community_route_detailed,
-    fetch_community_catalog, preview_community_pack,
+    enrich_route_doc_guide_pins, enrich_route_doc_guide_pins_cached_only,
+    fetch_community_catalog, preview_community_pack, route_doc_needs_guide_enrichment,
 };
 use gh_net::hd_assets::{HoyolabHdTileProvider, UndergroundOverlayProvider};
 use gh_net::lan_companion::LanCompanionServer;
@@ -185,6 +186,7 @@ pub struct RouteState {
     pub active_route_key: Option<String>,
     pub persisted_state: PersistedRouteState,
     pub download_progress: DownloadProgressRegistry,
+    pub guide_enrich_inflight_maps: HashSet<i32>,
 }
 
 fn current_epoch_ms() -> u64 {
@@ -1532,7 +1534,7 @@ impl AppState {
                     }
                 }
                 for (idx, sec) in doc.sections.iter().enumerate() {
-                    if idx == active_sec {
+                    if idx == active_sec || sec.disabled {
                         continue;
                     }
                     if let Some(ref anc) = sec.anchor_teleport {
@@ -1672,7 +1674,16 @@ impl AppState {
             }
         }
 
-        if let Some((_, _, doc)) = restored {
+        if let Some((_, _, mut doc)) = restored {
+            if route_doc_needs_guide_enrichment(&doc) {
+                let _ = enrich_route_doc_guide_pins_cached_only(
+                    &self.paths.cache_dir,
+                    &mut doc,
+                    None,
+                    None,
+                    None,
+                );
+            }
             let st = {
                 let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
                 let sec = saved_entry.as_ref().map(|e| e.active_section_idx);
@@ -1755,6 +1766,105 @@ impl AppState {
             self.notify_route_loaded_in_game(&st);
         }
         st
+    }
+
+    pub fn maybe_spawn_route_guide_enrichment(self: &Arc<Self>) {
+        if self.guide_fetcher.is_offline() {
+            return;
+        }
+        let doc_opt = {
+            let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            nav.active_route_doc().map(|(d, _)| d.clone())
+        };
+        let Some(mut doc) = doc_opt else {
+            return;
+        };
+        if !route_doc_needs_guide_enrichment(&doc) {
+            return;
+        }
+        let map_id = doc.map_id;
+        {
+            let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+            if !rs.guide_enrich_inflight_maps.insert(map_id) {
+                return;
+            }
+        }
+        let weak = Arc::downgrade(self);
+        let cache_dir = self.paths.cache_dir.clone();
+        let spawn_res = std::thread::Builder::new()
+            .name("gh-route-guide-enrich".to_owned())
+            .spawn(move || {
+                struct InflightGuard {
+                    weak: std::sync::Weak<AppState>,
+                    map_id: i32,
+                }
+                impl Drop for InflightGuard {
+                    fn drop(&mut self) {
+                        if let Some(st) = self.weak.upgrade() {
+                            let mut rs = st.route_state.lock().unwrap_or_else(|e| e.into_inner());
+                            rs.guide_enrich_inflight_maps.remove(&self.map_id);
+                        }
+                    }
+                }
+                let _guard = InflightGuard {
+                    weak: weak.clone(),
+                    map_id,
+                };
+                let collect_updates = |d: &RouteDocument| -> std::collections::HashMap<String, String> {
+                    let mut updates = std::collections::HashMap::new();
+                    for sec in &d.sections {
+                        for s in &sec.stops {
+                            if let Some(ref gid) = s.guide_pin_id {
+                                updates.insert(s.id.clone(), gid.clone());
+                            }
+                        }
+                    }
+                    updates
+                };
+                let _matched =
+                    enrich_route_doc_guide_pins(&cache_dir, &mut doc, None, None, None);
+                let updates = collect_updates(&doc);
+                let Some(st) = weak.upgrade() else {
+                    return;
+                };
+                let (mut total_updated, active_to_refresh, mut cur_target) = {
+                    let mut nav = st.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    let upd = nav.update_route_guide_pins(&updates);
+                    let refresh = nav
+                        .active_route_doc()
+                        .map(|(d, _)| d)
+                        .filter(|d| d.map_id == map_id && route_doc_needs_guide_enrichment(d))
+                        .cloned();
+                    let cur = nav.current_target().cloned();
+                    (upd, refresh, cur)
+                };
+                if let Some(mut active_doc) = active_to_refresh
+                    && enrich_route_doc_guide_pins_cached_only(
+                        &cache_dir,
+                        &mut active_doc,
+                        None,
+                        None,
+                        None,
+                    ) > 0
+                {
+                    let active_updates = collect_updates(&active_doc);
+                    let mut nav = st.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    total_updated += nav.update_route_guide_pins(&active_updates);
+                    cur_target = nav.current_target().cloned();
+                }
+                if total_updated > 0 {
+                    st.persist_active_route_state();
+                    if let Some(ref cur) = cur_target
+                        && cur.guide_pin_id.is_some()
+                    {
+                        st.ensure_guide(Some(cur));
+                    }
+                }
+            });
+        if spawn_res.is_err() {
+            let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
+            rs.guide_enrich_inflight_maps.remove(&map_id);
+        }
     }
 
     pub fn handle_route_command(&self, payload: &Value) -> CoreResult<Value> {
@@ -1846,6 +1956,15 @@ impl AppState {
                     rs.active_library_filename = None;
                     rs.active_route_key = Some(next_key);
                 }
+                if route_doc_needs_guide_enrichment(&doc) {
+                    let _ = enrich_route_doc_guide_pins_cached_only(
+                        &self.paths.cache_dir,
+                        &mut doc,
+                        None,
+                        None,
+                        None,
+                    );
+                }
                 let st = {
                     let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
                     if sec_idx.is_none()
@@ -1928,6 +2047,50 @@ impl AppState {
                 self.push_route_state_update(&st);
                 Ok(st)
             }
+            "set_sections_enabled" => {
+                let mut disabled_set: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
+                if let Some(arr) = req.get("disabled_indices").and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(i) = json_i64(Some(v)).filter(|&i| i >= 0) {
+                            disabled_set.insert(i as usize);
+                        }
+                    }
+                } else if let Some(arr) = req.get("enabled_indices").and_then(Value::as_array) {
+                    let enabled_set: std::collections::HashSet<usize> = arr
+                        .iter()
+                        .filter_map(|v| json_i64(Some(v)).filter(|&i| i >= 0).map(|i| i as usize))
+                        .collect();
+                    let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    let sec_len = nav.active_route_doc().map_or(0, |(d, _)| d.sections.len());
+                    for i in 0..sec_len {
+                        if !enabled_set.contains(&i) {
+                            disabled_set.insert(i);
+                        }
+                    }
+                } else {
+                    return Err(CoreError::InvalidArgument(
+                        "Missing disabled_indices or enabled_indices".to_owned(),
+                    ));
+                }
+                let (changed, lock_cleared, st) = {
+                    let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    let had_lock = nav.locked_target_pin().is_some();
+                    let chg = nav
+                        .set_route_sections_enabled(&disabled_set)
+                        .map_err(CoreError::InvalidArgument)?;
+                    let has_lock = nav.locked_target_pin().is_some();
+                    (chg, had_lock && !has_lock, nav.route_status_json())
+                };
+                if lock_cleared {
+                    self.broadcast_target_lock_state();
+                }
+                if changed {
+                    self.persist_active_route_state();
+                    self.push_route_state_update(&st);
+                }
+                Ok(st)
+            }
             "reset" => {
                 let (was_reset, st) = {
                     let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
@@ -1951,6 +2114,36 @@ impl AppState {
                 self.nav_flash("hud.flash.route_reset", HudPalette::Info, 2.8, &[]);
                 Ok(st)
             }
+            "reset_section" => {
+                let sec_idx_opt = req
+                    .get("section_index")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
+                if req.get("section_index").is_some_and(|v| !v.is_null()) && sec_idx_opt.is_none() {
+                    return Err(CoreError::InvalidArgument(
+                        "Invalid section_index".to_owned(),
+                    ));
+                }
+                let (reset_idx, st) = {
+                    let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(idx) = nav.reset_route_section_progress(sec_idx_opt) else {
+                        return Err(CoreError::InvalidArgument(
+                            "No active route or invalid section index".to_owned(),
+                        ));
+                    };
+                    (idx, nav.route_status_json())
+                };
+                self.persist_active_route_state();
+                self.push_route_state_update(&st);
+                let sec_label = format!("S{}", reset_idx + 1);
+                self.nav_flash(
+                    "hud.flash.route_section_reset",
+                    HudPalette::Info,
+                    2.4,
+                    &[("sec", &sec_label)],
+                );
+                Ok(st)
+            }
             "clear" => {
                 self.mmap_overlay.hide();
                 {
@@ -1971,27 +2164,43 @@ impl AppState {
                 Ok(st)
             }
             "export" => {
+                let only_enabled = json_truthy(req.get("only_enabled"), false);
+                let filter_enabled = |d: &RouteDocument| -> RouteDocument {
+                    let mut out = d.clone();
+                    if only_enabled && out.sections.iter().any(|s| !s.disabled) {
+                        out.sections.retain(|s| !s.disabled);
+                        for (i, sec) in out.sections.iter_mut().enumerate() {
+                            sec.index = i;
+                        }
+                    }
+                    out
+                };
                 let fname = json_str_trimmed(req.get("filename"));
                 if !fname.is_empty() {
                     let doc = load_saved_route(&self.paths.routes_dir(), &fname, Some(&self.maps_db))?;
+                    let out = filter_enabled(&doc);
                     return Ok(json!({
-                        "filename": doc.suggested_filename(),
-                        "doc": doc.to_value()?,
+                        "filename": out.suggested_filename(),
+                        "doc": out.to_value()?,
                     }));
                 }
-                let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-                let Some((doc, _)) = nav.active_route_doc() else {
-                    return Err(CoreError::InvalidArgument("No active route".to_owned()));
+                let doc = {
+                    let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                    nav.active_route_doc()
+                        .map(|(d, _)| d.clone())
+                        .ok_or_else(|| CoreError::InvalidArgument("No active route".to_owned()))?
                 };
+                let out = filter_enabled(&doc);
                 Ok(json!({
-                    "filename": doc.suggested_filename(),
-                    "doc": doc.to_value()?,
+                    "filename": out.suggested_filename(),
+                    "doc": out.to_value()?,
                 }))
             }
             "save" => {
                 let is_explicit = req.contains_key("doc")
                     || req.contains_key("document")
                     || req.contains_key("raw");
+                let only_enabled = json_truthy(req.get("only_enabled"), false);
                 let mut doc = if is_explicit {
                     let candidate = req
                         .get("doc")
@@ -2005,6 +2214,12 @@ impl AppState {
                         CoreError::InvalidArgument("No active route".to_owned())
                     })?
                 };
+                if only_enabled && doc.sections.iter().any(|s| !s.disabled) {
+                    doc.sections.retain(|s| !s.disabled);
+                    for (i, sec) in doc.sections.iter_mut().enumerate() {
+                        sec.index = i;
+                    }
+                }
                 let custom_title = json_str_trimmed(req.get("title"));
                 if !custom_title.is_empty() {
                     doc.title = custom_title;
@@ -2012,7 +2227,7 @@ impl AppState {
                 }
                 let _ = save_route_to_library(&self.paths.routes_dir(), &doc)?;
                 let fname = doc.suggested_filename();
-                if !is_explicit {
+                if !is_explicit && !only_enabled {
                     {
                         let mut rs = self.route_state.lock().unwrap_or_else(|e| e.into_inner());
                         rs.active_library_filename = Some(fname.clone());
@@ -2052,7 +2267,16 @@ impl AppState {
                 if fname.is_empty() {
                     return Err(CoreError::InvalidArgument("Missing filename".to_owned()));
                 }
-                let doc = load_saved_route(&self.paths.routes_dir(), &fname, Some(&self.maps_db))?;
+                let mut doc = load_saved_route(&self.paths.routes_dir(), &fname, Some(&self.maps_db))?;
+                if route_doc_needs_guide_enrichment(&doc) {
+                    let _ = enrich_route_doc_guide_pins_cached_only(
+                        &self.paths.cache_dir,
+                        &mut doc,
+                        None,
+                        None,
+                        None,
+                    );
+                }
                 let reset_flag = json_truthy(req.get("reset"), false);
                 let silent = json_truthy(req.get("silent"), false);
                 let saved_entry = if reset_flag {
@@ -2226,7 +2450,16 @@ impl AppState {
                 let filter_map = json_i64(req.get("map_id"))
                     .filter(|&m| m > 0)
                     .map(|m| m as i32);
-                let merged = merge_route_documents(&title, docs, filter_map, Some(&self.maps_db))?;
+                let mut merged = merge_route_documents(&title, docs, filter_map, Some(&self.maps_db))?;
+                if route_doc_needs_guide_enrichment(&merged) {
+                    let _ = enrich_route_doc_guide_pins_cached_only(
+                        &self.paths.cache_dir,
+                        &mut merged,
+                        None,
+                        None,
+                        None,
+                    );
+                }
                 let saved_filename = if json_truthy(req.get("save"), false) {
                     let _ = save_route_to_library(&self.paths.routes_dir(), &merged)?;
                     Some(merged.suggested_filename())
@@ -3130,11 +3363,16 @@ impl AppState {
         self.nav_hud.flash(&t(key, args), kind, duration_s);
     }
 
-    pub fn apply_guide(&self, guide: &PinGuide) {
+    fn apply_guide_inner(&self, target_pin_id: &str, guide: &PinGuide, replace_fields: bool) {
         let cur_id = {
             let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pin) = nav.get_pin_mut(&guide.pin_id) {
-                merge_guide_into_pin(pin, guide);
+            if let Some(pin) = nav.get_pin_mut(target_pin_id) {
+                if replace_fields {
+                    pin.description = guide.description.clone();
+                    pin.image_url = guide.image_url.clone();
+                } else {
+                    merge_guide_into_pin(pin, guide);
+                }
             }
             nav.current_target().map(|p| p.id.clone())
         };
@@ -3145,7 +3383,7 @@ impl AppState {
         } else {
             false
         };
-        if cur_id.as_deref() == Some(guide.pin_id.as_str()) {
+        if cur_id.as_deref() == Some(target_pin_id) {
             let status = if guide.ok && (!guide.description.is_empty() || img_decoded) {
                 "ready"
             } else if !guide.ok || (!guide.image_url.is_empty() && !img_decoded) {
@@ -3155,9 +3393,147 @@ impl AppState {
             };
             self.nav_hud.set_guide_status(status);
             self.nav_hud.set_guide_suggestion(
-                guide.suggestion.map(|(i, n)| (guide.pin_id.as_str(), i, n)),
+                guide.suggestion.map(|(i, n)| (target_pin_id, i, n)),
             );
         }
+    }
+
+    pub fn apply_guide_for(&self, target_pin_id: &str, guide: &PinGuide) {
+        self.apply_guide_inner(target_pin_id, guide, false);
+    }
+
+    pub fn apply_guide_preview_for(&self, target_pin_id: &str, guide: &PinGuide) {
+        self.apply_guide_inner(target_pin_id, guide, true);
+    }
+
+    pub fn apply_guide(&self, guide: &PinGuide) {
+        self.apply_guide_for(&guide.pin_id, guide);
+    }
+
+    fn deliver_guide_to_targets(
+        &self,
+        display_pin_id: &str,
+        source_pin_id: &str,
+        preview_lead: Option<&str>,
+        hid_opt: Option<&str>,
+        guide: &PinGuide,
+    ) {
+        self.apply_guide_for(source_pin_id, guide);
+        if let Some(lead) = preview_lead
+            && display_pin_id != source_pin_id
+        {
+            let mut preview = guide.clone();
+            if !preview.description.is_empty() || !preview.image_url.is_empty() {
+                preview = Self::with_fallback_lead_text(preview, lead);
+            }
+            self.apply_guide_preview_for(display_pin_id, &preview);
+            let cur_nav_preview_id = {
+                let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                nav.current_target()
+                    .map(|p| p.id.clone())
+                    .filter(|cid| cid != display_pin_id && cid != source_pin_id)
+                    .filter(|cid| {
+                        nav.upcoming_collectible_for_nav_only_stop(cid)
+                            .is_some_and(|u| u.id == source_pin_id)
+                    })
+            };
+            if let Some(cur_id) = cur_nav_preview_id {
+                self.apply_guide_preview_for(&cur_id, &preview);
+            }
+        }
+        if let Some(hid) = hid_opt {
+            let shared_cur_id = {
+                let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                nav.current_target()
+                    .filter(|p| {
+                        p.id != source_pin_id
+                            && p.guide_pin_id.as_deref() == Some(hid)
+                    })
+                    .map(|p| p.id.clone())
+            };
+            if let Some(cur_id) = shared_cur_id {
+                self.apply_guide_for(&cur_id, guide);
+            }
+        }
+    }
+
+    fn find_nearby_appsample_guide_pin(&self, pin: &NavPin) -> Option<(String, String, String)> {
+        if pin.stop_kind.as_deref() != Some("collectible")
+            || self.guide_fetcher.has_community_source(&pin.id)
+        {
+            return None;
+        }
+        let cands = {
+            let nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+            nav.nearby_appsample_candidates(pin, 18.0)
+        };
+        cands
+            .into_iter()
+            .find(|(id, _, _)| self.guide_fetcher.has_community_source(id))
+    }
+
+    fn with_fallback_lead_text(mut guide: PinGuide, official_text: &str) -> PinGuide {
+        let lead = official_text.trim();
+        if !lead.is_empty() {
+            let desc_trimmed = guide.description.trim();
+            if desc_trimmed.is_empty() {
+                guide.description = lead.to_owned();
+            } else if !desc_trimmed.to_lowercase().contains(&lead.to_lowercase()) {
+                guide.description = format!("{lead}\n{desc_trimmed}");
+            }
+        }
+        guide
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_appsample_fallback_guide(
+        self: &Arc<Self>,
+        display_pin_id: &str,
+        source_pin_id: &str,
+        preview_lead: Option<&str>,
+        as_pin_id: &str,
+        official_text: &str,
+        official_image: &str,
+    ) -> bool {
+        if let Some(cached) = self.guide_fetcher.get_cached(as_pin_id, None) {
+            let clean = Self::with_fallback_lead_text(cached, official_text);
+            self.deliver_guide_to_targets(
+                display_pin_id,
+                source_pin_id,
+                preview_lead,
+                None,
+                &clean,
+            );
+            return true;
+        }
+        let display_owned = display_pin_id.to_owned();
+        let source_owned = source_pin_id.to_owned();
+        let preview_owned = preview_lead.map(str::to_owned);
+        let lead_owned = official_text.trim().to_owned();
+        let state_weak = Arc::downgrade(self);
+        let queued = self.guide_fetcher.request_community_guide(
+            as_pin_id,
+            official_text,
+            official_image,
+            move |guide| {
+                if let Some(st) = state_weak.upgrade() {
+                    let clean = Self::with_fallback_lead_text(guide, &lead_owned);
+                    st.deliver_guide_to_targets(
+                        &display_owned,
+                        &source_owned,
+                        preview_owned.as_deref(),
+                        None,
+                        &clean,
+                    );
+                }
+            },
+            None,
+        );
+        if queued || self.guide_fetcher.is_loading(as_pin_id, None) {
+            self.nav_hud.set_guide_status("loading");
+            return true;
+        }
+        false
     }
 
     pub fn ensure_guide(self: &Arc<Self>, pin: Option<&NavPin>) {
@@ -3166,52 +3542,225 @@ impl AppState {
             self.nav_hud.set_guide_suggestion(None);
             return;
         };
-        if let Some(cached) = self.guide_fetcher.get_cached(&pin.id, None) {
-            self.apply_guide(&cached);
+        let upcoming_src = self
+            .nav_controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upcoming_collectible_for_nav_only_stop(&pin.id);
+        if let Some(src_pin) = upcoming_src {
+            let src_name = self.resolve_pin_display_name(&src_pin, &get_language());
+            let lead = t("hud.guide.upcoming_stop", &[("name", &src_name)]);
+            self.ensure_guide_for_display(pin, &src_pin, Some(lead));
+        } else {
+            self.ensure_guide_for_display(pin, pin, None);
+        }
+    }
+
+    fn ensure_guide_for_display(
+        self: &Arc<Self>,
+        display_pin: &NavPin,
+        source_pin: &NavPin,
+        preview_lead: Option<String>,
+    ) {
+        let hoyolab_id = PinGuideFetcher::is_fetchable_id(&source_pin.id)
+            .then_some(source_pin.id.as_str())
+            .or_else(|| {
+                source_pin
+                    .guide_pin_id
+                    .as_deref()
+                    .filter(|id| PinGuideFetcher::is_fetchable_id(id))
+            });
+        let appsample_fb = self.find_nearby_appsample_guide_pin(source_pin);
+
+        // Tier 1: HoYoLAB official point/info (either direct numeric pin or matched `guide_pin_id`).
+        if let Some(hid) = hoyolab_id {
+            if let Some(cached) = self.guide_fetcher.get_cached(hid, None) {
+                if !cached.image_url.is_empty() || appsample_fb.is_none() {
+                    self.deliver_guide_to_targets(
+                        &display_pin.id,
+                        &source_pin.id,
+                        preview_lead.as_deref(),
+                        Some(hid),
+                        &cached,
+                    );
+                    return;
+                }
+                if let Some((as_id, as_desc, as_img)) = appsample_fb {
+                    let lead_text = if !cached.description.is_empty() {
+                        cached.description.as_str()
+                    } else if !source_pin.description.is_empty() {
+                        source_pin.description.as_str()
+                    } else {
+                        as_desc.as_str()
+                    };
+                    if self.request_appsample_fallback_guide(
+                        &display_pin.id,
+                        &source_pin.id,
+                        preview_lead.as_deref(),
+                        &as_id,
+                        lead_text,
+                        &as_img,
+                    ) {
+                        return;
+                    }
+                    self.deliver_guide_to_targets(
+                        &display_pin.id,
+                        &source_pin.id,
+                        preview_lead.as_deref(),
+                        Some(hid),
+                        &cached,
+                    );
+                    return;
+                }
+            }
+
+            let display_pin_id = display_pin.id.clone();
+            let source_pin_id = source_pin.id.clone();
+            let source_pin_desc = source_pin.description.clone();
+            let preview_cb = preview_lead.clone();
+            let hid_owned = hid.to_owned();
+            let appsample_cb = appsample_fb.clone();
+            let state_weak = Arc::downgrade(self);
+            let queued = self.guide_fetcher.request(
+                hid,
+                source_pin.map_id,
+                move |guide| {
+                    let Some(st) = state_weak.upgrade() else {
+                        return;
+                    };
+                    if guide.image_url.is_empty()
+                        && let Some((as_id, as_desc, as_img)) = appsample_cb
+                    {
+                        let still_relevant = {
+                            let mut nav = st.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                            let cur_pid = nav.current_target().map(|p| p.id.clone());
+                            cur_pid.as_deref().is_some_and(|cid| {
+                                cid == source_pin_id
+                                    || cid == display_pin_id
+                                    || nav
+                                        .upcoming_collectible_for_nav_only_stop(cid)
+                                        .is_some_and(|u| u.id == source_pin_id)
+                            })
+                        };
+                        if still_relevant {
+                            let lead_text = if !guide.description.is_empty() {
+                                guide.description.as_str()
+                            } else if !source_pin_desc.is_empty() {
+                                source_pin_desc.as_str()
+                            } else {
+                                as_desc.as_str()
+                            };
+                            if st.request_appsample_fallback_guide(
+                                &display_pin_id,
+                                &source_pin_id,
+                                preview_cb.as_deref(),
+                                &as_id,
+                                lead_text,
+                                &as_img,
+                            ) {
+                                return;
+                            }
+                        }
+                    }
+                    st.deliver_guide_to_targets(
+                        &display_pin_id,
+                        &source_pin_id,
+                        preview_cb.as_deref(),
+                        Some(&hid_owned),
+                        &guide,
+                    );
+                },
+                None,
+            );
+            if queued || self.guide_fetcher.is_loading(hid, None) {
+                self.nav_hud.set_guide_status("loading");
+                return;
+            }
+        }
+
+        // Tier 2/3: direct community guide, nearby AppSample route fallback, or inline image_url.
+        if let Some(cached) = self.guide_fetcher.get_cached(&source_pin.id, None) {
+            self.deliver_guide_to_targets(
+                &display_pin.id,
+                &source_pin.id,
+                preview_lead.as_deref(),
+                None,
+                &cached,
+            );
             return;
         }
-        let state_weak = Arc::downgrade(self);
-        let queued = self.guide_fetcher.request(
-            &pin.id,
-            pin.map_id,
-            move |guide| {
-                if let Some(st) = state_weak.upgrade() {
-                    st.apply_guide(&guide);
-                }
-            },
-            None,
-        ) || self.guide_fetcher.request_community_guide(
-            &pin.id,
-            &pin.description,
-            &pin.image_url,
+        let display_pin_id = display_pin.id.clone();
+        let source_pin_id = source_pin.id.clone();
+        let preview_cb = preview_lead.clone();
+        let queued = self.guide_fetcher.request_community_guide(
+            &source_pin.id,
+            &source_pin.description,
+            &source_pin.image_url,
             {
+                let disp = display_pin_id.clone();
+                let src = source_pin_id.clone();
+                let prev = preview_cb.clone();
                 let state_weak = Arc::downgrade(self);
                 move |guide| {
                     if let Some(st) = state_weak.upgrade() {
-                        st.apply_guide(&guide);
+                        st.deliver_guide_to_targets(&disp, &src, prev.as_deref(), None, &guide);
                     }
                 }
             },
             None,
-        ) || (!pin.image_url.is_empty()
-            && self.guide_fetcher.request_inline_guide(
-                &pin.id,
-                &pin.description,
-                &pin.image_url,
-                {
-                    let state_weak = Arc::downgrade(self);
-                    move |guide| {
-                        if let Some(st) = state_weak.upgrade() {
-                            st.apply_guide(&guide);
+        ) || appsample_fb
+            .as_ref()
+            .is_some_and(|(as_id, as_desc, as_img)| {
+                let lead = if !source_pin.description.is_empty() {
+                    source_pin.description.as_str()
+                } else {
+                    as_desc.as_str()
+                };
+                self.request_appsample_fallback_guide(
+                    &display_pin.id,
+                    &source_pin.id,
+                    preview_lead.as_deref(),
+                    as_id,
+                    lead,
+                    as_img,
+                )
+            })
+            || (!source_pin.image_url.is_empty()
+                && self.guide_fetcher.request_inline_guide(
+                    &source_pin.id,
+                    &source_pin.description,
+                    &source_pin.image_url,
+                    {
+                        let disp = display_pin_id;
+                        let src = source_pin_id;
+                        let prev = preview_cb;
+                        let state_weak = Arc::downgrade(self);
+                        move |guide| {
+                            if let Some(st) = state_weak.upgrade() {
+                                st.deliver_guide_to_targets(
+                                    &disp,
+                                    &src,
+                                    prev.as_deref(),
+                                    None,
+                                    &guide,
+                                );
+                            }
                         }
-                    }
-                },
-                None,
-            ));
+                    },
+                    None,
+                ));
+
+        let loading_any = self.guide_fetcher.is_loading(&source_pin.id, None)
+            || hoyolab_id.is_some_and(|hid| self.guide_fetcher.is_loading(hid, None))
+            || appsample_fb
+                .as_ref()
+                .is_some_and(|(as_id, _, _)| self.guide_fetcher.is_loading(as_id, None));
         if queued {
             self.nav_hud.set_guide_status("loading");
-        } else if !self.guide_fetcher.is_loading(&pin.id, None) {
-            self.nav_hud.set_guide_status(if pin.has_spot_content() {
+        } else if !loading_any {
+            let cur_has_content = display_pin.id == source_pin.id
+                && display_pin.has_spot_content();
+            self.nav_hud.set_guide_status(if cur_has_content {
                 ""
             } else {
                 "empty"
@@ -4382,7 +4931,7 @@ impl AppState {
         }
     }
 
-    pub fn handle_nav_mark_hotkey(&self) {
+    pub fn handle_nav_mark_hotkey(self: &Arc<Self>) {
         if !self.engine_active.load(Ordering::Acquire) {
             return;
         }
@@ -4406,6 +4955,32 @@ impl AppState {
         if !ready {
             self.nav_flash("hud.flash.no_target", HudPalette::Warning, 2.6, &[]);
             self.audio.play("warning", false);
+            return;
+        }
+        if matches!(target.stop_kind.as_deref(), Some("waypoint" | "teleport")) {
+            let (passed, next_pin) = {
+                let mut nav = self.nav_controller.lock().unwrap_or_else(|e| e.into_inner());
+                let next_pin = nav.pass_route_nav_stop(Some(&target.id)).cloned();
+                (nav.is_route_stop_done(&target.id), next_pin)
+            };
+            if !passed {
+                self.nav_flash("hud.flash.no_target", HudPalette::Warning, 2.6, &[]);
+                return;
+            }
+            let name = self.resolve_pin_display_name(&target, &get_language());
+            self.nav_flash(
+                "hud.flash.waypoint_passed",
+                HudPalette::Info,
+                2.2,
+                &[("name", &name)],
+            );
+            self.audio.play("info", false);
+            self.persist_active_route_state();
+            if !self.sync_active_route_progress_update() {
+                self.push_lan_snapshot(true);
+                self.broadcast_active_target_state(false);
+            }
+            self.ensure_guide(next_pin.as_ref());
             return;
         }
 
@@ -4541,12 +5116,23 @@ impl AppState {
             self.audio.play("info", false);
         }
         if sec_changed {
-            match pin_opt
-                .as_ref()
-                .and_then(|p| self.guide_fetcher.get_cached(&p.id, None))
-            {
-                Some(cached) => self.apply_guide(&cached),
-                None => {
+            let cached_opt = pin_opt.as_ref().and_then(|p| {
+                self.guide_fetcher
+                    .get_cached(&p.id, None)
+                    .or_else(|| {
+                        p.guide_pin_id
+                            .as_deref()
+                            .filter(|id| PinGuideFetcher::is_fetchable_id(id))
+                            .and_then(|hid| self.guide_fetcher.get_cached(hid, None))
+                    })
+                    .or_else(|| {
+                        self.find_nearby_appsample_guide_pin(p)
+                            .and_then(|(as_id, _, _)| self.guide_fetcher.get_cached(&as_id, None))
+                    })
+            });
+            match (pin_opt.as_ref(), cached_opt) {
+                (Some(p), Some(cached)) => self.apply_guide_for(&p.id, &cached),
+                _ => {
                     self.nav_hud.set_guide_status("");
                     self.nav_hud.set_guide_suggestion(None);
                 }
@@ -4597,24 +5183,39 @@ impl AppState {
         if !self.nav_hud.is_guide_open() {
             self.nav_hud.set_guide_open(true, None);
         }
+        let has_direct_comm = self.guide_fetcher.has_community_source(&pin.id);
+        let appsample_fb = if has_direct_comm {
+            None
+        } else {
+            self.find_nearby_appsample_guide_pin(&pin)
+        };
+        let comm_id = if has_direct_comm {
+            Some(pin.id.clone())
+        } else {
+            appsample_fb.as_ref().map(|(id, _, _)| id.clone())
+        };
+        let target_id = pin.id.clone();
         let state_weak = Arc::downgrade(self);
-        let result = self.guide_fetcher.next_community_suggestion(
-            &pin.id,
-            move |guide| {
-                if let Some(st) = state_weak.upgrade() {
-                    st.apply_guide(&guide);
-                    if let Some((i, n)) = guide.suggestion {
-                        st.nav_flash(
-                            "hud.flash.guide_next",
-                            HudPalette::Info,
-                            1.6,
-                            &[("index", &i.to_string()), ("total", &n.to_string())],
-                        );
+        let result = match comm_id.as_deref() {
+            Some(cid) => self.guide_fetcher.next_community_suggestion(
+                cid,
+                move |guide| {
+                    if let Some(st) = state_weak.upgrade() {
+                        st.apply_guide_for(&target_id, &guide);
+                        if let Some((i, n)) = guide.suggestion {
+                            st.nav_flash(
+                                "hud.flash.guide_next",
+                                HudPalette::Info,
+                                1.6,
+                                &[("index", &i.to_string()), ("total", &n.to_string())],
+                            );
+                        }
                     }
-                }
-            },
-            None,
-        );
+                },
+                None,
+            ),
+            None => NextSuggestion::Unavailable,
+        };
         match result {
             NextSuggestion::Queued => {
                 self.nav_flash("hud.flash.guide_next_loading", HudPalette::Info, 1.6, &[]);
@@ -4623,9 +5224,41 @@ impl AppState {
                 self.nav_flash("hud.flash.guide_single", HudPalette::Info, 2.0, &[]);
             }
             NextSuggestion::Unavailable => {
-                if self.guide_fetcher.has_community_source(&pin.id) {
+                if comm_id.as_deref() == Some(pin.id.as_str()) {
                     // The list is not loaded yet: load the first suggestion.
                     self.ensure_guide(Some(&pin));
+                } else if let Some((as_id, as_desc, as_img)) = appsample_fb {
+                    if self.guide_fetcher.get_cached(&as_id, None).is_some() {
+                        self.nav_flash("hud.flash.guide_no_suggestions", HudPalette::Info, 2.2, &[]);
+                    } else {
+                        let lead_text = if !pin.description.is_empty() {
+                            pin.description.as_str()
+                        } else {
+                            as_desc.as_str()
+                        };
+                        if self.request_appsample_fallback_guide(
+                            &pin.id,
+                            &pin.id,
+                            None,
+                            &as_id,
+                            lead_text,
+                            &as_img,
+                        ) {
+                            self.nav_flash(
+                                "hud.flash.guide_next_loading",
+                                HudPalette::Info,
+                                1.6,
+                                &[],
+                            );
+                        } else {
+                            self.nav_flash(
+                                "hud.flash.guide_no_suggestions",
+                                HudPalette::Info,
+                                2.2,
+                                &[],
+                            );
+                        }
+                    }
                 } else {
                     self.nav_flash("hud.flash.guide_no_suggestions", HudPalette::Info, 2.2, &[]);
                 }
@@ -4637,7 +5270,7 @@ impl AppState {
     /// never has to Alt+Tab. The first press locks the pin already shown; each further press
     /// moves the lock to the next pin. The lock holds until Alt+F marks the pin (guidance then
     /// returns to the nearest pin) or Cancel lock (Alt+F2) clears it. Routes only step.
-    pub fn handle_nav_next_hotkey(&self) {
+    pub fn handle_nav_next_hotkey(self: &Arc<Self>) {
         if !self.engine_active.load(Ordering::Acquire) {
             return;
         }
@@ -4656,6 +5289,7 @@ impl AppState {
             self.push_lan_snapshot(true);
         }
         self.broadcast_active_target_state(false);
+        self.ensure_guide(picked_pin.as_ref());
         match picked {
             Some(name) if locked => {
                 self.nav_flash("hud.flash.locked_target", HudPalette::Info, 2.8, &[("name", &name)]);
@@ -5908,6 +6542,9 @@ pub(crate) fn build_radar_route_overlay(
 
     for (si, sec) in doc.sections.iter().enumerate() {
         let emphasized = si == active_sec_idx;
+        if sec.disabled && !emphasized {
+            continue;
+        }
         let color = parse_hex_rgba(&sec.color, if emphasized { 235 } else { 125 });
 
         if emphasized
@@ -8420,6 +9057,711 @@ mod tests {
 
         let lan = state.build_lan_state_payload();
         assert_eq!(lan["target_pin"]["name"], "精巧な宝箱");
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_stop_guide_pin_id_fetches_hoyolab_and_falls_back_to_nearby_appsample() {
+        use gh_net::pin_guide::{PinGuideConfig, PinGuideFetcher};
+        use std::io::Cursor;
+
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_route_guide_2tier_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache_dir = root.join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let pts = json!({
+            "retcode": 0,
+            "data": {
+                "point_list": [
+                    { "id": 777001, "label_id": 114, "x_pos": 100.0, "y_pos": 205.0, "point_group": null },
+                    { "id": 777002, "label_id": 114, "x_pos": 300.0, "y_pos": 405.0, "point_group": null }
+                ]
+            }
+        });
+        std::fs::write(
+            cache_dir.join("crossmap_hoyo_pts_map2_v1.json"),
+            serde_json::to_vec(&pts).unwrap(),
+        )
+        .unwrap();
+
+        let fetcher = PinGuideFetcher::with_config(PinGuideConfig {
+            lang_getter: Arc::new(|| "en".to_owned()),
+            fetch_json: Some(Arc::new(|url| {
+                if url.contains("point_id=777001") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": {
+                            "info": {
+                                "content": "Behind the box",
+                                "img": "https://upload-os-bbs.hoyoverse.com/art1.png"
+                            }
+                        }
+                    }))
+                } else if url.contains("point_id=777002") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": {
+                            "info": {
+                                "content": "Under roof",
+                                "img": ""
+                            }
+                        }
+                    }))
+                } else if url.contains("cache-v2.lemonapi.com/comments/v2") {
+                    Ok(json!({
+                        "data": {
+                            "summary": { "content": "Look down" },
+                            "comments": [
+                                { "content": "Here", "lang": "en", "vote": 5, "image": "/gim/comments/o17/999/shot1.jpg" },
+                                { "content": "Alt", "lang": "en", "vote": 2, "image": "/gim/comments/o17/999/shot2.jpg" }
+                            ]
+                        }
+                    }))
+                } else {
+                    Err(format!("unexpected json url: {url}"))
+                }
+            })),
+            fetch_bytes: Some(Arc::new(|_url| {
+                let mut out = Cursor::new(Vec::new());
+                let img = image::RgbImage::new(640, 360);
+                image::DynamicImage::ImageRgb8(img)
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .unwrap();
+                Ok(out.into_inner())
+            })),
+            ..Default::default()
+        });
+
+        let state = make_test_state_with_guide_fetcher(&root, fetcher);
+        state
+            .handle_route_command(&json!({
+                "action": "load",
+                "silent": true,
+                "document": {
+                    "format": "genshin-helper-route",
+                    "version": 1,
+                    "title": "Artifact Test",
+                    "map_id": 2,
+                    "source": { "provider": "bettergi", "path_id": "bgi_artifacts_a" },
+                    "sections": [{
+                        "index": 0,
+                        "name": "S1",
+                        "stops": [
+                            { "id": "bgi:r:0", "kind": "collectible", "lat": 200.0, "lng": 100.0, "name": "Art #1" },
+                            { "id": "bgi:r:1", "kind": "collectible", "lat": 400.0, "lng": 300.0, "name": "Art #2" }
+                        ]
+                    }]
+                }
+            }))
+            .unwrap();
+
+        let (stop1, stop2) = {
+            let nav = state.nav_controller.lock().unwrap();
+            (
+                nav.get_pin("bgi:r:0").unwrap().clone(),
+                nav.get_pin("bgi:r:1").unwrap().clone(),
+            )
+        };
+        assert_eq!(stop1.guide_pin_id.as_deref(), Some("777001"));
+        assert_eq!(stop2.guide_pin_id.as_deref(), Some("777002"));
+
+        // Tier 1: Stop 1 fetches HoYoLAB guide image while preserving `bgi:r:0` id.
+        state.ensure_guide(Some(&stop1));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let img = state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .get_pin("bgi:r:0")
+                .map(|p| p.image_url.clone())
+                .unwrap_or_default();
+            if !img.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        {
+            let nav = state.nav_controller.lock().unwrap();
+            let p1 = nav.get_pin("bgi:r:0").unwrap();
+            assert_eq!(p1.id, "bgi:r:0");
+            assert_eq!(p1.image_url, "https://upload-os-bbs.hoyoverse.com/art1.png");
+            assert_eq!(p1.description, "Behind the box");
+        }
+
+        // Tier 2: Register nearby AppSample pin for Stop 2, mark Stop 1 done so Stop 2 is target.
+        state
+            .guide_fetcher
+            .register_community_source("appsample:999", CommunitySource::appsample("o17", "999").unwrap());
+        {
+            let mut nav = state.nav_controller.lock().unwrap();
+            nav.set_pins(
+                vec![NavPin {
+                    id: "appsample:999".to_owned(),
+                    map_id: 2,
+                    lat: 405.0,
+                    lng: 300.0,
+                    name: "Nearby AppSample".to_owned(),
+                    ..Default::default()
+                }],
+                false,
+                None,
+            );
+            nav.mark_collected(Some("bgi:r:0"));
+            assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("bgi:r:1"));
+        }
+
+        let stop2_cur = state
+            .nav_controller
+            .lock()
+            .unwrap()
+            .current_target()
+            .cloned()
+            .unwrap();
+        state.ensure_guide(Some(&stop2_cur));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let img = state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .get_pin("bgi:r:1")
+                .map(|p| p.image_url.clone())
+                .unwrap_or_default();
+            if img.contains("shot1.jpg") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        {
+            let nav = state.nav_controller.lock().unwrap();
+            let p2 = nav.get_pin("bgi:r:1").unwrap();
+            assert_eq!(
+                p2.image_url,
+                "https://game-cdn.appsample.com/gim/comments/o17/999/shot1.jpg"
+            );
+            assert!(
+                p2.description.contains("Under roof"),
+                "HoYoLAB text should be preserved in AppSample fallback: {}",
+                p2.description
+            );
+        }
+
+        // Alt+N cycles suggestion on the route stop to shot2.jpg
+        state.handle_nav_guide_next_hotkey();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let img = state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .get_pin("bgi:r:1")
+                .map(|p| p.image_url.clone())
+                .unwrap_or_default();
+            if img.contains("shot2.jpg") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let p2_after = state
+            .nav_controller
+            .lock()
+            .unwrap()
+            .get_pin("bgi:r:1")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            p2_after.image_url,
+            "https://game-cdn.appsample.com/gim/comments/o17/999/shot2.jpg"
+        );
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_command_set_sections_enabled_and_only_enabled_export_save() {
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_set_sections_enabled_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = make_test_state_with_db(&root, None, None, None);
+
+        let loaded = state
+            .handle_route_command(&json!({
+                "action": "load",
+                "silent": true,
+                "document": {
+                    "format": "genshin-helper-route",
+                    "version": 1,
+                    "title": "Large Farming Pack",
+                    "map_id": 2,
+                    "sections": [
+                        {
+                            "index": 0,
+                            "name": "Mondstadt A",
+                            "stops": [{ "id": "bgi:s0:1", "kind": "collectible", "lat": 10.0, "lng": 20.0 }]
+                        },
+                        {
+                            "index": 1,
+                            "name": "Liyue B",
+                            "stops": [{ "id": "bgi:s1:1", "kind": "collectible", "lat": 300.0, "lng": 400.0 }]
+                        },
+                        {
+                            "index": 2,
+                            "name": "Inazuma C",
+                            "stops": [{ "id": "bgi:s2:1", "kind": "collectible", "lat": 600.0, "lng": 700.0 }]
+                        }
+                    ]
+                }
+            }))
+            .unwrap();
+        assert_eq!(loaded["section_count"], 3);
+        assert_eq!(loaded["enabled_section_count"], 3);
+
+        // Disable active section 0 and section 2 -> switches active_section to 1.
+        let updated = state
+            .handle_route_command(&json!({
+                "action": "set_sections_enabled",
+                "disabled_indices": [0, 2],
+            }))
+            .unwrap();
+        assert_eq!(updated["enabled_section_count"], 1);
+        assert_eq!(updated["active_section"], 1);
+        assert_eq!(updated["sections_summary"][0]["enabled"], false);
+        assert_eq!(updated["sections_summary"][1]["enabled"], true);
+        assert_eq!(updated["sections_summary"][2]["enabled"], false);
+
+        // Attempting to disable every section returns InvalidArgument.
+        assert!(
+            state
+                .handle_route_command(&json!({
+                    "action": "set_sections_enabled",
+                    "enabled_indices": [],
+                }))
+                .is_err()
+        );
+
+        // Export with only_enabled returns only Liyue B, while active route keeps all 3 sections.
+        let exported = state
+            .handle_route_command(&json!({
+                "action": "export",
+                "only_enabled": true,
+            }))
+            .unwrap();
+        let exp_secs = exported["doc"]["sections"].as_array().unwrap();
+        assert_eq!(exp_secs.len(), 1);
+        assert_eq!(exp_secs[0]["name"], "Liyue B");
+
+        // Save with only_enabled persists trimmed doc without clobbering active route sections.
+        let saved = state
+            .handle_route_command(&json!({
+                "action": "save",
+                "only_enabled": true,
+                "title": "Liyue Only Subset",
+            }))
+            .unwrap();
+        assert_eq!(saved["saved"], true);
+        let saved_fname = saved["filename"].as_str().unwrap();
+        let saved_doc =
+            gh_core::route_doc::load_saved_route(&state.paths.routes_dir(), saved_fname, None)
+                .unwrap();
+        assert_eq!(saved_doc.sections.len(), 1);
+        assert_eq!(saved_doc.sections[0].name, "Liyue B");
+
+        let still_active = state.handle_route_command(&json!({ "action": "status" })).unwrap();
+        assert_eq!(still_active["section_count"], 3);
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_command_reset_section_preserves_other_sections_and_persists() {
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_reset_section_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = make_test_state_with_db(&root, None, None, None);
+
+        state
+            .handle_route_command(&json!({
+                "action": "load",
+                "silent": true,
+                "document": {
+                    "format": "genshin-helper-route",
+                    "version": 1,
+                    "title": "Section Reset Pack",
+                    "map_id": 2,
+                    "sections": [
+                        {
+                            "index": 0,
+                            "name": "Sec 1",
+                            "stops": [
+                                { "id": "tp_shared", "kind": "teleport", "lat": 0.0, "lng": 0.0 },
+                                { "id": "bgi:s0:1", "kind": "collectible", "lat": 10.0, "lng": 20.0 }
+                            ]
+                        },
+                        {
+                            "index": 1,
+                            "name": "Sec 2",
+                            "stops": [
+                                { "id": "tp_shared", "kind": "teleport", "lat": 0.0, "lng": 0.0 },
+                                { "id": "bgi:s1:1", "kind": "collectible", "lat": 300.0, "lng": 400.0 }
+                            ]
+                        }
+                    ]
+                }
+            }))
+            .unwrap();
+
+        {
+            let mut nav = state.nav_controller.lock().unwrap();
+            nav.mark_collected(Some("bgi:s0:1"));
+            assert!(nav.select_route_section(1));
+            nav.mark_collected(Some("bgi:s1:1"));
+        }
+        state.persist_active_route_state();
+
+        // Reset active section 1 only (omitting section_index defaults to active section)
+        let res = state
+            .handle_route_command(&json!({ "action": "reset_section" }))
+            .expect("reset_section active");
+        assert_eq!(res["active_section"], 1);
+        assert_eq!(res["section_done"], 0);
+        assert_eq!(res["route_done"], 1);
+        assert_eq!(res["sections_summary"][0]["done"], 1);
+        assert_eq!(res["sections_summary"][1]["done"], 0);
+
+        // Fresh state from persisted route_state.json keeps section 0 done and section 1 reset.
+        let state2 = make_test_state_with_db(&root, None, None, None);
+        state2.init_route_persistence();
+        let st2 = state2.handle_route_command(&json!({ "action": "status" })).unwrap();
+        assert_eq!(st2["active_section"], 1);
+        assert_eq!(st2["route_done"], 1);
+        assert_eq!(st2["sections_summary"][0]["done"], 1);
+        assert_eq!(st2["sections_summary"][1]["done"], 0);
+
+        // Resetting out-of-bounds section_index returns error.
+        assert!(
+            state2
+                .handle_route_command(&json!({ "action": "reset_section", "section_index": 9 }))
+                .is_err()
+        );
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        state2.nav_hud.close();
+        state2.hud_toast.close();
+        state2.guide_fetcher.stop();
+        state2.audio.close();
+        state2.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn route_waypoint_alt_f_passes_locally_without_marking_or_broadcasting_and_alt_e_wraps_collectibles() {
+        use gh_net::pin_guide::{PinGuideConfig, PinGuideFetcher};
+        use std::io::Cursor;
+
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_wp_alt_fe_test_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let fetcher = PinGuideFetcher::with_config(PinGuideConfig {
+            lang_getter: Arc::new(|| "en".to_owned()),
+            fetch_json: Some(Arc::new(|url| {
+                if url.contains("point_id=777001") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": { "info": { "content": "Spot 1", "img": "https://upload-os-bbs.hoyoverse.com/s1.png" } }
+                    }))
+                } else if url.contains("point_id=777002") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": { "info": { "content": "Spot 2", "img": "https://upload-os-bbs.hoyoverse.com/s2.png" } }
+                    }))
+                } else {
+                    Err(format!("unexpected json url: {url}"))
+                }
+            })),
+            fetch_bytes: Some(Arc::new(|_url| {
+                let mut out = Cursor::new(Vec::new());
+                let img = image::RgbImage::new(640, 360);
+                image::DynamicImage::ImageRgb8(img)
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .unwrap();
+                Ok(out.into_inner())
+            })),
+            ..Default::default()
+        });
+
+        let state = make_test_state_with_guide_fetcher(&root, fetcher);
+        let port = state.server.start().await.unwrap();
+        let _hb = http_get_json(port, "/poll?since=-1").await;
+
+        state
+            .handle_route_command(&json!({
+                "action": "load",
+                "silent": true,
+                "document": {
+                    "format": "genshin-helper-route",
+                    "version": 1,
+                    "title": "Nav-only Separation",
+                    "map_id": 2,
+                    "sections": [{
+                        "index": 0,
+                        "name": "S1",
+                        "stops": [
+                            { "id": "119", "kind": "teleport", "lat": 0.0, "lng": 0.0, "name": "TP" },
+                            { "id": "wp1", "kind": "waypoint", "lat": 10.0, "lng": 0.0, "name": "Way 1" },
+                            { "id": "bgi:s1:1", "kind": "collectible", "lat": 20.0, "lng": 0.0, "name": "Art #1", "guide_pin_id": "777001" },
+                            { "id": "wp2", "kind": "waypoint", "lat": 30.0, "lng": 0.0, "name": "Way 2" },
+                            { "id": "bgi:s1:2", "kind": "collectible", "lat": 40.0, "lng": 0.0, "name": "Art #2", "guide_pin_id": "777002" }
+                        ],
+                        "edges": [[0, 1], [1, 2], [2, 3], [3, 4]]
+                    }]
+                }
+            }))
+            .unwrap();
+
+        let mut cur_seq = state.server.latest_seq();
+
+        // Alt+F on TP passes it locally without collecting or emitting NAV_MARK_PIN.
+        state.handle_nav_mark_hotkey();
+        {
+            let mut nav = state.nav_controller.lock().unwrap();
+            assert!(!nav.collected_ids().contains("119"));
+            assert!(nav.is_route_stop_done("119"));
+            assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("wp1"));
+            assert_eq!(nav.route_progress(), Some((1, 2)));
+        }
+        assert_eq!(
+            state.nav_hud.flash_text(),
+            Some(t("hud.flash.waypoint_passed", &[("name", "TP")]))
+        );
+        let end_seq = state.server.latest_seq();
+        assert!(end_seq > cur_seq, "passing waypoint should emit ROUTE_UPDATED");
+        while cur_seq < end_seq {
+            let ev = http_get_json(port, &format!("/poll?since={cur_seq}")).await;
+            cur_seq = ev["_seq"].as_u64().unwrap_or(end_seq);
+            assert_ne!(
+                ev["type"].as_str(),
+                Some("NAV_MARK_PIN"),
+                "waypoint/teleport must never emit NAV_MARK_PIN: {ev}"
+            );
+        }
+
+        // Undo restores TP cleanly.
+        state.handle_nav_undo_hotkey();
+        assert_eq!(
+            state.nav_controller.lock().unwrap().current_target().map(|p| p.id.as_str()),
+            Some("119")
+        );
+
+        // Alt+E cycles collectibles only (col1 -> col2 -> col1) and triggers ensure_guide.
+        state.handle_nav_next_hotkey();
+        assert_eq!(
+            state.nav_controller.lock().unwrap().current_target().map(|p| p.id.as_str()),
+            Some("bgi:s1:1")
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .get_pin("bgi:s1:1")
+                .is_some_and(|p| p.image_url == "https://upload-os-bbs.hoyoverse.com/s1.png")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .get_pin("bgi:s1:1")
+                .map(|p| p.image_url.as_str()),
+            Some("https://upload-os-bbs.hoyoverse.com/s1.png")
+        );
+
+        state.handle_nav_next_hotkey();
+        assert_eq!(
+            state.nav_controller.lock().unwrap().current_target().map(|p| p.id.as_str()),
+            Some("bgi:s1:2")
+        );
+        state.handle_nav_next_hotkey();
+        assert_eq!(
+            state.nav_controller.lock().unwrap().current_target().map(|p| p.id.as_str()),
+            Some("bgi:s1:1")
+        );
+
+        state.server.stop().await;
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_waypoint_and_teleport_preview_upcoming_collectible_guide() {
+        use gh_net::pin_guide::{PinGuideConfig, PinGuideFetcher};
+        use std::io::Cursor;
+
+        let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "gh_app_wp_preview_test_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let fetcher = PinGuideFetcher::with_config(PinGuideConfig {
+            lang_getter: Arc::new(|| "en".to_owned()),
+            fetch_json: Some(Arc::new(|url| {
+                if url.contains("point_id=777001") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": { "info": { "content": "Under cart", "img": "https://upload-os-bbs.hoyoverse.com/art1.png" } }
+                    }))
+                } else if url.contains("point_id=777002") {
+                    Ok(json!({
+                        "retcode": 0,
+                        "data": { "info": { "content": "Near tent", "img": "https://upload-os-bbs.hoyoverse.com/art2.png" } }
+                    }))
+                } else {
+                    Err(format!("unexpected json url: {url}"))
+                }
+            })),
+            fetch_bytes: Some(Arc::new(|_url| {
+                let mut out = Cursor::new(Vec::new());
+                let img = image::RgbImage::new(640, 360);
+                image::DynamicImage::ImageRgb8(img)
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .unwrap();
+                Ok(out.into_inner())
+            })),
+            ..Default::default()
+        });
+
+        let state = make_test_state_with_guide_fetcher(&root, fetcher);
+        state
+            .handle_route_command(&json!({
+                "action": "load",
+                "silent": true,
+                "document": {
+                    "format": "genshin-helper-route",
+                    "version": 1,
+                    "title": "Preview Upcoming",
+                    "map_id": 2,
+                    "sections": [{
+                        "index": 0,
+                        "name": "S1",
+                        "stops": [
+                            { "id": "119", "kind": "teleport", "lat": 0.0, "lng": 0.0, "name": "TP" },
+                            { "id": "wp1", "kind": "waypoint", "lat": 10.0, "lng": 0.0, "name": "Way 1" },
+                            { "id": "bgi:s1:1", "kind": "collectible", "lat": 20.0, "lng": 0.0, "name": "Art #1", "guide_pin_id": "777001" },
+                            { "id": "wp2", "kind": "waypoint", "lat": 30.0, "lng": 0.0, "name": "Way 2" },
+                            { "id": "bgi:s1:2", "kind": "collectible", "lat": 40.0, "lng": 0.0, "name": "Art #2", "guide_pin_id": "777002" }
+                        ],
+                        "edges": [[0, 1], [1, 2], [2, 3], [3, 4]]
+                    }]
+                }
+            }))
+            .unwrap();
+
+        let wp1 = state.nav_controller.lock().unwrap().get_pin("wp1").unwrap().clone();
+        state.ensure_guide(Some(&wp1));
+
+        let expected_lead1 = t("hud.guide.upcoming_stop", &[("name", "Art #1")]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let nav = state.nav_controller.lock().unwrap();
+            let wp_ready = nav
+                .get_pin("wp1")
+                .is_some_and(|p| p.image_url == "https://upload-os-bbs.hoyoverse.com/art1.png");
+            let col_ready = nav
+                .get_pin("bgi:s1:1")
+                .is_some_and(|p| p.image_url == "https://upload-os-bbs.hoyoverse.com/art1.png");
+            if wp_ready && col_ready {
+                break;
+            }
+            drop(nav);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        {
+            let nav = state.nav_controller.lock().unwrap();
+            let p_wp1 = nav.get_pin("wp1").unwrap();
+            assert_eq!(p_wp1.image_url, "https://upload-os-bbs.hoyoverse.com/art1.png");
+            assert!(p_wp1.description.starts_with(&expected_lead1));
+            assert!(p_wp1.description.contains("Under cart"));
+
+            // Collectible itself keeps clean description without "upcoming stop" prefix.
+            let p_col1 = nav.get_pin("bgi:s1:1").unwrap();
+            assert_eq!(p_col1.image_url, "https://upload-os-bbs.hoyoverse.com/art1.png");
+            assert_eq!(p_col1.description, "Under cart");
+        }
+
+        // Mark Art #1 done: wp1 and wp2 now preview Art #2 (overwriting stale art1.png on wp1).
+        state.nav_controller.lock().unwrap().mark_collected(Some("bgi:s1:1"));
+        let wp1_after = state.nav_controller.lock().unwrap().get_pin("wp1").unwrap().clone();
+        state.ensure_guide(Some(&wp1_after));
+
+        let expected_lead2 = t("hud.guide.upcoming_stop", &[("name", "Art #2")]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .get_pin("wp1")
+                .is_some_and(|p| p.image_url == "https://upload-os-bbs.hoyoverse.com/art2.png")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        {
+            let nav = state.nav_controller.lock().unwrap();
+            let p_wp1 = nav.get_pin("wp1").unwrap();
+            assert_eq!(p_wp1.image_url, "https://upload-os-bbs.hoyoverse.com/art2.png");
+            assert!(p_wp1.description.starts_with(&expected_lead2));
+            assert!(p_wp1.description.contains("Near tent"));
+        }
 
         state.nav_hud.close();
         state.hud_toast.close();

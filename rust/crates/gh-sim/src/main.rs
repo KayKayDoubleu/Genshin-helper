@@ -251,6 +251,10 @@ enum Cmd {
         #[arg(long)]
         dump_poses_dir: Option<PathBuf>,
 
+        /// Run only scripted scenarios matching --only (skipping full video session replays).
+        #[arg(long)]
+        scenarios_only: bool,
+
         /// Optional CLI override for per-frame position drift threshold (world units).
         #[arg(long, allow_hyphen_values = true)]
         pos_threshold_w: Option<f64>,
@@ -563,6 +567,7 @@ fn main() {
             no_frame_cache,
             cache_dir,
             dump_poses_dir,
+            scenarios_only,
             pos_threshold_w,
             max_over_threshold,
             max_map_mismatches,
@@ -599,6 +604,7 @@ fn main() {
                 no_frame_cache,
                 cache_dir,
                 dump_poses_dir,
+                scenarios_only,
             });
             match res {
                 Ok(report) => {

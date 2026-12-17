@@ -388,6 +388,8 @@ pub struct NavPin {
     pub route_section_total: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_section_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide_pin_id: Option<String>,
 }
 
 impl Default for NavPin {
@@ -414,6 +416,7 @@ impl Default for NavPin {
             route_section_index: None,
             route_section_total: None,
             route_section_name: None,
+            guide_pin_id: None,
         }
     }
 }
@@ -435,6 +438,7 @@ impl NavPin {
         self.image_url = self.image_url.trim().to_owned();
         self.description = self.description.trim().to_owned();
         self.floor_id = norm_floor_id(self.floor_id.as_deref());
+        self.guide_pin_id = crate::route_doc::sanitize_guide_pin_id(self.guide_pin_id.as_deref());
     }
 
     pub fn space_key(&self) -> SpaceKey {
@@ -524,6 +528,9 @@ impl NavPin {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let guide_pin_id = crate::route_doc::sanitize_guide_pin_id(
+            obj.get("guide_pin_id").and_then(Value::as_str),
+        );
 
         let mut pin = Self {
             id,
@@ -547,6 +554,7 @@ impl NavPin {
             route_section_index,
             route_section_total,
             route_section_name,
+            guide_pin_id,
         };
         pin.normalize();
         Some(pin)
@@ -1272,6 +1280,7 @@ enum HistoryAction {
     Collected,
     Skip,
     Blacklist,
+    PassedWaypoint,
 }
 
 impl HistoryAction {
@@ -1280,6 +1289,7 @@ impl HistoryAction {
             Self::Collected => "collected",
             Self::Skip => "skip",
             Self::Blacklist => "blacklist",
+            Self::PassedWaypoint => "passed_waypoint",
         }
     }
 }
@@ -1909,6 +1919,9 @@ impl NavigationController {
                     if incoming.label_id.is_none() {
                         incoming.label_id = old.label_id;
                     }
+                    if incoming.guide_pin_id.is_none() {
+                        incoming.guide_pin_id = old.guide_pin_id.clone();
+                    }
                 }
                 continue;
             }
@@ -2099,6 +2112,9 @@ impl NavigationController {
             if pin.parent_label_id.is_none() {
                 pin.parent_label_id = existing.parent_label_id;
             }
+            if pin.guide_pin_id.is_none() {
+                pin.guide_pin_id = existing.guide_pin_id.clone();
+            }
             self.pins_by_id.insert(pid.clone(), pin.clone());
         } else {
             if self.pins_by_id.len() >= MAX_NAV_PINS {
@@ -2238,6 +2254,56 @@ impl NavigationController {
             return true;
         }
         false
+    }
+
+    /// Resets local progress for a single section (`section_idx`, or active section when `None`),
+    /// preserving collected stops and passed waypoints in all other sections.
+    pub fn reset_route_section_progress(&mut self, section_idx: Option<usize>) -> Option<usize> {
+        let (target_idx, target_stop_ids, other_stop_ids) = {
+            let doc = self.active_route.as_ref()?;
+            let sec_len = doc.sections.len();
+            if sec_len == 0 {
+                return None;
+            }
+            let target_idx = section_idx.unwrap_or(self.active_section_idx.min(sec_len - 1));
+            if target_idx >= sec_len {
+                return None;
+            }
+            let other_ids: HashSet<String> = doc
+                .sections
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != target_idx)
+                .flat_map(|(_, sec)| sec.stops.iter().map(|s| s.id.clone()))
+                .collect();
+            let target_ids: Vec<String> = doc.sections[target_idx]
+                .stops
+                .iter()
+                .map(|s| s.id.clone())
+                .collect();
+            (target_idx, target_ids, other_ids)
+        };
+
+        for id in &target_stop_ids {
+            if !other_stop_ids.contains(id) {
+                self.collected_ids.remove(id);
+                self.clear_collected_tracking(id);
+                self.skipped_ids.remove(id);
+            }
+        }
+        self.passed_waypoint_ids
+            .retain(|(s_idx, _)| *s_idx != target_idx);
+
+        if target_idx == self.active_section_idx {
+            self.clear_target_lock();
+            self.auto_detour_pin_id = None;
+            self.auto_detour_dismissed.clear();
+            self.detour_cycle_order = None;
+            self.manual_section_anchor = None;
+            self.manual_section_pending_anchor = false;
+            self.install_active_route_section(target_idx);
+        }
+        Some(target_idx)
     }
 
     pub fn is_route_stop_done_in_section(&self, section_idx: usize, pid: &str) -> bool {
@@ -2444,15 +2510,58 @@ impl NavigationController {
                 .sections
                 .iter()
                 .position(|sec| {
-                    sec.stops
-                        .iter()
-                        .any(|s| s.kind == RouteStopKind::Collectible && !excluded.contains(&s.id))
+                    !sec.disabled
+                        && sec
+                            .stops
+                            .iter()
+                            .any(|s| s.kind == RouteStopKind::Collectible && !excluded.contains(&s.id))
                 })
+                .or_else(|| doc.sections.iter().position(|sec| !sec.disabled))
                 .unwrap_or(0),
         };
         self.active_route = Some(doc);
         self.install_active_route_section(chosen_idx);
         Some(chosen_idx)
+    }
+
+    pub fn set_route_sections_enabled(
+        &mut self,
+        disabled_indices: &HashSet<usize>,
+    ) -> Result<bool, String> {
+        let Some(ref doc) = self.active_route else {
+            return Err("No active route".to_owned());
+        };
+        if doc.sections.is_empty() {
+            return Err("No active route".to_owned());
+        }
+        let sec_len = doc.sections.len();
+        let enabled_count = (0..sec_len)
+            .filter(|i| !disabled_indices.contains(i))
+            .count();
+        if enabled_count == 0 {
+            return Err("At least one route section must remain enabled".to_owned());
+        }
+        let mut changed = false;
+        let cur = self.active_section_idx.min(sec_len - 1);
+        let mut next_enabled_if_disabled: Option<usize> = None;
+        if let Some(ref mut doc_mut) = self.active_route {
+            for (i, sec) in doc_mut.sections.iter_mut().enumerate() {
+                let dis = disabled_indices.contains(&i);
+                if sec.disabled != dis {
+                    sec.disabled = dis;
+                    changed = true;
+                }
+            }
+            if doc_mut.sections[cur].disabled {
+                next_enabled_if_disabled = (1..sec_len)
+                    .map(|off| (cur + off) % sec_len)
+                    .find(|&i| !doc_mut.sections[i].disabled);
+            }
+        }
+        if let Some(next_idx) = next_enabled_if_disabled {
+            self.select_route_section(next_idx);
+        }
+        Ok(changed)
     }
 
     pub fn select_route_section(&mut self, section_idx: usize) -> bool {
@@ -2484,27 +2593,45 @@ impl NavigationController {
     }
 
     pub fn step_route_section(&mut self, delta: isize) -> RouteSectionStepResult {
-        let (section_total, cur_idx, single_name) = {
+        let (section_total, enabled, cur_idx) = {
             let Some(doc) = self.active_route.as_ref() else {
                 return RouteSectionStepResult::NoRoute;
             };
             if doc.sections.is_empty() {
                 return RouteSectionStepResult::NoRoute;
             }
-            if doc.sections.len() == 1 {
+            let enabled: Vec<usize> = doc
+                .sections
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (!s.disabled).then_some(i))
+                .collect();
+            let cur = self.active_section_idx.min(doc.sections.len() - 1);
+            if enabled.len() <= 1 {
+                let single_idx = enabled.first().copied().unwrap_or(cur);
                 return RouteSectionStepResult::SingleSection {
-                    section_index: 0,
-                    section_name: doc.sections[0].name.clone(),
+                    section_index: single_idx,
+                    section_name: doc.sections[single_idx].name.clone(),
                 };
             }
-            (
-                doc.sections.len(),
-                self.active_section_idx.min(doc.sections.len() - 1),
-                String::new(),
-            )
+            (doc.sections.len(), enabled, cur)
         };
-        let _ = single_name;
-        let next_idx = ((cur_idx as isize) + delta).rem_euclid(section_total as isize) as usize;
+        let next_idx = if let Some(pos) = enabled.iter().position(|&i| i == cur_idx) {
+            let next_pos = ((pos as isize) + delta).rem_euclid(enabled.len() as isize) as usize;
+            enabled[next_pos]
+        } else if delta >= 0 {
+            enabled
+                .iter()
+                .copied()
+                .find(|&i| i > cur_idx)
+                .unwrap_or(enabled[0])
+        } else {
+            enabled
+                .iter()
+                .copied()
+                .rfind(|&i| i < cur_idx)
+                .unwrap_or(*enabled.last().unwrap_or(&enabled[0]))
+        };
         let had_lock = self.target_lock_pin.is_some();
         self.select_route_section(next_idx);
         let lock_cleared = had_lock && self.target_lock_pin.is_none();
@@ -2577,6 +2704,7 @@ impl NavigationController {
                 route_section_index: Some(sec_idx),
                 route_section_total: Some(total_secs),
                 route_section_name: Some(sec.name.clone()),
+                guide_pin_id: s.guide_pin_id.clone(),
                 ..Default::default()
             };
             pin.normalize();
@@ -2595,6 +2723,9 @@ impl NavigationController {
                 }
                 if pin.category.is_empty() {
                     pin.category = existing.category.clone();
+                }
+                if pin.guide_pin_id.is_none() {
+                    pin.guide_pin_id = existing.guide_pin_id.clone();
                 }
             }
             let pid = pin.id.clone();
@@ -2615,6 +2746,104 @@ impl NavigationController {
         }
         self.user_locked_id = None;
         self.install_route_queue(queue_ids);
+    }
+
+    /// Attaches resolved numeric HoYoLAB `guide_pin_id`s onto active route stops and cached pins
+    /// without mutating `stop.id` or overwriting existing IDs.
+    pub fn update_route_guide_pins(&mut self, updates: &HashMap<String, String>) -> usize {
+        if updates.is_empty() {
+            return 0;
+        }
+        let mut clean_updates: HashMap<&str, String> = HashMap::new();
+        for (sid, raw_gid) in updates {
+            if let Some(gid) = crate::route_doc::sanitize_guide_pin_id(Some(raw_gid)) {
+                clean_updates.insert(sid.as_str(), gid);
+            }
+        }
+        if clean_updates.is_empty() {
+            return 0;
+        }
+
+        let mut updated_ids: HashSet<String> = HashSet::new();
+        if let Some(ref mut doc) = self.active_route {
+            for sec in &mut doc.sections {
+                for stop in &mut sec.stops {
+                    if stop.guide_pin_id.is_none()
+                        && let Some(gid) = clean_updates.get(stop.id.as_str())
+                    {
+                        stop.guide_pin_id = Some(gid.clone());
+                        updated_ids.insert(stop.id.clone());
+                    }
+                }
+            }
+        }
+        for (&sid, gid) in &clean_updates {
+            if let Some(pin) = self.pins_by_id.get_mut(sid)
+                && pin.guide_pin_id.is_none()
+            {
+                pin.guide_pin_id = Some(gid.clone());
+                updated_ids.insert(sid.to_owned());
+            }
+        }
+        if let Some(ref mut locked) = self.target_lock_pin
+            && locked.guide_pin_id.is_none()
+            && let Some(gid) = clean_updates.get(locked.id.as_str())
+        {
+            locked.guide_pin_id = Some(gid.clone());
+            updated_ids.insert(locked.id.clone());
+        }
+        updated_ids.len()
+    }
+
+    /// Returns nearby non-route `appsample:*` pins compatible with `pin`'s map and floor,
+    /// sorted by `(same_layer_rank, distance)`.
+    pub fn nearby_appsample_candidates(
+        &self,
+        pin: &NavPin,
+        max_radius_m: f64,
+    ) -> Vec<(String, String, String)> {
+        if !max_radius_m.is_finite() || max_radius_m <= 0.0 {
+            return Vec::new();
+        }
+        let mut matches: Vec<(u8, f64, &NavPin)> = self
+            .pins_by_id
+            .values()
+            .filter(|cand| {
+                if cand.stop_kind.is_some()
+                    || !cand.id.starts_with("appsample:")
+                    || cand.map_id != pin.map_id
+                {
+                    return false;
+                }
+                if let (Some(pf), Some(cf)) = (pin.floor_id.as_deref(), cand.floor_id.as_deref())
+                    && pf != cf
+                {
+                    return false;
+                }
+                let dist = (cand.lat - pin.lat).hypot(cand.lng - pin.lng);
+                dist.is_finite() && dist <= max_radius_m
+            })
+            .map(|cand| {
+                let same_layer_rank = if cand.is_underground == pin.is_underground {
+                    0u8
+                } else {
+                    1u8
+                };
+                let dist = (cand.lat - pin.lat).hypot(cand.lng - pin.lng);
+                (same_layer_rank, dist, cand)
+            })
+            .collect();
+        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        matches
+            .into_iter()
+            .map(|(_, _, cand)| {
+                (
+                    cand.id.clone(),
+                    cand.description.clone(),
+                    cand.image_url.clone(),
+                )
+            })
+            .collect()
     }
 
     /// Evaluates continuous minimap coordinates against the active RouteDocument:
@@ -2676,7 +2905,7 @@ impl NavigationController {
         let best_other_sec = {
             let mut best: Option<(usize, f64)> = None;
             for (idx, sec) in doc.sections.iter().enumerate() {
-                if idx == cur_idx {
+                if idx == cur_idx || sec.disabled {
                     continue;
                 }
                 let has_uncollected = sec.stops.iter().any(|s| {
@@ -2861,6 +3090,9 @@ impl NavigationController {
         for offset in 1..total {
             let cand_idx = (cur_idx + offset) % total;
             let cand_sec = &doc.sections[cand_idx];
+            if cand_sec.disabled {
+                continue;
+            }
             if cand_sec
                 .stops
                 .iter()
@@ -2904,12 +3136,42 @@ impl NavigationController {
         }
     }
 
+    fn section_overview_points(sec: &crate::route_doc::RouteSection) -> Vec<[f64; 2]> {
+        const MAX_OVERVIEW_PTS: usize = 64;
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        let mut push_unique = |lat: f64, lng: f64| {
+            if !lat.is_finite() || !lng.is_finite() {
+                return;
+            }
+            if let Some(last) = pts.last()
+                && (lat - last[0]).hypot(lng - last[1]) < 1.0
+            {
+                return;
+            }
+            pts.push([lat, lng]);
+        };
+        if let Some(ref anchor) = sec.anchor_teleport {
+            push_unique(anchor.lat, anchor.lng);
+        }
+        for s in &sec.stops {
+            push_unique(s.lat, s.lng);
+        }
+        if pts.len() <= MAX_OVERVIEW_PTS {
+            return pts;
+        }
+        let last_idx = pts.len() - 1;
+        (0..MAX_OVERVIEW_PTS)
+            .map(|i| pts[i * last_idx / (MAX_OVERVIEW_PTS - 1)])
+            .collect()
+    }
+
     pub fn route_status_json(&self) -> Value {
         let Some(doc) = self.active_route.as_ref() else {
             return json!({ "active": false });
         };
         let sec_idx = self.active_section_idx.min(doc.sections.len().saturating_sub(1));
         let excluded = self.excluded_ids();
+        let enabled_section_count = doc.sections.iter().filter(|s| !s.disabled).count();
         let mut route_done = 0usize;
         let mut route_total = 0usize;
         let sections_summary: Vec<Value> = doc
@@ -2923,15 +3185,21 @@ impl NavigationController {
                     .iter()
                     .filter(|s| s.kind == RouteStopKind::Collectible && excluded.contains(&s.id))
                     .count();
-                route_done += sec_done;
-                route_total += sec_total;
+                if !sec.disabled || enabled_section_count == 0 {
+                    route_done += sec_done;
+                    route_total += sec_total;
+                }
                 json!({
                     "index": i,
                     "name": sec.name,
                     "color": sec.color,
                     "done": sec_done,
                     "total": sec_total,
+                    "enabled": !sec.disabled,
+                    "area_id": sec.area_id,
+                    "area_name": sec.area_name,
                     "anchor_teleport": sec.anchor_teleport,
+                    "points": Self::section_overview_points(sec),
                 })
             })
             .collect();
@@ -2994,7 +3262,10 @@ impl NavigationController {
             "share_url": doc.source.share_url,
             "active_section": sec_idx,
             "section_count": doc.sections.len(),
+            "enabled_section_count": enabled_section_count,
             "section_name": cur_sec.map(|s| s.name.as_str()).unwrap_or(""),
+            "section_area_id": cur_sec.and_then(|s| s.area_id),
+            "section_area_name": cur_sec.and_then(|s| s.area_name.as_deref()),
             "section_color": cur_sec.map(|s| s.color.as_str()).unwrap_or("#38bdf8"),
             "section_done": section_done,
             "section_total": section_total,
@@ -3015,16 +3286,72 @@ impl NavigationController {
         self.active_route.is_some() || self.route_queue.as_ref().is_some_and(|q| !q.is_empty())
     }
 
+    fn is_route_nav_only_pin(&self, pid: &str) -> bool {
+        self.pins_by_id
+            .get(pid)
+            .is_some_and(|p| matches!(p.stop_kind.as_deref(), Some("waypoint" | "teleport")))
+    }
+
+    pub fn upcoming_collectible_for_nav_only_stop(&self, stop_id: &str) -> Option<NavPin> {
+        if !self.is_route_nav_only_pin(stop_id) {
+            return None;
+        }
+        let has_authored_guide = if let Some(stop) = self
+            .active_route
+            .as_ref()
+            .and_then(|doc| doc.sections.get(self.active_section_idx))
+            .and_then(|sec| sec.stops.iter().find(|s| s.id == stop_id))
+        {
+            !stop.img_url.trim().is_empty()
+                || !stop.note.trim().is_empty()
+                || stop.guide_pin_id.is_some()
+        } else {
+            self.pins_by_id.get(stop_id).is_some_and(|p| {
+                !p.image_url.is_empty() || !p.description.is_empty() || p.guide_pin_id.is_some()
+            })
+        };
+        if has_authored_guide {
+            return None;
+        }
+        let rq = self.route_queue.as_ref()?;
+        let cur_idx = rq.iter().position(|id| id == stop_id)?;
+        ((cur_idx + 1)..rq.len()).chain(0..cur_idx).find_map(|idx| {
+            let pid = &rq[idx];
+            (!self.is_route_stop_done(pid) && !self.is_route_nav_only_pin(pid))
+                .then(|| self.pins_by_id.get(pid).cloned())
+                .flatten()
+        })
+    }
+
     pub fn route_progress(&self) -> Option<(usize, usize)> {
         let rq = self.route_queue.as_ref()?;
         if rq.is_empty() {
             return None;
         }
-        let total = rq.len();
-        if self.route_index >= total {
-            Some((total, total))
+        let collectible_indices: Vec<usize> = rq
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, pid)| (!self.is_route_nav_only_pin(pid)).then_some(idx))
+            .collect();
+        if collectible_indices.is_empty() {
+            let total = rq.len();
+            return if self.route_index >= total {
+                Some((total, total))
+            } else {
+                Some((self.route_index + 1, total))
+            };
+        }
+        let total_c = collectible_indices.len();
+        if self.route_index >= rq.len() {
+            return Some((total_c, total_c));
+        }
+        if let Some(pos) = collectible_indices
+            .iter()
+            .position(|&idx| idx >= self.route_index)
+        {
+            Some((pos + 1, total_c))
         } else {
-            Some((self.route_index + 1, total))
+            Some((total_c, total_c))
         }
     }
 
@@ -3113,8 +3440,16 @@ impl NavigationController {
         if rq.is_empty() {
             return None;
         }
-        let start = self.route_index;
+        let start = self.route_index.min(rq.len());
         for (idx, pid) in rq.iter().enumerate().skip(start) {
+            if !self.is_route_stop_done(pid)
+                && let Some(pin) = self.pins_by_id.get(pid)
+            {
+                self.route_index = idx;
+                return Some(pin.clone());
+            }
+        }
+        for (idx, pid) in rq.iter().enumerate().take(start) {
             if !self.is_route_stop_done(pid)
                 && let Some(pin) = self.pins_by_id.get(pid)
             {
@@ -3413,37 +3748,38 @@ impl NavigationController {
             if total == 0 {
                 return None;
             }
-            if offset > 0 {
-                for (idx, pid) in rq.iter().enumerate().skip(self.route_index + 1) {
-                    if !self.is_route_stop_done(pid) && self.pins_by_id.contains_key(pid) {
-                        let pid_owned = pid.clone();
-                        self.route_index = idx;
-                        if let Some(ref active) = self.active_space {
-                            self.selected_by_space
-                                .insert(active.clone(), pid_owned.clone());
-                        }
-                        return Some(pid_owned);
-                    }
-                }
+            if offset == 0 {
                 return self.current_target().map(|p| p.id.clone());
             }
-            if offset < 0 {
-                if self.route_index > 0 {
-                    let top = (self.route_index - 1).min(total - 1);
-                    for idx in (0..=top).rev() {
-                        let pid = &rq[idx];
-                        if !self.is_route_stop_done(pid) && self.pins_by_id.contains_key(pid) {
-                            let pid_owned = pid.clone();
-                            self.route_index = idx;
-                            if let Some(ref active) = self.active_space {
-                                self.selected_by_space
-                                    .insert(active.clone(), pid_owned.clone());
-                            }
-                            return Some(pid_owned);
-                        }
-                    }
+            let cur_idx = self.route_index.min(total - 1);
+            let has_undone_collectible = rq.iter().any(|pid| {
+                !self.is_route_stop_done(pid)
+                    && self.pins_by_id.contains_key(pid)
+                    && !self.is_route_nav_only_pin(pid)
+            });
+            let is_pickable = |pid: &str| -> bool {
+                !self.is_route_stop_done(pid)
+                    && self.pins_by_id.contains_key(pid)
+                    && (!has_undone_collectible || !self.is_route_nav_only_pin(pid))
+            };
+            let picked = if offset > 0 {
+                ((cur_idx + 1)..total)
+                    .chain(0..=cur_idx)
+                    .find(|&idx| is_pickable(&rq[idx]))
+            } else {
+                (0..cur_idx)
+                    .rev()
+                    .chain((cur_idx..total).rev())
+                    .find(|&idx| is_pickable(&rq[idx]))
+            };
+            if let Some(idx) = picked {
+                let pid_owned = rq[idx].clone();
+                self.route_index = idx;
+                if let Some(ref active) = self.active_space {
+                    self.selected_by_space
+                        .insert(active.clone(), pid_owned.clone());
                 }
-                return self.current_target().map(|p| p.id.clone());
+                return Some(pid_owned);
             }
             return self.current_target().map(|p| p.id.clone());
         }
@@ -4076,6 +4412,43 @@ impl NavigationController {
         next_id.and_then(|id| self.pins_by_id.get(&id))
     }
 
+    /// Locally passes a nav-only route stop (`waypoint` or `teleport`) via `passed_waypoint_ids`
+    /// without marking `collected_ids` or sending a web mark event.
+    pub fn pass_route_nav_stop(&mut self, pin_id: Option<&str>) -> Option<&NavPin> {
+        if !self.selection_ready || self.route_queue.is_none() {
+            return None;
+        }
+        let target = match pin_id {
+            Some(pid) => self.pins_by_id.get(pid)?.clone(),
+            None => self.current_target()?.clone(),
+        };
+        if !matches!(target.stop_kind.as_deref(), Some("waypoint" | "teleport")) {
+            return None;
+        }
+        let space_key = self
+            .active_space
+            .clone()
+            .unwrap_or_else(|| target.space_key());
+        let prev_route_idx = Some(self.route_index);
+        let prev_sec_idx = self.active_route.as_ref().map(|_| self.active_section_idx);
+        let tid = target.id.clone();
+        self.passed_waypoint_ids
+            .insert((self.active_section_idx, tid.clone()));
+        self.push_history_entry(
+            HistoryEntry {
+                action: HistoryAction::PassedWaypoint,
+                pin_id: tid.clone(),
+                space_key: space_key.clone(),
+                prev_override_id: self.pinned_override_id.clone(),
+                prev_route_index: prev_route_idx,
+                prev_section_index: prev_sec_idx,
+            },
+            target,
+        );
+        let next_id = self.advance_after_removal(&tid, &space_key, false);
+        next_id.and_then(|id| self.pins_by_id.get(&id))
+    }
+
     pub fn mark_collected(&mut self, pin_id: Option<&str>) -> Option<&NavPin> {
         if !self.selection_ready {
             return None;
@@ -4261,6 +4634,10 @@ impl NavigationController {
             HistoryAction::Collected => {
                 self.collected_ids.remove(&entry.pin_id);
                 self.clear_collected_tracking(&entry.pin_id);
+            }
+            HistoryAction::PassedWaypoint => {
+                let sec = entry.prev_section_index.unwrap_or(self.active_section_idx);
+                self.passed_waypoint_ids.remove(&(sec, entry.pin_id.clone()));
             }
         }
         if self.active_route.is_some()
@@ -5762,6 +6139,7 @@ mod tests {
                         },
                     ],
                     edges: vec![(0, 1), (1, 2)],
+                    ..Default::default()
                 },
                 RouteSection {
                     index: 1,
@@ -5782,6 +6160,7 @@ mod tests {
                         ..Default::default()
                     }],
                     edges: Vec::new(),
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -5949,6 +6328,7 @@ mod tests {
                         },
                     ],
                     edges: vec![(0, 1)],
+                    ..Default::default()
                 },
                 RouteSection {
                     index: 1,
@@ -5964,6 +6344,7 @@ mod tests {
                         ..Default::default()
                     }],
                     edges: Vec::new(),
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -7200,6 +7581,568 @@ mod tests {
         assert_eq!(
             resolve_localized_pin_name(&custom, Some("タイムトライアル"), "ja"),
             "Rương Phía Bắc"
+        );
+    }
+
+    #[test]
+    fn route_stop_guide_pin_id_preserved_across_set_pins_and_updated_in_place() {
+        let mut nav = NavigationController::new();
+        let doc = crate::route_doc::RouteDocument {
+            title: "Route Guide Preservation".to_owned(),
+            map_id: 2,
+            sections: vec![crate::route_doc::RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    crate::route_doc::RouteStop {
+                        id: "bgi:r1:0".to_owned(),
+                        kind: crate::route_doc::RouteStopKind::Collectible,
+                        lat: 100.0,
+                        lng: 100.0,
+                        guide_pin_id: Some("555111".to_owned()),
+                        ..Default::default()
+                    },
+                    crate::route_doc::RouteStop {
+                        id: "bgi:r1:1".to_owned(),
+                        kind: crate::route_doc::RouteStopKind::Collectible,
+                        lat: 150.0,
+                        lng: 150.0,
+                        floor_id: Some("10".to_owned()),
+                        is_underground: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(nav.load_route_document(doc, Some(0), &[]), Some(0));
+        assert_eq!(
+            nav.get_pin("bgi:r1:0").and_then(|p| p.guide_pin_id.as_deref()),
+            Some("555111")
+        );
+
+        // set_pins replacing overlapping route stop ID and adding nearby AppSample pins preserves guide_pin_id
+        nav.set_pins(
+            vec![
+                NavPin {
+                    id: "bgi:r1:0".to_owned(),
+                    map_id: 2,
+                    lat: 100.0,
+                    lng: 100.0,
+                    ..Default::default()
+                },
+                NavPin {
+                    id: "appsample:same_floor".to_owned(),
+                    map_id: 2,
+                    lat: 155.0,
+                    lng: 150.0,
+                    floor_id: Some("10".to_owned()),
+                    is_underground: true,
+                    description: "Inside cave".to_owned(),
+                    ..Default::default()
+                },
+                NavPin {
+                    id: "appsample:wrong_floor".to_owned(),
+                    map_id: 2,
+                    lat: 151.0,
+                    lng: 150.0,
+                    floor_id: Some("20".to_owned()),
+                    is_underground: true,
+                    ..Default::default()
+                },
+            ],
+            false,
+            None,
+        );
+        assert_eq!(
+            nav.get_pin("bgi:r1:0").and_then(|p| p.guide_pin_id.as_deref()),
+            Some("555111")
+        );
+
+        let mut updates = HashMap::new();
+        updates.insert("bgi:r1:0".to_owned(), "999999".to_owned()); // existing must not be overwritten
+        updates.insert("bgi:r1:1".to_owned(), "666222".to_owned());
+        updates.insert("bgi:bad".to_owned(), "not_numeric".to_owned());
+        assert_eq!(nav.update_route_guide_pins(&updates), 1);
+        assert_eq!(
+            nav.get_pin("bgi:r1:0").and_then(|p| p.guide_pin_id.as_deref()),
+            Some("555111")
+        );
+        assert_eq!(
+            nav.get_pin("bgi:r1:1").and_then(|p| p.guide_pin_id.as_deref()),
+            Some("666222")
+        );
+        assert_eq!(
+            nav.active_route_doc().unwrap().0.sections[0].stops[1]
+                .guide_pin_id
+                .as_deref(),
+            Some("666222")
+        );
+
+        let stop_pin = nav.get_pin("bgi:r1:1").cloned().unwrap();
+        let cands = nav.nearby_appsample_candidates(&stop_pin, 18.0);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].0, "appsample:same_floor");
+    }
+
+    #[test]
+    fn route_section_enable_disable_skips_in_step_snap_and_emits_overview_points() {
+        use crate::route_doc::{RouteSection, RouteStop};
+        let mut nav = NavigationController::new();
+        assert!(nav.set_route_sections_enabled(&HashSet::new()).is_err());
+
+        // Section 1 has 80 stops so overview point downsampling (<= 64) is exercised too.
+        let many_stops: Vec<RouteStop> = (0..80)
+            .map(|i| RouteStop {
+                id: format!("s1_{i}"),
+                kind: RouteStopKind::Collectible,
+                lat: (i as f64) * 5.0,
+                lng: (i as f64) * 3.0,
+                name: format!("Stop {i}"),
+                ..Default::default()
+            })
+            .collect();
+        let doc = RouteDocument {
+            title: "Filterable Route".to_owned(),
+            map_id: 2,
+            sections: vec![
+                RouteSection {
+                    index: 0,
+                    name: "Part 1".to_owned(),
+                    stops: many_stops,
+                    ..Default::default()
+                },
+                RouteSection {
+                    index: 1,
+                    name: "Part 2".to_owned(),
+                    stops: vec![RouteStop {
+                        id: "s2_0".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 500.0,
+                        lng: 500.0,
+                        name: "P2".to_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                RouteSection {
+                    index: 2,
+                    name: "Part 3".to_owned(),
+                    stops: vec![RouteStop {
+                        id: "s3_0".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 1000.0,
+                        lng: 1000.0,
+                        name: "P3".to_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(nav.load_route_document(doc, Some(0), &[]), Some(0));
+
+        // Rejects disabling all 3 sections.
+        let all_dis: HashSet<usize> = [0, 1, 2].into_iter().collect();
+        assert!(nav.set_route_sections_enabled(&all_dis).is_err());
+
+        // Disabling active section 0 and section 1 must switch active section to 2.
+        let dis_01: HashSet<usize> = [0, 1].into_iter().collect();
+        assert!(nav.set_route_sections_enabled(&dis_01).unwrap());
+        assert_eq!(nav.active_route_doc().unwrap().1, 2);
+        assert!(matches!(
+            nav.step_route_section(1),
+            RouteSectionStepResult::SingleSection { section_index: 2, .. }
+        ));
+
+        // Enable 0 & 2 (keep 1 disabled) and verify step_route_section skips index 1.
+        let dis_1: HashSet<usize> = [1].into_iter().collect();
+        assert!(nav.set_route_sections_enabled(&dis_1).unwrap());
+        assert_eq!(nav.active_route_doc().unwrap().1, 2);
+        match nav.step_route_section(1) {
+            RouteSectionStepResult::Switched { section_index, .. } => assert_eq!(section_index, 0),
+            other => panic!("expected Switched to 0, got {other:?}"),
+        }
+        match nav.step_route_section(1) {
+            RouteSectionStepResult::Switched { section_index, .. } => assert_eq!(section_index, 2),
+            other => panic!("expected Switched to 2 skipping 1, got {other:?}"),
+        }
+
+        // route_status_json reports enabled flags, enabled_section_count, bounded points, and enabled totals.
+        let st = nav.route_status_json();
+        assert_eq!(st["section_count"], 3);
+        assert_eq!(st["enabled_section_count"], 2);
+        assert_eq!(st["route_total"], 81); // 80 (sec 0) + 1 (sec 2); sec 1 excluded
+        let summary = st["sections_summary"].as_array().unwrap();
+        assert_eq!(summary[0]["enabled"], true);
+        assert_eq!(summary[1]["enabled"], false);
+        assert_eq!(summary[2]["enabled"], true);
+        let pts0 = summary[0]["points"].as_array().unwrap();
+        assert_eq!(pts0.len(), 64);
+        assert_eq!(pts0.first().unwrap()[0], 0.0);
+        assert_eq!(pts0.last().unwrap()[0], 79.0 * 5.0);
+    }
+
+    #[test]
+    fn reset_route_section_progress_only_clears_target_section_and_preserves_others() {
+        use crate::route_doc::{RouteSection, RouteStop};
+
+        let mut empty_nav = NavigationController::new();
+        assert_eq!(empty_nav.reset_route_section_progress(None), None);
+
+        let doc = RouteDocument {
+            title: "Two-Section Shared TP".to_owned(),
+            map_id: 2,
+            sections: vec![
+                RouteSection {
+                    index: 0,
+                    name: "Liyue Sec 1".to_owned(),
+                    area_id: Some(2),
+                    area_name: Some("Liyue".to_owned()),
+                    stops: vec![
+                        RouteStop {
+                            id: "1748".to_owned(),
+                            kind: RouteStopKind::Teleport,
+                            lat: 1263.0,
+                            lng: -1473.0,
+                            name: "TP 1748".to_owned(),
+                            ..Default::default()
+                        },
+                        RouteStop {
+                            id: "bgi:s0:c1".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: 1265.0,
+                            lng: -1520.0,
+                            name: "S0 Stop 1".to_owned(),
+                            ..Default::default()
+                        },
+                    ],
+                    edges: vec![(0, 1)],
+                    ..Default::default()
+                },
+                RouteSection {
+                    index: 1,
+                    name: "Natlan Sec 2".to_owned(),
+                    area_id: Some(11),
+                    area_name: Some("Natlan".to_owned()),
+                    stops: vec![
+                        RouteStop {
+                            id: "1748".to_owned(),
+                            kind: RouteStopKind::Teleport,
+                            lat: 1263.0,
+                            lng: -1473.0,
+                            name: "TP 1748".to_owned(),
+                            ..Default::default()
+                        },
+                        RouteStop {
+                            id: "bgi:s1:wp1".to_owned(),
+                            kind: RouteStopKind::Waypoint,
+                            lat: -800.0,
+                            lng: -4500.0,
+                            name: "S1 WP".to_owned(),
+                            ..Default::default()
+                        },
+                        RouteStop {
+                            id: "bgi:s1:c1".to_owned(),
+                            kind: RouteStopKind::Collectible,
+                            lat: -810.0,
+                            lng: -4510.0,
+                            name: "S1 Stop 1".to_owned(),
+                            ..Default::default()
+                        },
+                    ],
+                    edges: vec![(0, 1), (1, 2)],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut nav = NavigationController::new();
+        assert_eq!(nav.load_route_document(doc, Some(0), &[]), Some(0));
+
+        // Verify area_id/area_name are emitted on status and sections_summary
+        let st0 = nav.route_status_json();
+        assert_eq!(st0["section_area_id"], 2);
+        assert_eq!(st0["section_area_name"], "Liyue");
+        assert_eq!(st0["sections_summary"][0]["area_id"], 2);
+        assert_eq!(st0["sections_summary"][1]["area_id"], 11);
+        assert_eq!(st0["sections_summary"][1]["area_name"], "Natlan");
+
+        // Pass TP 1748 & collect S0 stop
+        let _ = nav.advance_route_on_position(2, 1263.0, -1473.0);
+        nav.mark_collected(Some("bgi:s0:c1"));
+
+        // Switch to section 1, pass TP 1748 & WP, collect S1 stop, lock side pin
+        assert!(nav.select_route_section(1));
+        let st1 = nav.route_status_json();
+        assert_eq!(st1["section_area_id"], 11);
+        assert_eq!(st1["section_area_name"], "Natlan");
+        let _ = nav.advance_route_on_position(2, 1263.0, -1473.0);
+        let _ = nav.advance_route_on_position(2, -800.0, -4500.0);
+        nav.mark_collected(Some("bgi:s1:c1"));
+        nav.lock_target_pin(make_pin("side_lock", "Side Lock", 15.0, 15.0));
+
+        // Out-of-bounds index returns None
+        assert_eq!(nav.reset_route_section_progress(Some(9)), None);
+
+        // Reset active section 1 via None
+        assert_eq!(nav.reset_route_section_progress(None), Some(1));
+        assert_eq!(nav.active_route_doc().map(|(_, idx)| idx), Some(1));
+        assert!(nav.locked_target_pin().is_none());
+        assert!(!nav.collected_ids().contains("bgi:s1:c1"));
+        assert!(!nav.is_route_stop_done_in_section(1, "1748"));
+        assert!(!nav.is_route_stop_done_in_section(1, "bgi:s1:wp1"));
+        // Section 0 remains completely intact including shared TP 1748!
+        assert!(nav.collected_ids().contains("bgi:s0:c1"));
+        assert!(nav.is_route_stop_done_in_section(0, "1748"));
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("1748"));
+
+        // Re-collect S1 stop, then reset non-active S0 while staying on S1
+        nav.mark_collected(Some("bgi:s1:c1"));
+        assert_eq!(nav.reset_route_section_progress(Some(0)), Some(0));
+        assert_eq!(nav.active_route_doc().map(|(_, idx)| idx), Some(1));
+        assert!(!nav.collected_ids().contains("bgi:s0:c1"));
+        assert!(!nav.is_route_stop_done_in_section(0, "1748"));
+        assert!(nav.collected_ids().contains("bgi:s1:c1"));
+    }
+
+    #[test]
+    fn route_alt_e_cycles_only_collectibles_and_wraps_around_and_sync_wraps_on_mark() {
+        use crate::route_doc::{RouteSection, RouteStop};
+        let doc = RouteDocument {
+            title: "Cycle Wrap Test".to_owned(),
+            map_id: 2,
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    RouteStop {
+                        id: "119".to_owned(),
+                        kind: RouteStopKind::Teleport,
+                        lat: 0.0,
+                        lng: 0.0,
+                        name: "TP".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "wp1".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 10.0,
+                        lng: 0.0,
+                        name: "WP 1".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "wp2".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 20.0,
+                        lng: 0.0,
+                        name: "WP 2".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "col1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 30.0,
+                        lng: 0.0,
+                        name: "Col 1".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "wp3".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 40.0,
+                        lng: 0.0,
+                        name: "WP 3".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "col2".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 50.0,
+                        lng: 0.0,
+                        name: "Col 2".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                edges: vec![(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut nav = NavigationController::new();
+        nav.load_route_document(doc, Some(0), &[]);
+
+        // Progress counts only collectibles (1/2 on tp/wp1/wp2/col1; 2/2 on wp3/col2).
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("119"));
+        assert_eq!(nav.route_progress(), Some((1, 2)));
+        assert_eq!(nav.pass_route_nav_stop(None).map(|p| p.id.as_str()), Some("wp1"));
+        assert_eq!(nav.route_progress(), Some((1, 2)));
+
+        // Alt+E skips waypoints/teleports, cycles col1 -> col2 -> col1 (wraps around).
+        assert_eq!(nav.lock_or_cycle_target().map(|p| p.id), Some("col1".to_owned()));
+        assert_eq!(nav.route_progress(), Some((1, 2)));
+        assert_eq!(nav.lock_or_cycle_target().map(|p| p.id), Some("col2".to_owned()));
+        assert_eq!(nav.route_progress(), Some((2, 2)));
+        assert_eq!(nav.lock_or_cycle_target().map(|p| p.id), Some("col1".to_owned()));
+        assert_eq!(nav.route_progress(), Some((1, 2)));
+
+        // Backward wrap: prev_target from col1 jumps back to col2.
+        assert_eq!(nav.prev_target().map(|p| p.id.as_str()), Some("col2"));
+
+        // Marking col2 (at the end of queue) wraps sync_route_index_forward to earlier undone stops.
+        let next_after_end = nav.mark_collected(Some("col2")).map(|p| p.id.clone());
+        assert_eq!(next_after_end.as_deref(), Some("wp1"));
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("wp1"));
+    }
+
+    #[test]
+    fn pass_route_nav_stop_skips_waypoint_without_marking_collected_and_supports_undo() {
+        use crate::route_doc::{RouteSection, RouteStop};
+        let doc = RouteDocument {
+            title: "Pass Waypoint Test".to_owned(),
+            map_id: 2,
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    RouteStop {
+                        id: "wp1".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 10.0,
+                        lng: 0.0,
+                        name: "WP 1".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "col1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 20.0,
+                        lng: 0.0,
+                        name: "Col 1".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                edges: vec![(0, 1)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut nav = NavigationController::new();
+        nav.load_route_document(doc, Some(0), &[]);
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("wp1"));
+
+        let next = nav.pass_route_nav_stop(None).map(|p| p.id.clone());
+        assert_eq!(next.as_deref(), Some("col1"));
+        assert!(!nav.collected_ids().contains("wp1"));
+        assert!(!nav.skipped_ids.contains("wp1"));
+        assert!(!nav.blacklisted_ids.contains("wp1"));
+        assert!(nav.is_route_stop_done_in_section(0, "wp1"));
+
+        // Refuses collectibles.
+        assert!(nav.pass_route_nav_stop(Some("col1")).is_none());
+
+        // Undo restores wp1 as unpassed and moves target back to wp1.
+        assert_eq!(nav.peek_history(), Some(("passed_waypoint", "wp1")));
+        let restored = nav.undo().map(|p| p.id.clone());
+        assert_eq!(restored.as_deref(), Some("wp1"));
+        assert!(!nav.is_route_stop_done_in_section(0, "wp1"));
+        assert_eq!(nav.current_target().map(|p| p.id.as_str()), Some("wp1"));
+    }
+
+    #[test]
+    fn upcoming_collectible_for_nav_only_stop_previews_next_undone_and_preserves_authored_note() {
+        use crate::route_doc::{RouteSection, RouteStop};
+        let doc = RouteDocument {
+            title: "Preview Guide Test".to_owned(),
+            map_id: 2,
+            sections: vec![RouteSection {
+                index: 0,
+                name: "S1".to_owned(),
+                stops: vec![
+                    RouteStop {
+                        id: "119".to_owned(),
+                        kind: RouteStopKind::Teleport,
+                        lat: 0.0,
+                        lng: 0.0,
+                        name: "TP".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "wp_plain".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 10.0,
+                        lng: 0.0,
+                        name: "WP Plain".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "wp_noted".to_owned(),
+                        kind: RouteStopKind::Waypoint,
+                        lat: 15.0,
+                        lng: 0.0,
+                        name: "WP Noted".to_owned(),
+                        note: "Glide from the cliff".to_owned(),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "col1".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 20.0,
+                        lng: 0.0,
+                        name: "Artifact #1".to_owned(),
+                        guide_pin_id: Some("5264".to_owned()),
+                        ..Default::default()
+                    },
+                    RouteStop {
+                        id: "col2".to_owned(),
+                        kind: RouteStopKind::Collectible,
+                        lat: 30.0,
+                        lng: 0.0,
+                        name: "Artifact #2".to_owned(),
+                        guide_pin_id: Some("5282".to_owned()),
+                        ..Default::default()
+                    },
+                ],
+                edges: vec![(0, 1), (1, 2), (2, 3), (3, 4)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut nav = NavigationController::new();
+        nav.load_route_document(doc, Some(0), &[]);
+
+        assert_eq!(
+            nav.upcoming_collectible_for_nav_only_stop("119")
+                .map(|p| p.id),
+            Some("col1".to_owned())
+        );
+        assert_eq!(
+            nav.upcoming_collectible_for_nav_only_stop("wp_plain")
+                .map(|p| p.id),
+            Some("col1".to_owned())
+        );
+        // Authored note on waypoint disables upcoming preview override.
+        assert!(nav.upcoming_collectible_for_nav_only_stop("wp_noted").is_none());
+        // Collectibles do not preview another stop.
+        assert!(nav.upcoming_collectible_for_nav_only_stop("col1").is_none());
+
+        // After col1 is collected, wp_plain previews col2 even if wp_plain's NavPin already held col1's preview.
+        if let Some(pin) = nav.get_pin_mut("wp_plain") {
+            pin.image_url = "https://example.invalid/old_col1.png".to_owned();
+            pin.description = "Old preview".to_owned();
+        }
+        nav.mark_collected(Some("col1"));
+        assert_eq!(
+            nav.upcoming_collectible_for_nav_only_stop("wp_plain")
+                .map(|p| p.id),
+            Some("col2".to_owned())
         );
     }
 }
