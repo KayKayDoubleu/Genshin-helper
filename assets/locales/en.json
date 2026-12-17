@@ -74,6 +74,7 @@
   "hud.flash.web_unmark_failed": "Web map could not unmark it — unmark it manually on HoYoLAB",
   "hud.flash.route_local_login": "Route stop done: {name} (not signed in on web map)",
   "hud.flash.route_local_only": "Route stop done: {name} (tracked in route only)",
+  "hud.flash.local_only_unmarkable": "Marked locally: {name} (web map doesn't save this pin)",
   "hud.flash.route_none": "No active route loaded",
   "hud.flash.route_single_section": "Route only has 1 section: {name}",
   "hud.flash.route_section_switched": "Route {sec}: {name} ({progress})",

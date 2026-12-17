@@ -74,6 +74,7 @@
   "hud.flash.web_unmark_failed": "Webマップ側で標記解除できませんでした — HoYoLAB上で手動解除してください",
   "hud.flash.route_local_login": "ルート地点完了: {name} (Webマップ未ログイン)",
   "hud.flash.route_local_only": "ルート地点完了: {name} (ルート内のみ記録)",
+  "hud.flash.local_only_unmarkable": "ローカル標記: {name} (Webマップ非対応のピン)",
   "hud.flash.route_none": "読み込み済みのルートがありません",
   "hud.flash.route_single_section": "このルートは1区間のみです: {name}",
   "hud.flash.route_section_switched": "ルート {sec}: {name} ({progress})",

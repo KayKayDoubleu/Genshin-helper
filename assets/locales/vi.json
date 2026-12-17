@@ -74,6 +74,7 @@
   "hud.flash.web_unmark_failed": "Web chưa bỏ ghim được — hãy bỏ tay trên HoYoLAB",
   "hud.flash.route_local_login": "Đã xong điểm tuyến: {name} (chưa đăng nhập bản đồ web)",
   "hud.flash.route_local_only": "Đã xong điểm tuyến: {name} (chỉ lưu trong tuyến)",
+  "hud.flash.local_only_unmarkable": "Đã ghim tạm: {name} (bản đồ web không lưu loại này)",
   "hud.flash.route_none": "Chưa có tuyến đường (Route) đang chạy",
   "hud.flash.route_single_section": "Tuyến chỉ có 1 đoạn: {name}",
   "hud.flash.route_section_switched": "Đoạn {sec}: {name} ({progress})",

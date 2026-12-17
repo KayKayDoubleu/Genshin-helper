@@ -139,7 +139,7 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 | **Detour Nearby Pin / Stop Route** | `Alt + V` / `Alt + F7` | Temporarily locks/cycles nearby off-route chests or oculi without losing route progress / clears active route immediately. |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Toggles 60 fps Floating Live Radar (default OFF) / shows or hides Mini-HUD. |
 | **Edit Layout / Switch Window** | `Alt + F3` / `Alt + Q` | Drag/resize Mini-HUD & Radar layout (works even before first sync) / switches focus Game ↔ Map tab. |
-| **Sync Map (`M`) / Bug Report** | `Alt + F11` / `Alt + F12` | Sync Map (`M`) & mark nearest (<60 m) / creates UID-blurred diagnostic `.zip`. |
+| **Sync & Mark (`M`) / Bug Report** | `Alt + F11` / `Alt + F12` | Manual Map (`M`) sync & mark nearest (<60 m); open `M` alone to sync without marking / creates UID-blurred diagnostic `.zip`. |
 
 - **Game keys stay safe:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` share F2 (Co-op), F3 (Wish), F5 (Events), and F6 (Battle Pass) with Genshin, but while the game is in front the app swallows the key, so no menu opens, even while you hold `Shift` to sprint. If another program (NVIDIA / AMD overlay, Discord, Steam, or any app with a global shortcut) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one. Updating keeps the hotkeys you set yourself.
 - **Manual Position & Floor Lock:** **`Shift + Right-Click`** anywhere on the web map (or use the **Set location** toolbar button) to manually snap your character position and optionally lock an underground floor.

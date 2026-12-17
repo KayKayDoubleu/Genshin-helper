@@ -1184,7 +1184,7 @@
         <div class="grid-2">
           <div class="info-box">
             <h3 data-i18n="s3.c1_t">Tự đồng bộ khi mở Map (M)</h3>
-            <p data-i18n="s3.c1_p">Ngay khi bạn mở bản đồ trong game (hoặc bấm <kbd>Alt+F11</kbd>), app khớp điểm dịch chuyển và tên vùng trên mọi tỷ lệ khung hình (16:9, 21:9, 16:10), tự động canh giữa Web Map đúng vùng đang xem.</p>
+            <p data-i18n="s3.c1_p">Ngay khi bạn mở bản đồ <code>M</code> trong game, app khớp điểm dịch chuyển và tên vùng trên mọi tỷ lệ khung hình (16:9, 21:9, 16:10) để chỉ đồng bộ vị trí; khi cần chụp lại thủ công <b>kèm tự đánh dấu ghim gần nhất (&lt;60m)</b>, hãy bấm <kbd>Alt+F11</kbd>.</p>
           </div>
           <div class="info-box">
             <h3 data-i18n="s3.c2_t">Bám Minimap &amp; Góc Camera 360°</h3>
@@ -1435,7 +1435,7 @@
             <tr><td data-i18n="hk.tog_n">Ẩn/Hiện Mini-HUD</td><td><kbd>Alt + X</kbd></td><td><kbd>L3 + LB</kbd></td><td data-i18n="hk.tog_d">Ẩn hoặc hiện lại cụm Mini-HUD (Auto-Target vẫn chạy ngầm)</td></tr>
             <tr><td data-i18n="hk.lay_n">Kéo bố cục HUD</td><td><kbd>Alt + F3</kbd></td><td>—</td><td data-i18n="hk.lay_d">Bật chế độ kéo thả Mini-HUD &amp; Radar (bấm lại để lưu)</td></tr>
             <tr><td data-i18n="hk.sw_n">Đổi Game ↔ Map</td><td><kbd>Alt + Q</kbd></td><td><kbd>R3 + View</kbd></td><td data-i18n="hk.sw_d">Chuyển nhanh cửa sổ giữa Genshin và tab Web Map</td></tr>
-            <tr><td data-i18n="hk.sy_n">Sync Map (M)</td><td><kbd>Alt + F11</kbd></td><td><kbd>L3 + View</kbd></td><td data-i18n="hk.sy_d">Chụp Map (M) thủ công &amp; ghim điểm sát cạnh (&lt;60m)</td></tr>
+            <tr><td data-i18n="hk.sy_n">Sync &amp; Ghim (M)</td><td><kbd>Alt + F11</kbd></td><td><kbd>L3 + View</kbd></td><td data-i18n="hk.sy_d">Chụp Map (M) thủ công &amp; ghim điểm sát cạnh (&lt;60m)</td></tr>
             <tr><td data-i18n="hk.dbg_n">Chụp báo lỗi (.zip)</td><td><kbd>Alt + F12</kbd></td><td>—</td><td data-i18n="hk.dbg_d">Lưu ảnh tự che UID + log sạch để gửi hỗ trợ Discord</td></tr>
           </tbody>
         </table>
@@ -1595,7 +1595,7 @@
         's3.lead': 'Pure read-only Computer Vision on screen pixels — zero game memory access, zero SendInput automation, 100% account safe.',
         's3.fig_cap': 'Real gameplay clip: 360° Minimap tracking → press Alt+F at chest → Web Map checks off automatically (even works on recorded video).',
         's3.c1_t': 'Auto-Sync on Map (M)',
-        's3.c1_p': 'Whenever you open the in-game Map (or press <kbd>Alt+F11</kbd>), the engine matches landmarks and region names across 16:9, 21:9, and 16:10 displays.',
+        's3.c1_p': 'Whenever you open the in-game Map (<code>M</code>), the engine matches landmarks and region names across 16:9, 21:9, and 16:10 displays to sync your position only; press <kbd>Alt+F11</kbd> when you want to manually re-sync <b>and</b> mark the closest markable pin (&lt;60m).',
         's3.c2_t': '360° Minimap & Camera Cone',
         's3.c2_p': 'Continuous SIFT + phase correlation tracks your position and camera facing angle, automatically relocating after teleports on Sub-Maps (Enkanomiya, The Chasm, Sea of Bygone Eras, Ancient Sacred Mountain, etc.) without pressing <code>M</code>, keeps tracking even when the Paimon icon is hidden, and supports Windows 11 HDR 10-bit displays via WGC tonemapping.',
         's4.title': 'Mini-HUD, Photo Guide Cards & Live Radar (60 fps)',
@@ -1685,7 +1685,7 @@
         'hk.tog_n': 'Show/Hide Mini-HUD', 'hk.tog_d': 'Toggles the floating Mini-HUD overlay (Auto-Target stays active)',
         'hk.lay_n': 'Edit HUD Layout', 'hk.lay_d': 'Drag/resize Mini-HUD & Radar (press again to save)',
         'hk.sw_n': 'Switch Game ↔ Map', 'hk.sw_d': 'Toggles focus between Genshin and active map browser',
-        'hk.sy_n': 'Sync Map (M)', 'hk.sy_d': 'Manual Map (M) sync + mark closest pin (<60m)',
+        'hk.sy_n': 'Sync & Mark (M)', 'hk.sy_d': 'Manual Map (M) sync + mark closest pin (<60m)',
         'hk.dbg_n': 'Save Diagnostic (.zip)', 'hk.dbg_d': 'Captures UID-redacted bundle for Discord support',
         's9.title': 'LAN Companion (Mobile Map) & Bug Reporting (Alt+F12 vs Report Button)',
         's9.where': '<span class="where-label">📍 Where to open:</span> <span class="where-step">Popup → Tools → LAN Companion (QR)</span> &amp; <span class="where-step where-step--cta"><kbd>Alt+F12</kbd> In-Game / Footer Report Bug</span>',
@@ -1775,7 +1775,7 @@
         's3.lead': '画面ピクセルだけを読み取る100%受動型コンピュータビジョン — ゲームメモリ読み書きなし・SendInput偽装入力ゼロで安心です。',
         's3.fig_cap': '実機動作例: 360°ミニマップ追従 → 宝箱の前で Alt+F 標記 → Webマップ側も自動チェック (録画動画の再生画面でも認識動作)。',
         's3.c1_t': 'マップ (M) 開放時の自動位置合わせ',
-        's3.c1_p': 'ゲーム内で全体マップ (M) を開く（または <kbd>Alt+F11</kbd>）と、ワープポイントや地名を認識し 16:9 / 21:9 / 16:10 を問わず自動でWebマップを移動します。',
+        's3.c1_p': 'ゲーム内で全体マップ (<code>M</code>) を開くと、ワープポイントや地名を認識し 16:9 / 21:9 / 16:10 を問わず現在地のみをWebマップへ同期します。手動で再同期<b>しつつ最寄りの標記可能なピン (&lt;60m) も標記</b>したいときは <kbd>Alt+F11</kbd> を押してください。',
         's3.c2_t': 'ミニマップ＆360°カメラ視界追従',
         's3.c2_p': 'SIFT＋位相相関で現在地とカメラ向きを連続追跡し、サブマップ（淵下宮・層岩巨淵・往日の海・古の聖山など）へのワープ後も <code>M</code> を押さずに自動再測位。左上パイモンアイコン非表示時や Windows 11 HDR 10-bit (WGCトーンマッピング) にも対応。',
         's4.title': 'ミニHUD・攻略画像カード＆ライブレーダー (60 fps)',
@@ -1865,7 +1865,7 @@
         'hk.tog_n': 'ミニHUD表示切替', 'hk.tog_d': '画面上のミニHUDを一時的に隠す/再表示 (自動ターゲットは継続)',
         'hk.lay_n': 'HUD配置を編集', 'hk.lay_d': 'ミニHUDとレーダーの位置・大きさをドラッグ調整',
         'hk.sw_n': 'ゲーム ↔ マップ切替', 'hk.sw_d': '原神と開いているWebマップのフォーカス切替',
-        'hk.sy_n': 'マップ (M) 同期', 'hk.sy_d': '手動でマップ (M) 同期＆カーソル最寄り標記 (<60m)',
+        'hk.sy_n': '同期＆標記 (M)', 'hk.sy_d': '手動でマップ (M) 同期＆カーソル最寄り標記 (<60m)',
         'hk.dbg_n': '診断バンドル (.zip)', 'hk.dbg_d': 'Discordサポート用のUID保護済み診断データ保存',
         's9.title': 'LANコンパニオン (スマホ連携) ＆ 不具合報告手順 (Alt+F12)',
         's9.where': '<span class="where-label">📍 開き方:</span> <span class="where-step">Popup → ツール → LAN コンパニオン (QR)</span> ＆ <span class="where-step where-step--cta">ゲーム内 <kbd>Alt+F12</kbd> / フッター不具合報告</span>',

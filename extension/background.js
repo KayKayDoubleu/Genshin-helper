@@ -2952,7 +2952,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const existing = typeof cloud.loadFound === 'function' ? await cloud.loadFound(user.uid) : [];
           const nextSet = new Set(Array.from(existing || [], (x) => String(x)));
           const idStrings = ids.map(String);
-          for (const s of idStrings) {
+          let writableIds = idStrings;
+          let skippedUnmarkable = 0;
+          if (!del && appCtx.catalog) {
+            const getMarker = typeof appCtx.catalog.get === 'function'
+              ? (id) => appCtx.catalog.get(id)
+              : (Array.isArray(appCtx.catalog.allMarkers)
+                  ? (id) => appCtx.catalog.allMarkers.find((it) => it && String(it.id) === id)
+                  : (Array.isArray(appCtx.catalog.all)
+                      ? (id) => appCtx.catalog.all.find((it) => it && String(it.id) === id)
+                      : null));
+            const cfg = (appCtx.data && appCtx.data.config) || (appCtx.catalog && appCtx.catalog.config) || {};
+            const minLevel = Number.isFinite(Number(cfg.rules && cfg.rules.progressMinLevel))
+              ? Number(cfg.rules.progressMinLevel)
+              : 5;
+            const canMarkId = (id) => {
+              if (!getMarker) return true;
+              const m = getMarker(id);
+              if (!m || typeof m !== 'object') return false;
+              if (typeof appCtx.progress.canMarkFound === 'function') {
+                try {
+                  return Boolean(appCtx.progress.canMarkFound(m));
+                } catch (e) {}
+              }
+              if (cfg.features && cfg.features.progress === false) return false;
+              const level = Number(m.level);
+              return Number.isFinite(level) && level >= minLevel;
+            };
+            writableIds = idStrings.filter(canMarkId);
+            skippedUnmarkable = idStrings.length - writableIds.length;
+          }
+          if (!del && writableIds.length === 0) {
+            return { ok: true, appliedCount: 0, skippedUnmarkable, totalFound: nextSet.size };
+          }
+          for (const s of writableIds) {
             if (del) nextSet.delete(s);
             else nextSet.add(s);
           }
@@ -2981,9 +3014,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
 
           if (typeof appCtx.progress.applyFound === 'function') {
-            appCtx.progress.applyFound(idStrings, !del);
+            appCtx.progress.applyFound(writableIds, !del);
           }
-          return { ok: true, appliedCount: idStrings.length, totalFound: nextSet.size };
+          return { ok: true, appliedCount: writableIds.length, skippedUnmarkable, totalFound: nextSet.size };
         }
       });
       const payload = results && results[0] && results[0].result;

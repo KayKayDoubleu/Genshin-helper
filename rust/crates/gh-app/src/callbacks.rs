@@ -597,6 +597,8 @@ impl ServerCallbacks for AppServerCallbacks {
                     detail_raw
                 } else if reason == "not_logged_in" {
                     t("hud.flash.route_local_login", &[("name", &display_name)])
+                } else if reason == "unmarkable" {
+                    t("hud.flash.local_only_unmarkable", &[("name", &display_name)])
                 } else {
                     t("hud.flash.route_local_only", &[("name", &display_name)])
                 };
@@ -3328,6 +3330,101 @@ mod tests {
                 .collected_ids
                 .contains("90001"),
             "manually unmarked pin returned in /nearby_pins must be restored"
+        );
+
+        state.nav_hud.close();
+        state.hud_toast.close();
+        state.guide_fetcher.stop();
+        state.audio.close();
+        state.capturer.close();
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn nav_mark_local_only_unmarkable_preserves_collected_and_flashes_info() {
+        let seq = CB_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gh_app_cb_unmarkable_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        std::fs::create_dir_all(&tmp_root).unwrap();
+
+        let state = make_test_state(&tmp_root);
+        let cb = AppServerCallbacks::new(Arc::clone(&state));
+        state
+            .nav_hud
+            .update(Default::default(), None, None, None, None, None, None, 0.0, None, None);
+
+        {
+            let mut nav = state.nav_controller.lock().unwrap();
+            nav.set_pins(
+                vec![gh_core::nav_controller::NavPin {
+                    id: "appsample:17733".to_owned(),
+                    name: "Merchant".to_owned(),
+                    lat: 4888.15,
+                    lng: 2921.65,
+                    map_id: 2,
+                    ..Default::default()
+                }],
+                false,
+                Some((4845.0, 2894.0, 500.0)),
+            );
+            nav.mark_collected(Some("appsample:17733"));
+            assert!(nav.collected_ids.contains("appsample:17733"));
+        }
+
+        let handled = cb
+            .on_action_feedback(&json!({
+                "event_type": "NAV_MARK",
+                "action": "mark",
+                "status": "local_only",
+                "reason": "unmarkable",
+                "pin_id": "appsample:17733",
+                "title": "Merchant",
+                "detail": ""
+            }))
+            .unwrap();
+        assert_eq!(handled, json!(true));
+        let want_msg = t("hud.flash.local_only_unmarkable", &[("name", "Merchant")]);
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < dl {
+            if state.nav_hud.last_render_meta().subtitle == want_msg {
+                break;
+            }
+            let rem = dl.saturating_duration_since(std::time::Instant::now());
+            state.nav_hud.wait_for_render_meta(rem, |m| m.subtitle == want_msg);
+        }
+        assert_eq!(state.nav_hud.last_render_meta().subtitle, want_msg);
+        assert_eq!(
+            state.nav_hud.last_render_meta().palette,
+            gh_hud::nav_hud::HudPalette::Info
+        );
+
+        // Subsequent unmarked /nearby_pins reconciliation must NOT clear local_only unmarkable mark.
+        cb.on_nearby_pins(&json!({
+            "map_id": 2,
+            "filter_changed": false,
+            "lat": 4845.0,
+            "lng": 2894.0,
+            "coverage_radius": 500.0,
+            "pins": [{
+                "id": "appsample:17733",
+                "title": "Merchant",
+                "lat": 4888.15,
+                "lng": 2921.65,
+                "map_id": 2
+            }]
+        }))
+        .unwrap();
+        assert!(
+            state
+                .nav_controller
+                .lock()
+                .unwrap()
+                .collected_ids
+                .contains("appsample:17733"),
+            "local_only unmarkable mark must survive /nearby_pins reconciliation"
         );
 
         state.nav_hud.close();

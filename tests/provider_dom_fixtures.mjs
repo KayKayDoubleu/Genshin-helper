@@ -543,8 +543,12 @@ function buildAppSampleHtml(fixture) {
         config: {
           maps: { teyvat: { id: 2 } },
           markerImageUrl: fx.imageUrlTemplate,
-          rules: { imageMinLevel: fx.imageMinLevel, commentMinLevel: fx.commentMinLevel },
-          features: { comments: true }
+          rules: {
+            imageMinLevel: fx.imageMinLevel,
+            commentMinLevel: fx.commentMinLevel,
+            progressMinLevel: fx.progressMinLevel ?? 5
+          },
+          features: { comments: true, progress: true }
         }
       };
 
@@ -638,6 +642,11 @@ function buildAppSampleHtml(fixture) {
       };
 
       const progress = {
+        canMarkFound: (m) => Boolean(
+          catalog.config.features.progress &&
+          m &&
+          Number(m.level) >= catalog.config.rules.progressMinLevel
+        ),
         toggleFound: async (id) => {
           if (state.found.has(id)) state.found.delete(id);
           else state.found.add(id);
@@ -656,7 +665,7 @@ function buildAppSampleHtml(fixture) {
         catalog,
         progress,
         userMarkers,
-        data: { mapKey: fx.storeState.mapKey, messages: fx.messages },
+        data: { mapKey: fx.storeState.mapKey, messages: fx.messages, config: catalog.config },
         mapSync
       };
       container['__reactFiber$fixture'] = {
@@ -2559,6 +2568,182 @@ async function main() {
       };
     })()`);
     record('appsample_native_farming_route_sync', asNativeRouteRes.ok, JSON.stringify(asNativeRouteRes));
+
+    // (h8) AppSample unmarkable-pin guard (canMarkFound / progressMinLevel) + SYNC_AND_MARK feedback/toast
+    const asUnmarkableRes = await page.eval(`(async () => {
+      const h = window.__ghFixtureHandles;
+      const CT = window.GHCoordTransform;
+      const tf = CT.getTransform('appsample', 2);
+      const tid = window.__GH_BRIDGE__.tabId;
+      const st0 = h.store.getState();
+      const origUser = st0.user;
+      const origTypes = [...st0.types];
+      const origFound = new Set(st0.found);
+      const origCanMark = h.progress.canMarkFound;
+
+      let pinsOk = false;
+      let syncMerchantOk = false;
+      let syncMarkableOk = false;
+      let navMarkUnmarkableOk = false;
+      let navUnmarkStuckOk = false;
+      let fallbackOk = false;
+
+      try {
+        // Ensure clean found set and signed-in user
+        h.store.setState({ user: { uid: 'u_guard' }, found: new Set(), types: ['o171', 'o185', 'o5'] });
+
+        // 1. collectVisiblePins tags markable accurately while keeping unmarkable pins navigable
+        const pins = window.__GH_BRIDGE__.queryNearbyUncollectedPins();
+        const pMerchant = pins.find((p) => p.id === 'appsample:17733');
+        const pGanoderma = pins.find((p) => p.id === 'appsample:15130');
+        const pAnemoculus = pins.find((p) => p.id === 'appsample:301');
+        pinsOk = Boolean(
+          pMerchant && pMerchant.markable === false &&
+          pGanoderma && pGanoderma.markable === false &&
+          pAnemoculus && pAnemoculus.markable === true
+        );
+
+        // 2. Signed-in SYNC_AND_MARK centered on Merchant 17733 -> skips cloud write & emits no_nearby
+        h.store.setState({ types: ['o171'] });
+        const canon17733 = CT.leafletToCanonical(tf, -0.22025, 0.58435);
+        window.__ghSendServerEvent({
+          type: 'SYNC_AND_MARK',
+          map_id: 2,
+          lat: canon17733.lat,
+          lng: canon17733.lng,
+          target_provider: 'appsample',
+          owner_tab_id: tid,
+          _seq: 420
+        });
+        await waitUntil(
+          () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 420) &&
+            Boolean(document.getElementById('gh-mini-toast')?.classList.contains('is-visible')),
+          { label: 'AppSample SYNC_AND_MARK skips unmarkable Merchant seq=420' }
+        );
+        const fb420 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 420)?.body || null;
+        syncMerchantOk = Boolean(
+          !h.store.getState().found.has('17733') &&
+          fb420 && fb420.event_type === 'SYNC_AND_MARK' && fb420.status === 'no_nearby' &&
+          document.getElementById('gh-mini-toast')?.classList.contains('is-visible')
+        );
+
+        // 3. Signed-in SYNC_AND_MARK near Anemoculus 301 -> marks 301, emits SYNC_AND_MARK marked, shows pin name toast
+        h.store.setState({ types: ['o5'] });
+        const canon301 = CT.leafletToCanonical(tf, 0.24676, 0.43245);
+        window.__ghSendServerEvent({
+          type: 'SYNC_AND_MARK',
+          map_id: 2,
+          lat: canon301.lat,
+          lng: canon301.lng,
+          target_provider: 'appsample',
+          owner_tab_id: tid,
+          _seq: 421
+        });
+        await waitUntil(
+          () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 421),
+          { label: 'AppSample SYNC_AND_MARK marks Anemoculus seq=421' }
+        );
+        const fb421 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 421)?.body || null;
+        const toast421 = document.getElementById('gh-mini-toast')?.textContent || '';
+        syncMarkableOk = Boolean(
+          h.store.getState().found.has('301') &&
+          fb421 && fb421.event_type === 'SYNC_AND_MARK' && fb421.status === 'marked' && fb421.pin_id === 'appsample:301' &&
+          toast421.includes('Anemoculus')
+        );
+
+        // 4. Signed-in NAV_MARK_PIN (action=mark) on Merchant 17733 -> refuses cloud write & emits local_only unmarkable
+        window.__ghSendServerEvent({
+          type: 'NAV_MARK_PIN',
+          pin_id: 'appsample:17733',
+          action: 'mark',
+          is_route_stop: false,
+          name: 'Merchant',
+          target_provider: 'appsample',
+          owner_tab_id: tid,
+          _seq: 422
+        });
+        await waitUntil(
+          () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 422),
+          { label: 'AppSample NAV_MARK_PIN unmarkable seq=422' }
+        );
+        const fb422 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 422)?.body || null;
+        navMarkUnmarkableOk = Boolean(
+          !h.store.getState().found.has('17733') &&
+          fb422 && fb422.event_type === 'NAV_MARK' && fb422.status === 'local_only' &&
+          fb422.reason === 'unmarkable' && fb422.pin_id === 'appsample:17733'
+        );
+
+        // 5. Signed-in NAV_MARK_PIN (action=unmark) on already-stuck Merchant 17733 -> still allows unmark
+        const stuckSet = new Set(h.store.getState().found);
+        stuckSet.add('17733');
+        h.store.setState({ found: stuckSet });
+        window.__ghSendServerEvent({
+          type: 'NAV_MARK_PIN',
+          pin_id: 'appsample:17733',
+          action: 'unmark',
+          is_route_stop: false,
+          name: 'Merchant',
+          target_provider: 'appsample',
+          owner_tab_id: tid,
+          _seq: 423
+        });
+        await waitUntil(
+          () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 423),
+          { label: 'AppSample NAV_MARK_PIN unmark stuck pin seq=423' }
+        );
+        const fb423 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 423)?.body || null;
+        navUnmarkStuckOk = Boolean(
+          !h.store.getState().found.has('17733') &&
+          fb423 && fb423.event_type === 'NAV_MARK' && fb423.status === 'ok' && fb423.action === 'unmark'
+        );
+
+        // 6. Fallback when progress.canMarkFound is absent -> rules.progressMinLevel still guards level 0/3 vs 5/6
+        delete h.progress.canMarkFound;
+        h.store.setState({ found: new Set(), types: ['o171', 'o185', 'o111', 'o5'] });
+        const fbPins = window.__GH_BRIDGE__.queryNearbyUncollectedPins();
+        const fbMerchant = fbPins.find((p) => p.id === 'appsample:17733');
+        const fbGano = fbPins.find((p) => p.id === 'appsample:15130');
+        const fbBook = fbPins.find((p) => p.id === 'appsample:16514');
+        const fbAnemo = fbPins.find((p) => p.id === 'appsample:301');
+        window.__ghSendServerEvent({
+          type: 'NAV_MARK_PIN',
+          pin_id: 'appsample:15130',
+          action: 'mark',
+          is_route_stop: false,
+          name: 'Sea Ganoderma',
+          target_provider: 'appsample',
+          owner_tab_id: tid,
+          _seq: 424
+        });
+        await waitUntil(
+          () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 424),
+          { label: 'AppSample fallback rules.progressMinLevel seq=424' }
+        );
+        const fb424 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 424)?.body || null;
+        fallbackOk = Boolean(
+          fbMerchant && fbMerchant.markable === false &&
+          fbGano && fbGano.markable === false &&
+          fbBook && fbBook.markable === true &&
+          fbAnemo && fbAnemo.markable === true &&
+          !h.store.getState().found.has('15130') &&
+          fb424 && fb424.status === 'local_only' && fb424.reason === 'unmarkable'
+        );
+
+        return {
+          ok: pinsOk && syncMerchantOk && syncMarkableOk && navMarkUnmarkableOk && navUnmarkStuckOk && fallbackOk,
+          pinsOk,
+          syncMerchantOk,
+          syncMarkableOk,
+          navMarkUnmarkableOk,
+          navUnmarkStuckOk,
+          fallbackOk
+        };
+      } finally {
+        h.progress.canMarkFound = origCanMark;
+        h.store.setState({ user: origUser, types: origTypes, found: origFound });
+      }
+    })()`);
+    record('appsample_unmarkable_guard_and_sync_and_mark_feedback', asUnmarkableRes.ok, JSON.stringify(asUnmarkableRes));
 
     // =========================================================================
     // 2. Kongying v3 Offline Fixture Suite (b, c, e, f, g)

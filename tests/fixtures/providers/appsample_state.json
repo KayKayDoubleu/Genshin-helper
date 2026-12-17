@@ -35,6 +35,7 @@
       "o5": "Anemoculus",
       "o6": "Geoculus",
       "o111": "Book",
+      "o171": "Merchant",
       "o357": "Lumenspar",
       "o791": "Mnemonic Cluster",
       "o833": "Cryoculus"
@@ -44,6 +45,7 @@
   "imageUrlTemplate": "https://game-cdn.appsample.com/gim/item-imgs/{id}.jpg",
   "imageMinLevel": 3,
   "commentMinLevel": 4,
+  "progressMinLevel": 5,
   "markers": [
     {
       "id": "2608",
@@ -220,6 +222,14 @@
       "position": { "x": 0.42691, "y": -0.31293 },
       "img": true,
       "icon": "o185-pin"
+    },
+    {
+      "id": "17733",
+      "type": "o171",
+      "mapId": 2,
+      "level": 0,
+      "position": { "x": 0.58435, "y": -0.22025 },
+      "icon": "o171-pin"
     }
   ]
 }

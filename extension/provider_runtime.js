@@ -543,6 +543,23 @@
     return Number.isFinite(level) && level >= minLevel;
   }
 
+  // Mirrors the AppSample page: progress marking is only available when features.progress is
+  // enabled and marker.level reaches config.rules.progressMinLevel (5 on live AppSample).
+  function appsampleCanMarkFound(ctx, m) {
+    if (!m || typeof m !== 'object') return false;
+    if (ctx && ctx.progress && typeof ctx.progress.canMarkFound === 'function') {
+      try {
+        return Boolean(ctx.progress.canMarkFound(m));
+      } catch (e) {}
+    }
+    const cfg = (ctx && ctx.data && ctx.data.config) || (ctx && ctx.catalog && ctx.catalog.config) || {};
+    if (cfg.features && cfg.features.progress === false) return false;
+    const rules = cfg.rules || {};
+    const minLevel = Number.isFinite(Number(rules.progressMinLevel)) ? Number(rules.progressMinLevel) : 5;
+    const level = Number(m.level);
+    return Number.isFinite(level) && level >= minLevel;
+  }
+
   function appsampleParseLabelId(typeCode) {
     if (typeof typeCode !== 'string') return null;
     const m = typeCode.trim().match(/^o(\d+)$/i);
@@ -1037,6 +1054,7 @@
           image_url: imageUrl.startsWith('https://') ? imageUrl : '',
           type_code: typeCode,
           community_guide: communityGuide,
+          markable: appsampleCanMarkFound(ctx, m),
           marked: foundSet.has(rawId)
         });
       }
@@ -1128,9 +1146,25 @@
     async markPin(ctx, rawId, action) {
       const targetId = String(rawId || '').trim();
       if (!targetId) return { ok: false, error: 'Missing pin id' };
+      const wantMarked = action !== 'unmark';
       const getSt = () => (ctx.store && typeof ctx.store.getState === 'function' ? ctx.store.getState() : {});
       const isMarkedNow = (s) => (s.found instanceof Set ? s.found.has(targetId) : false);
       let st = getSt();
+      const marker = (ctx.catalog && typeof ctx.catalog.get === 'function')
+        ? ctx.catalog.get(targetId)
+        : ((ctx.catalog && Array.isArray(ctx.catalog.allMarkers))
+            ? ctx.catalog.allMarkers.find((it) => it && String(it.id) === targetId)
+            : null);
+      const canMark = Boolean(marker && appsampleCanMarkFound(ctx, marker));
+      // Refuse writing unmarkable pins (level < progressMinLevel, e.g. Merchant/Specialty/Ore) to
+      // AppSample cloud because the UI hides Mark/Unmark buttons for them; still allow unmark if stuck.
+      if (!canMark && (wantMarked || !isMarkedNow(st))) {
+        return {
+          ok: false,
+          unmarkable: true,
+          error: 'AppSample does not support marking this pin type'
+        };
+      }
       if (!st.user) {
         return {
           ok: false,
@@ -1138,7 +1172,6 @@
           error: 'Sign in on AppSample to mark/unmark pins'
         };
       }
-      const wantMarked = action !== 'unmark';
       if (isMarkedNow(st) === wantMarked) {
         return { ok: true, already: true };
       }
@@ -5057,16 +5090,119 @@
     pushNearbyPins(ctx, { force: isManualSync, userInitiated: isManualSync });
 
     if (autoMark) {
-      // Find nearest uncollected pin within 60 canonical units and mark it
-      const visible = activeAdapter.collectVisiblePins(ctx, tf).filter((p) => !p.marked);
+      const eventSeq = (data && typeof data._seq === 'number') ? data._seq : 0;
+      // Find nearest uncollected, markable pin within 60 canonical units and mark it
+      const visible = activeAdapter.collectVisiblePins(ctx, tf).filter((p) => !p.marked && p.markable !== false);
       let best = null;
       let bestD = 60;
       for (const p of visible) {
         const d = Math.hypot(p.lat - lat, p.lng - lng);
         if (d < bestD) { bestD = d; best = p; }
       }
-      if (best) {
-        handleNavMarkPin({ pin_id: best.id, action: 'mark' });
+      if (!best) {
+        showLocalizedToast('page.sync.no_nearby_toast', null, 'Aligned position & floor! (No nearby pin < 60m)', 2400);
+        extRequest('/action_feedback', {
+          method: 'POST',
+          body: {
+            event_type: 'SYNC_AND_MARK',
+            status: 'no_nearby',
+            title: tr('page.sync.no_nearby_title', null, 'No nearby pin (< 60m)'),
+            detail: '',
+            seq: eventSeq
+          }
+        });
+      } else {
+        const pinTitle = String(best.name || best.category || tr('page.sync.default_pin_title', null, 'Map Pin'));
+        const distM = bestD;
+        navMarkChain = navMarkChain.then(async () => {
+          const liveCtx = getLiveContext();
+          if (!liveCtx) {
+            extRequest('/action_feedback', {
+              method: 'POST',
+              body: {
+                event_type: 'SYNC_AND_MARK',
+                status: 'error',
+                title: tr('page.sync.error_title', null, 'Sync Error'),
+                detail: 'Map not ready',
+                pin_id: best.id,
+                seq: eventSeq
+              }
+            });
+            return;
+          }
+          try {
+            const res = await activeAdapter.markPin(liveCtx, best.rawId, 'mark');
+            if (res && res.ok && res.already) {
+              showLocalizedToast('page.sync.already_marked_toast', null, 'This pin is ALREADY MARKED!', 2600);
+              extRequest('/action_feedback', {
+                method: 'POST',
+                body: {
+                  event_type: 'SYNC_AND_MARK',
+                  status: 'already_marked',
+                  title: tr('page.sync.already_marked_title', null, 'Already Marked'),
+                  detail: pinTitle,
+                  pin_id: best.id,
+                  seq: eventSeq
+                }
+              });
+            } else if (res && res.ok) {
+              showLocalizedToast('page.sync.marked_toast', { title: pinTitle }, `Synced & MARKED: [${pinTitle}]!`, 2800);
+              extRequest('/action_feedback', {
+                method: 'POST',
+                body: {
+                  event_type: 'SYNC_AND_MARK',
+                  status: 'marked',
+                  title: tr('page.sync.marked_title', { title: pinTitle }, `Marked: ${pinTitle}`),
+                  detail: tr('page.sync.marked_dist', { dist: distM.toFixed(1) }, `${distM.toFixed(1)}m away`),
+                  pin_id: best.id,
+                  seq: eventSeq
+                }
+              });
+              syncActiveRouteMarkedIds(liveCtx);
+              pushNearbyPins(liveCtx, { force: true, userInitiated: true });
+            } else if (res && res.unmarkable) {
+              showLocalizedToast('page.sync.no_nearby_toast', null, 'Aligned position & floor! (No nearby pin < 60m)', 2400);
+              extRequest('/action_feedback', {
+                method: 'POST',
+                body: {
+                  event_type: 'SYNC_AND_MARK',
+                  status: 'no_nearby',
+                  title: tr('page.sync.no_nearby_title', null, 'No nearby pin (< 60m)'),
+                  detail: '',
+                  seq: eventSeq
+                }
+              });
+            } else {
+              const msg = (res && res.error) || 'Failed to mark pin';
+              showMiniToast(msg, 3200);
+              extRequest('/action_feedback', {
+                method: 'POST',
+                body: {
+                  event_type: 'SYNC_AND_MARK',
+                  status: 'error',
+                  title: tr('page.sync.error_title', null, 'Sync Error'),
+                  detail: msg,
+                  pin_id: best.id,
+                  seq: eventSeq
+                }
+              });
+            }
+          } catch (err) {
+            const msg = (err && err.message) ? err.message : 'Mark error';
+            showMiniToast(msg, 3200);
+            extRequest('/action_feedback', {
+              method: 'POST',
+              body: {
+                event_type: 'SYNC_AND_MARK',
+                status: 'error',
+                title: tr('page.sync.error_title', null, 'Sync Error'),
+                detail: msg,
+                pin_id: best.id,
+                seq: eventSeq
+              }
+            });
+          }
+        });
       }
     }
   }
@@ -5105,6 +5241,11 @@
           });
           syncActiveRouteMarkedIds(ctx);
           pushNearbyPins(ctx, { force: true, userInitiated: true });
+        } else if (res && res.unmarkable) {
+          extRequest('/action_feedback', {
+            method: 'POST',
+            body: { event_type: 'NAV_MARK', status: 'local_only', reason: 'unmarkable', action, title: pinName, pin_id: fullId, seq, detail: '' }
+          });
         } else if (isRouteStop) {
           const reason = (res && res.authRequired) ? 'not_logged_in' : 'web_sync_skipped';
           extRequest('/action_feedback', {
