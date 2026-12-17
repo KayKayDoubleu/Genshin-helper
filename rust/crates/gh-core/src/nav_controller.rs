@@ -16,7 +16,9 @@ pub const SPOT_CARD_DISTANCE_M: f64 = 20.0;
 pub const PROXIMITY_TAKEOVER_M: f64 = 12.0;
 pub const PROXIMITY_TAKEOVER_MARGIN_M: f64 = 8.0;
 pub const CLOSER_RATIO: f64 = 0.75;
-pub const CLOSER_MARGIN_M: f64 = 10.0;
+pub const CLOSER_MARGIN_M: f64 = 5.0;
+pub const OFF_AXIS_TARGET_CLOSER_RATIO: f64 = 0.85;
+pub const OFF_AXIS_TARGET_CLOSER_MARGIN_M: f64 = 3.5;
 pub const CLOSER_DWELL_S: f64 = 0.5;
 pub const TELEPORT_JUMP_M: f64 = 50.0;
 pub const LOCK_ON_ANGLE_DEG: f64 = 12.0;
@@ -4154,12 +4156,16 @@ impl NavigationController {
         let target_ahead = heading.is_some_and(|h| {
             normalize_angle_delta(target_bearing, h).abs() <= TAKEOVER_TARGET_AHEAD_DEG
         });
+        let target_off_axis = heading.is_some_and(|h| {
+            normalize_angle_delta(target_bearing, h).abs() > TAKEOVER_TARGET_AHEAD_DEG
+        });
 
         let mut closest_near: Option<NavPin> = None;
         let mut closest_near_key: Option<(f64, i32, String)> = None;
         let mut closest_near_dist = f64::INFINITY;
         let mut best_ranked: Option<NavPin> = None;
         let mut best_rank: Option<PinRankKey> = None;
+        let mut best_ahead: Option<(NavPin, PinRankKey)> = None;
         let mut cand_bearings: HashMap<String, f64> = HashMap::new();
 
         for pin in self.eligible_for_space(space_key) {
@@ -4191,6 +4197,12 @@ impl NavigationController {
                 neg_tier: -tier,
                 id: pin.id.clone(),
             };
+            let cand_ahead = heading.is_some_and(|h| {
+                normalize_angle_delta(b, h).abs() <= TAKEOVER_TARGET_AHEAD_DEG
+            });
+            if cand_ahead && best_ahead.as_ref().is_none_or(|(_, prev)| rk < *prev) {
+                best_ahead = Some((pin.clone(), rk.clone()));
+            }
             if best_rank.as_ref().is_none_or(|prev| rk < *prev) {
                 best_rank = Some(rk);
                 best_ranked = Some(pin);
@@ -4235,6 +4247,19 @@ impl NavigationController {
                 && (target_eff - best_eff) >= CLOSER_MARGIN_M;
             if eff_closer && !(target_ahead && best_behind) {
                 candidate = Some(best);
+            }
+        }
+        if candidate.is_none()
+            && target_off_axis
+            && let Some((ahead_pin, ahead_rank)) = best_ahead
+        {
+            let ahead_eff = ahead_rank.eff_dist;
+            let ahead_dist = ahead_rank.raw_dist;
+            if ahead_dist < target_dist
+                && ahead_eff <= OFF_AXIS_TARGET_CLOSER_RATIO * target_eff
+                && (target_eff - ahead_eff) >= OFF_AXIS_TARGET_CLOSER_MARGIN_M
+            {
+                candidate = Some(ahead_pin);
             }
         }
 
@@ -8143,6 +8168,215 @@ mod tests {
             nav.upcoming_collectible_for_nav_only_stop("wp_plain")
                 .map(|p| p.id),
             Some("col2".to_owned())
+        );
+    }
+
+    #[test]
+    fn proximity_takeover_switches_for_closer_ahead_side_and_close_cluster_without_flicker() {
+        // 1. Real Natlan diag_20261217_203523 geometry: player walked past chest 72783 (now ~175 deg
+        // behind at 34.56m) toward challenge 72475 (~21 deg ahead at 34.41m) with higher-tier 72162 behind.
+        let pin_old = make_pin("72783", "Rương Thường", 4111.375, -9572.125);
+        let pin_ahead = make_pin("72475", "Khiêu Chiến Hạn Giờ", 4174.5, -9595.375);
+        let pin_tier4_behind = make_pin("72162", "Rương Cao Cấp", 4112.0, -9578.0);
+        assert_eq!(pin_priority_tier(&pin_old), 3);
+        assert_eq!(pin_priority_tier(&pin_ahead), 2);
+        assert_eq!(pin_priority_tier(&pin_tier4_behind), 4);
+
+        let ticks = Arc::new(AtomicU64::new(0));
+        let ticks_c = Arc::clone(&ticks);
+        let mut ctrl =
+            NavigationController::with_pins(vec![pin_old, pin_ahead, pin_tier4_behind]);
+        ctrl.set_clock(move || f64::from_bits(ticks_c.load(Ordering::Relaxed)));
+        ctrl.select_target("72783");
+        ctrl.user_locked_id = None;
+
+        assert_eq!(
+            ctrl.compute_guidance(4140.38, -9590.92, Some(208.4), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "72783"
+        );
+        ticks.store(0.3_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            ctrl.compute_guidance(4140.38, -9590.92, Some(208.4), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "72783"
+        );
+        ticks.store(0.6_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            ctrl.compute_guidance(4140.38, -9590.92, Some(208.4), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "72475"
+        );
+
+        // 2. Both pins ahead (target_ahead == true): A at 25m (~10 deg) vs B at 16m (0 deg).
+        let t_both = Arc::new(AtomicU64::new(0));
+        let t_both_c = Arc::clone(&t_both);
+        let mut c_both = NavigationController::with_pins(vec![
+            make_pin("ba", "Ahead Old", -24.6, 4.3),
+            make_pin("bb", "Ahead Close", -16.0, 0.0),
+        ]);
+        c_both.set_clock(move || f64::from_bits(t_both_c.load(Ordering::Relaxed)));
+        c_both.select_target("ba");
+        c_both.user_locked_id = None;
+        assert_eq!(
+            c_both
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "ba"
+        );
+        t_both.store(0.3_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_both
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "ba"
+        );
+        t_both.store(0.6_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_both
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "bb"
+        );
+
+        // 3. Sideways old target (90 deg right, not >110 deg behind) vs closer pin straight ahead (16m).
+        let t_side = Arc::new(AtomicU64::new(0));
+        let t_side_c = Arc::clone(&t_side);
+        let mut c_side = NavigationController::with_pins(vec![
+            make_pin("sa", "Side Old", 0.0, 20.0),
+            make_pin("sb", "Ahead Close", -16.0, 0.0),
+        ]);
+        c_side.set_clock(move || f64::from_bits(t_side_c.load(Ordering::Relaxed)));
+        c_side.select_target("sa");
+        c_side.user_locked_id = None;
+        assert_eq!(
+            c_side
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "sa"
+        );
+        t_side.store(0.6_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_side
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "sb"
+        );
+
+        // 4. Close cluster underfoot: A at 16m vs B at 11m (>= 5m CLOSER_MARGIN_M) switches cleanly
+        //    after CLOSER_DWELL_S (0.5s), while preserving instant-snap margin = 8.0m;
+        //    A at 14m vs B at 11m (3m margin) stays stable even after 1.0s.
+        let t_cluster = Arc::new(AtomicU64::new(0));
+        let t_cluster_c = Arc::clone(&t_cluster);
+        let mut c_cluster_dwell = NavigationController::with_pins(vec![
+            make_pin("ca16", "Chest 16", -12.3, 10.3),
+            make_pin("cb11", "Chest 11", -11.0, 0.0),
+        ]);
+        c_cluster_dwell.set_clock(move || f64::from_bits(t_cluster_c.load(Ordering::Relaxed)));
+        c_cluster_dwell.select_target("ca16");
+        c_cluster_dwell.user_locked_id = None;
+        assert_eq!(
+            c_cluster_dwell
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "ca16"
+        );
+        t_cluster.store(0.3_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_cluster_dwell
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "ca16"
+        );
+        t_cluster.store(0.6_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_cluster_dwell
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "cb11"
+        );
+
+        let t_no_flk = Arc::new(AtomicU64::new(0));
+        let t_no_flk_c = Arc::clone(&t_no_flk);
+        let mut c_cluster_hold = NavigationController::with_pins(vec![
+            make_pin("ca14", "Chest 14", -14.0, 0.0),
+            make_pin("cb11", "Chest 11", -11.0, 0.0),
+        ]);
+        c_cluster_hold.set_clock(move || f64::from_bits(t_no_flk_c.load(Ordering::Relaxed)));
+        c_cluster_hold.select_target("ca14");
+        c_cluster_hold.user_locked_id = None;
+        c_cluster_hold.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        t_no_flk.store(1.0_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_cluster_hold
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "ca14"
+        );
+
+        // 5. A farther pin ahead (15m) must NOT steal a closer target behind (10m), and
+        //    hand-picked lock (`user_locked_id` intact) resists off-axis/behind takeover.
+        let t_far = Arc::new(AtomicU64::new(0));
+        let t_far_c = Arc::clone(&t_far);
+        let mut c_far = NavigationController::with_pins(vec![
+            make_pin("b10", "Chest Behind", 10.0, 0.0),
+            make_pin("a15", "Chest Ahead", -15.0, 0.0),
+        ]);
+        c_far.set_clock(move || f64::from_bits(t_far_c.load(Ordering::Relaxed)));
+        c_far.select_target("b10");
+        c_far.user_locked_id = None;
+        c_far.compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "");
+        t_far.store(1.0_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_far
+                .compute_guidance(0.0, 0.0, Some(0.0), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "b10"
+        );
+
+        let t_hand = Arc::new(AtomicU64::new(0));
+        let t_hand_c = Arc::clone(&t_hand);
+        let mut c_hand = NavigationController::with_pins(vec![
+            make_pin("72783", "Rương Thường", 4111.375, -9572.125),
+            make_pin("72475", "Khiêu Chiến Hạn Giờ", 4174.5, -9595.375),
+        ]);
+        c_hand.set_clock(move || f64::from_bits(t_hand_c.load(Ordering::Relaxed)));
+        c_hand.select_target("72783");
+        c_hand.compute_guidance(4140.38, -9590.92, Some(208.4), 2, None, false, "TRACKING", "");
+        t_hand.store(1.0_f64.to_bits(), Ordering::Relaxed);
+        assert_eq!(
+            c_hand
+                .compute_guidance(4140.38, -9590.92, Some(208.4), 2, None, false, "TRACKING", "")
+                .target
+                .unwrap()
+                .id,
+            "72783"
         );
     }
 }

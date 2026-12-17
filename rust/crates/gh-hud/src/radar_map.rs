@@ -3459,6 +3459,53 @@ fn draw_floor_vertical_badge(
     }
 }
 
+/// Draws a crisp ground-anchor pinpoint dot right at `(sx, sy)` (exact world coordinate / bottom
+/// tip of the teardrop marker) so head elevation (`head_cy = sy - 19.85 * u`) never causes visual
+/// distance ambiguity.
+fn draw_ground_anchor_pinpoint(
+    pm: &mut Pixmap,
+    sx: f32,
+    sy: f32,
+    u: f32,
+    is_locked: bool,
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
+    let halo_r = (4.0 * u).max(2.6);
+    if let Some(halo) = PathBuilder::from_circle(sx, sy, halo_r) {
+        let mut p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        p.set_color_rgba8(10, 14, 24, (220.0 * opacity).round() as u8);
+        pm.fill_path(&halo, &p, FillRule::Winding, Transform::identity(), mask);
+    }
+
+    let core_r = (2.4 * u).max(1.6);
+    if let Some(core) = PathBuilder::from_circle(sx, sy, core_r) {
+        let mut p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        if is_locked {
+            p.set_color_rgba8(252, 211, 77, (250.0 * opacity).round() as u8);
+        } else {
+            p.set_color_rgba8(90, 240, 255, (245.0 * opacity).round() as u8);
+        }
+        pm.fill_path(&core, &p, FillRule::Winding, Transform::identity(), mask);
+    }
+
+    let speck_r = (1.05 * u).max(0.8);
+    if let Some(speck) = PathBuilder::from_circle(sx, sy, speck_r) {
+        let mut p = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        p.set_color_rgba8(255, 255, 255, (245.0 * opacity).round() as u8);
+        pm.fill_path(&speck, &p, FillRule::Winding, Transform::identity(), mask);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_hoyolab_marker(
     pm: &mut Pixmap,
@@ -3643,6 +3690,12 @@ fn draw_hoyolab_marker(
             opacity,
             mask,
         );
+    }
+
+    // 8. Ground-anchor pinpoint dot at the exact world coordinate `(sx, sy)` of the active target
+    //    so teardrop head elevation (`head_cy = sy - 19.85 * u`) does not create distance ambiguity.
+    if is_selected {
+        draw_ground_anchor_pinpoint(pm, sx, sy, u, is_locked, opacity, mask);
     }
 }
 
@@ -5742,5 +5795,94 @@ mod tests {
         let locked_coral = count_color(&rgba_locked_below, is_coral, tr_x0, tr_x1, tr_y0, tr_y1);
         assert!(crown_gold >= 12, "expected gold padlock crown at top-center, got {crown_gold}");
         assert!(locked_coral >= 12, "expected coral ▼ badge at top-right while locked, got {locked_coral}");
+    }
+
+    #[test]
+    fn selected_marker_draws_ground_anchor_pinpoint_at_bottom_tip() {
+        let sprites = HashMap::new();
+        let (sx, sy, u) = (48.0f32, 68.0f32, 1.0f32);
+
+        let mut pm_unselected = Pixmap::new(96, 96).unwrap();
+        draw_hoyolab_marker(
+            &mut pm_unselected,
+            sx,
+            sy,
+            u,
+            None,
+            &sprites,
+            false,
+            false,
+            0,
+            0,
+            None,
+            1.0,
+            None,
+        );
+        let tip_idx = ((68 * 96 + 48) * 4) as usize;
+        assert_eq!(pm_unselected.data()[tip_idx + 3], 0);
+
+        let mut pm_auto = Pixmap::new(96, 96).unwrap();
+        draw_hoyolab_marker(
+            &mut pm_auto,
+            sx,
+            sy,
+            u,
+            None,
+            &sprites,
+            true,
+            false,
+            0,
+            0,
+            None,
+            1.0,
+            None,
+        );
+        let auto_data = pm_auto.data();
+        assert!(auto_data[tip_idx + 3] > 200);
+        let mut auto_cyan = 0usize;
+        let mut auto_gold = 0usize;
+        for y in 66..=70 {
+            for x in 46..=50 {
+                let i = ((y * 96 + x) * 4) as usize;
+                let px = &auto_data[i..i + 4];
+                if px[2] > 180 && px[1] > 180 && px[3] > 200 {
+                    auto_cyan += 1;
+                }
+                if px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200 {
+                    auto_gold += 1;
+                }
+            }
+        }
+        assert!(auto_cyan >= 4, "expected cyan pinpoint on unlocked target, got {auto_cyan}");
+        assert_eq!(auto_gold, 0, "unlocked pinpoint must not emit vivid gold pixels");
+
+        let mut pm_locked = Pixmap::new(96, 96).unwrap();
+        draw_hoyolab_marker(
+            &mut pm_locked,
+            sx,
+            sy,
+            u,
+            None,
+            &sprites,
+            true,
+            true,
+            0,
+            0,
+            None,
+            1.0,
+            None,
+        );
+        let locked_data = pm_locked.data();
+        let mut locked_gold = 0usize;
+        for y in 66..=70 {
+            for x in 46..=50 {
+                let i = ((y * 96 + x) * 4) as usize;
+                let px = &locked_data[i..i + 4];
+                if px[0] > 220 && px[1] > 180 && px[2] < 120 && px[3] > 200 {
+                    locked_gold += 1;
+                }
+            }
+        }
+        assert!(locked_gold >= 4, "expected vivid gold pinpoint on locked target, got {locked_gold}");
     }
 }
