@@ -1069,7 +1069,7 @@
       <!-- 1. INSTALL -->
       <section id="sec-install" class="chapter" data-search="cài đặt setup install chrome edge brave firefox xpi borderless admin uipi đường dẫn thư mục extension">
         <div class="chapter-head"><span class="chapter-badge">1</span><h2 data-i18n="s1.title">Cài đặt &amp; Kết nối lần đầu (30 giây)</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-install" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
-        <p class="chapter-lead" data-i18n="s1.lead">Genshin Helper gồm 2 thành phần chạy đồng bộ: <b>Desktop App</b> khay hệ thống (~8.9 MB, thuần Rust, không cần Python) và <b>Browser Extension</b> gắn lên trình duyệt.</p>
+        <p class="chapter-lead" data-i18n="s1.lead">Genshin Helper gồm 2 thành phần chạy đồng bộ: <b>Desktop App</b> khay hệ thống (~9.0 MB, thuần Rust, không cần Python) và <b>Browser Extension</b> gắn lên trình duyệt.</p>
         <div class="callout" data-i18n="s1.install_path_note"><b>💡 Nhắc quan trọng khi cài Desktop App:</b> Tải <code>GenshinHelper-Setup-*.exe</code> từ GitHub Releases và chạy bằng quyền <b>Administrator</b> (tránh Windows UIPI chặn phím tắt &amp; HUD). Trong lúc bấm Next hãy <b>nhớ đường dẫn thư mục cài</b> (mặc định <code>C:\Program Files\Genshin Helper</code>) — vì <b>thư mục <code>extension</code> nằm SẴN ngay bên trong đó</b>, bạn <u>không</u> cần tải thêm file Chrome nào khác! Lần mở đầu app tự tải ~15 MB dữ liệu bản đồ công khai.</div>
         <div class="grid-3">
           <div class="info-box">
@@ -1249,9 +1249,9 @@
           <figcaption><span data-i18n="s6.fig_cap">Video thực tế: Phủ tuyến đường ngay lên bản đồ M trong game, đổi đoạn (Alt+F5 / F6) và ghim điểm kể cả khi tắt filter (Alt+F).</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
         </figure>
         <div class="grid-3">
-          <div class="info-box"><h3 data-i18n="s6.c1_t">Trung tâm Route &amp; Nạp 1-Click</h3><p data-i18n="s6.c1_p">Mở <b>Trung tâm Route</b> trong Tab Công cụ để tìm &amp; nạp bộ tuyến sẵn có — hoặc bấm chọn tuyến trên HoYoLAB Map, dán <code>share_id=...</code> hay nạp file <code>.ghroute.json</code>.</p></div>
-          <div class="info-box"><h3 data-i18n="s6.c2_t">Đánh dấu (<kbd>Alt+F</kbd>) &amp; Rẽ ngang (<kbd>Alt+V</kbd>)</h3><p data-i18n="s6.c2_p">Dù bạn <b>tắt filter</b> trên Web Map, bấm <kbd>Alt+F</kbd> sẽ tự đánh dấu thẳng qua API HoYoLAB / AppSample / Kongying (Tự qua điểm mặc định tắt để tránh nhảy sớm). Gặp rương lẻ trên đường? Bấm <kbd>Alt+V</kbd> để <b>Rẽ ngang</b> mark nhanh rồi tự quay lại Route!</p></div>
-          <div class="info-box"><h3 data-i18n="s6.c3_t">Đổi đoạn &amp; Tắt tuyến (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)</h3><p data-i18n="s6.c3_p">Bấm <kbd>Alt+F5</kbd> (đoạn trước) hoặc <kbd>Alt+F6</kbd> (đoạn sau) để nhảy giữa các chặng không bị giật ngược; xong việc bấm <kbd>Alt+F7</kbd> để tắt sạch Route trên HUD, Radar &amp; Web Map.</p></div>
+          <div class="info-box"><h3 data-i18n="s6.c1_t">Trung tâm Route &amp; Nạp 1-Click</h3><p data-i18n="s6.c1_p">Mở <b>Trung tâm Route</b> để nạp bộ tuyến sẵn có, bấm <b>Xem trên Web Map</b> để vừa nhìn tổng thể vừa bật/tắt chặng trên bảng bên, hoặc nạp tuyến HoYoLAB, link <code>share_id=...</code> và file <code>.ghroute.json</code>.</p></div>
+          <div class="info-box"><h3 data-i18n="s6.c2_t">Đánh dấu (<kbd>Alt+F</kbd>) &amp; Rẽ ngang (<kbd>Alt+V</kbd>)</h3><p data-i18n="s6.c2_p">Dù tắt filter web, <kbd>Alt+F</kbd> đánh dấu điểm nhặt chính xác (điểm dẫn đường được bỏ qua cục bộ &amp; xem trước ảnh điểm nhặt kế tiếp trên <kbd>Alt+H</kbd>). Gặp rương lẻ? Bấm <kbd>Alt+V</kbd> để <b>Rẽ ngang</b> rồi tự quay lại Route!</p></div>
+          <div class="info-box"><h3 data-i18n="s6.c3_t">Đổi đoạn &amp; Tắt tuyến (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)</h3><p data-i18n="s6.c3_p">Bấm <kbd>Alt+F5</kbd>/<kbd>F6</kbd> đổi đoạn, <kbd>Alt+E</kbd> xoay vòng ghim thu thập, chọn đặt lại riêng từng chặng hoặc cả tuyến ngay trên Web Map, và bấm <kbd>Alt+F7</kbd> để tắt sạch Route.</p></div>
         </div>
       </section>
 
@@ -1458,7 +1458,7 @@
         'common.zoom_hint': 'Click video to zoom',
         'common.copy_link': 'Copy link',
         's1.title': '1. Install & First Connection (30 Seconds)',
-        's1.lead': 'Genshin Helper pairs a lightweight pure-Rust Windows tray app (~8.9 MB, no Python required) with a Chromium/Firefox browser extension.',
+        's1.lead': 'Genshin Helper pairs a lightweight pure-Rust Windows tray app (~9.0 MB, no Python required) with a Chromium/Firefox browser extension.',
         's1.install_path_note': '<b>💡 Important Install Path Tip:</b> Download <code>GenshinHelper-Setup-*.exe</code> from GitHub Releases and run as <b>Administrator</b> (prevents Windows UIPI from blocking hotkeys &amp; overlays). During Setup, <b>remember your install folder</b> (default: <code>C:\\Program Files\\Genshin Helper</code>) — the Chromium <code>extension</code> folder is <u>already inside it</u> (nothing extra to download)! First launch auto-downloads ~15 MB public map metadata.',
         's1.b1_t': 'Step 1 — Install Desktop App',
         's1.b1_p': 'Run <code>GenshinHelper-Setup-*.exe</code> as <b>Administrator</b> → remember your chosen install directory (e.g. <code>C:\\Program Files\\Genshin Helper</code>) → confirm Paimon icon appears in your system tray.',
@@ -1512,11 +1512,11 @@
         's6.lead': 'Route mode draws continuous farming paths across collectibles, teleports, and cave entrances directly onto M-Map and Live Radar.',
         's6.fig_cap': 'Real gameplay clip: Fullscreen M-Map route lines, Alt+F5 / Alt+F6 section switching, and Alt+F marking with filters turned OFF.',
         's6.c1_t': 'Route Center &amp; 1-Click Loading',
-        's6.c1_p': 'Browse &amp; filter curated packs in <b>Route Center</b> (Popup Tools), click any route on HoYoLAB Map, paste a <code>share_id=...</code> URL, or load a <code>.ghroute.json</code> file.',
+        's6.c1_p': 'Browse packs in <b>Route Center</b>, click <b>Pick on Web Map</b> to toggle/export sections in the map side drawer, click any route on HoYoLAB Map, paste a <code>share_id=...</code> URL, or load a <code>.ghroute.json</code> file.',
         's6.c2_t': 'Smart Mark (<kbd>Alt+F</kbd>) &amp; Detour (<kbd>Alt+V</kbd>)',
-        's6.c2_p': 'Even when web filters are OFF, <kbd>Alt+F</kbd> marks directly via HoYoLAB API, AppSample store, or Kongying localStorage (Auto-Pass stays OFF by default so steps wait for your mark). Spot a side chest? Press <kbd>Alt+V</kbd> to <b>Off-Route Detour</b> and snap right back afterward!',
+        's6.c2_p': 'Even with web filters OFF, <kbd>Alt+F</kbd> marks collectibles accurately (waypoints skip locally and <kbd>Alt+H</kbd> auto-matches &amp; previews the upcoming collectible guide). Spot a side chest? Press <kbd>Alt+V</kbd> to <b>Off-Route Detour</b> and snap right back!',
         's6.c3_t': 'Sections &amp; Stop Route (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)',
-        's6.c3_p': 'Press <kbd>Alt+F5</kbd> (prev) or <kbd>Alt+F6</kbd> (next) section cleanly without bouncing backward, and press <kbd>Alt+F7</kbd> anytime to clear the active route from HUD, Radar, and Web Map.',
+        's6.c3_p': 'Press <kbd>Alt+F5</kbd>/<kbd>F6</kbd> to switch sections, <kbd>Alt+E</kbd> to cycle &amp; wrap collectibles, reset a single section or the whole route on Web Map, and press <kbd>Alt+F7</kbd> anytime to clear the route.',
         's7.title': 'Cross-Map Progress Sync (6-Way Importer)',
         's7.where': '<span class="where-label">📍 Where is the button?</span> <span class="where-step">Extension Icon (Popup)</span> → <span class="where-step">Tab 2: Tools</span> → <span class="where-step">Right Card: Cross-Map Sync</span> → <span class="where-step where-step--cta">Gold Button “Open Cross-Map Sync”</span>',
         's7.lead': 'Switching between AppSample, Kongying Tavern, and HoYoLAB without losing thousands of marked pins? Migrate flexibly across all 6 directions in seconds.',
@@ -1602,7 +1602,7 @@
         'common.zoom_hint': '動画をクリックして拡大',
         'common.copy_link': 'リンクをコピー',
         's1.title': '1. インストール＆初回接続 (30秒)',
-        's1.lead': '軽量 Pure Rust 製タスクトレイ常駐アプリ (~8.9 MB、Python不要) と Chromium/Firefox 用ブラウザ拡張機能を組み合わせて動作します。',
+        's1.lead': '軽量 Pure Rust 製タスクトレイ常駐アプリ (~9.0 MB、Python不要) と Chromium/Firefox 用ブラウザ拡張機能を組み合わせて動作します。',
         's1.install_path_note': '<b>💡 インストール先の重要ヒント:</b> GitHub Releases から <code>GenshinHelper-Setup-*.exe</code> を落とし <b>管理者として実行</b>してください (Windows UIPIによるホットキー/HUD遮断を防ぐため)。セットアップ中に <b>インストール先フォルダ</b> (既定: <code>C:\\Program Files\\Genshin Helper</code>) を確認しておくと便利です — Chromium 用の <code>extension</code> フォルダは <u>すでにその中に含まれており</u>、Storeからの追加DLは不要です！初回起動時は公開マップデータ (~15 MB) を自動保存します。',
         's1.b1_t': '手順 1 — デスクトップアプリ導入',
         's1.b1_p': '<code>GenshinHelper-Setup-*.exe</code> を<b>管理者として実行</b> → インストール先を確認 (例: <code>C:\\Program Files\\Genshin Helper</code>) → トレイにパイモン/コンパスアイコンが出ることを確認。',
@@ -1656,11 +1656,11 @@
         's6.lead': '回収ルート上の収集物・ワープポイント・洞窟入口をつなぐラインをライブレーダーと全体マップ (M) の両方へ直接表示します。',
         's6.fig_cap': '実機クリップ: 全体マップ (M) へのルート線重畳、Alt+F5 / Alt+F6 区間移動、Web側フィルターOFF状態での Alt+F 直接標記。',
         's6.c1_t': 'ルートセンター＆1クリック読込',
-        's6.c1_p': 'Popup ツール内の<b>ルートセンター</b>から収録ルートを検索・即読込できるほか、HoYoLABマップ上のルート選択・<code>share_id=...</code> URL・<code>.ghroute.json</code> に対応します。',
+        's6.c1_p': '<b>ルートセンター</b>から配布ルートを読み込んだり、<b>Webマップで選ぶ</b>から全体図と固定ドロワーで区間ON/OFF・書き出しができ、HoYoLABルート・<code>share_id=...</code> URL・<code>.ghroute.json</code> にも対応します。',
         's6.c2_t': 'スマート標記 (<kbd>Alt+F</kbd>) ＆ 寄り道 (<kbd>Alt+V</kbd>)',
-        's6.c2_p': 'Web側のフィルターを OFF にしていても <kbd>Alt+F</kbd> で API 等へ直接標記します（誤進行を防ぐため自動通過は既定 OFF）。途中の宝箱へ寄り道したい時は <kbd>Alt+V</kbd> で一時ロック＆回収後すぐルートへ戻れます！',
+        's6.c2_p': 'Web側のフィルターOFFでも <kbd>Alt+F</kbd> で正確に標記します（案内ポイントはローカル通過し、<kbd>Alt+H</kbd> で次の収集ガイドを自動先読み）。途中の宝箱には <kbd>Alt+V</kbd> で一時寄り道して戻れます。',
         's6.c3_t': '区間切替＆ルート終了 (<kbd>Alt+F5</kbd>/<kbd>F6</kbd>/<kbd>F7</kbd>)',
-        's6.c3_p': 'ゲーム内から <kbd>Alt+F5</kbd> (前) / <kbd>Alt+F6</kbd> (次) で安定して区間移動でき、<kbd>Alt+F7</kbd> を押せば HUD・レーダー・Webマップ上のルートを即終了できます。',
+        's6.c3_p': '<kbd>Alt+F5</kbd>/<kbd>F6</kbd> で区間移動、<kbd>Alt+E</kbd> で収集ピンをループ切替、区間別/全体リセットに対応し、<kbd>Alt+F7</kbd> でルートを即終了できます。',
         's7.title': 'マップ間進捗同期 (6方向インポーター)',
         's7.where': '<span class="where-label">📍 ボタンの場所:</span> <span class="where-step">拡張アイコン (Popup)</span> → <span class="where-step">Tab 2: ツール</span> → <span class="where-step">右枠: マップ間ピン同期</span> → <span class="where-step where-step--cta">「双方向同期を開く」</span>',
         's7.lead': 'AppSample や Kongying で進めていた探索記録を HoYoLAB へ移したい（または逆方向へ移したい）とき、数千個のピンを数秒で安全に同期できます。',
