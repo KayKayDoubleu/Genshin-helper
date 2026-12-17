@@ -577,6 +577,12 @@ async function main() {
       nearby_pins: [],
       report_state: []
     };
+    const latestAuthTabIdByProvider = new Map();
+    const resolveAuthoritativeOwnerTabId = async (providerId, fallbackTabId, timeoutMs = 8000) => {
+      const key = String(providerId || '').toLowerCase();
+      const found = await waitUntil(() => latestAuthTabIdByProvider.get(key) || null, timeoutMs, 100);
+      return found || fallbackTabId;
+    };
     let latestSeq = 0;
     let swAckSeq = 0;
     const ackWaiters = [];
@@ -661,6 +667,7 @@ async function main() {
     };
 
     const flushEventQueue = () => {
+      latestAuthTabIdByProvider.clear();
       eventLog.length = 0;
       swAckSeq = Math.max(swAckSeq, latestSeq);
       notifyAckWaiters();
@@ -687,6 +694,7 @@ async function main() {
           swSessions.add(sessionId);
           swTargetId = targetInfo.targetId;
           swStarts++;
+          latestAuthTabIdByProvider.clear();
           logSwEvent(`attached:${swStarts}:wfd=${Boolean(waitingForDebugger)}`);
           const fetchRes = await browser.send('Fetch.enable', { patterns: [{ urlPattern: `${APP_ORIGIN}/*` }] }, CDP_CALL_TIMEOUT_MS, sessionId);
           if (fetchRes && fetchRes.error) {
@@ -716,6 +724,7 @@ async function main() {
       } else if (m.method === 'Inspector.targetReloadedAfterCrash' && swSessions.has(m.sessionId)) {
         (async () => {
           swStarts++;
+          latestAuthTabIdByProvider.clear();
           logSwEvent(`reloaded:${swStarts}`);
           const fetchRes = await browser.send('Fetch.enable', { patterns: [{ urlPattern: `${APP_ORIGIN}/*` }] }, CDP_CALL_TIMEOUT_MS, m.sessionId);
           if (fetchRes && fetchRes.error) {
@@ -748,6 +757,19 @@ async function main() {
         let parsedBody = null;
         if (req.postData) {
           try { parsedBody = JSON.parse(req.postData); } catch (e) { parsedBody = req.postData; }
+        }
+
+        if (
+          (path === '/nearby_pins' || path === '/report_state' || path === '/tab_visibility' || path === '/lan_pins') &&
+          parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody) &&
+          parsedBody.closing !== true &&
+          typeof parsedBody.provider_id === 'string' && parsedBody.provider_id.trim() &&
+          typeof parsedBody.tab_id === 'string' && parsedBody.tab_id.trim()
+        ) {
+          latestAuthTabIdByProvider.set(
+            parsedBody.provider_id.trim().toLowerCase(),
+            parsedBody.tab_id.trim()
+          );
         }
 
         if (path === '/calibrate_provider') {
@@ -1362,13 +1384,14 @@ async function main() {
         const pins = window.__GH_BRIDGE__.queryNearbyUncollectedPins();
         return pins.length > 0 ? pins[0].id : null;
       })()`);
+      const asOwnerTabId = await resolveAuthoritativeOwnerTabId('appsample', asBoot.tabId);
       const fbBefore = recorded.action_feedback.length;
       pushServerEvent({
         type: 'NAV_MARK_PIN',
         pin_id: asPinId,
         action: 'mark',
         target_provider: 'appsample',
-        owner_tab_id: asBoot.tabId
+        owner_tab_id: asOwnerTabId
       });
       const asFb = await waitUntil(() => {
         const list = recorded.action_feedback.slice(fbBefore);
@@ -1389,7 +1412,7 @@ async function main() {
           hasWrap: Boolean(document.querySelector('.gh-player-marker-wrap')),
           url: location.href
         }))()`).catch(() => null);
-        console.log(`  [DIAG][appsample_mark] sameTabId=${asDiag?.curTabId === asBoot?.tabId} swAckSeq=${swAckSeq} latestSeq=${latestSeq} ${JSON.stringify(asDiag)}`);
+        console.log(`  [DIAG][appsample_mark] ownerTabId=${asOwnerTabId} sameTabId=${asDiag?.curTabId === asBoot?.tabId} swAckSeq=${swAckSeq} latestSeq=${latestSeq} ${JSON.stringify(asDiag)}`);
       }
       record(
         'appsample_live_guest_mark_auth_error',
@@ -1406,7 +1429,7 @@ async function main() {
         is_route_stop: true,
         name: 'Route Chest',
         target_provider: 'appsample',
-        owner_tab_id: asBoot.tabId
+        owner_tab_id: asOwnerTabId
       });
       const asRouteFb = await waitUntil(() => {
         const list = recorded.action_feedback.slice(fbBeforeRoute);
@@ -1832,6 +1855,7 @@ async function main() {
           if (!pins.length) return null;
           return { id: pins[0].id, rawId: pins[0].rawId };
         })()`);
+        const kyOwnerTabId = kyPinInfo ? await resolveAuthoritativeOwnerTabId('kongying', kyBoot.tabId) : kyBoot.tabId;
         let kyMarkOk = false;
         let kyMarkDetail = 'no pins available';
         if (kyPinInfo) {
@@ -1841,7 +1865,7 @@ async function main() {
             pin_id: kyPinInfo.id,
             action: 'mark',
             target_provider: 'kongying',
-            owner_tab_id: kyBoot.tabId
+            owner_tab_id: kyOwnerTabId
           });
           const fbMark = await waitUntil(() => recorded.action_feedback.slice(fbStart).find((x) => x && x.pin_id === kyPinInfo.id && x.action === 'mark'), 10000, 150);
           const afterMarkHas = await kyTab.page.eval(`(() => {
@@ -1855,7 +1879,7 @@ async function main() {
             pin_id: kyPinInfo.id,
             action: 'unmark',
             target_provider: 'kongying',
-            owner_tab_id: kyBoot.tabId
+            owner_tab_id: kyOwnerTabId
           });
           const fbUnmark = await waitUntil(() => recorded.action_feedback.slice(fbStart2).find((x) => x && x.pin_id === kyPinInfo.id && x.action === 'unmark'), 10000, 150);
           const afterUnmarkHas = await kyTab.page.eval(`(() => {
@@ -1904,7 +1928,7 @@ async function main() {
               action: 'mark',
               is_route_stop: true,
               target_provider: 'kongying',
-              owner_tab_id: kyBoot.tabId
+              owner_tab_id: kyOwnerTabId
             });
             const fbFMark = await waitUntil(() => recorded.action_feedback.slice(fbF0).find((x) => x && x.pin_id === kyPinInfo.id && x.action === 'mark'), 10000, 150);
             const hasFMark = await kyTab.page.eval(`JSON.parse(localStorage.getItem('marked_layers') || '[]').map(String).includes(${JSON.stringify(kyPinInfo.rawId)})`);
@@ -1916,7 +1940,7 @@ async function main() {
               action: 'unmark',
               is_route_stop: true,
               target_provider: 'kongying',
-              owner_tab_id: kyBoot.tabId
+              owner_tab_id: kyOwnerTabId
             });
             const fbFUnmark = await waitUntil(() => recorded.action_feedback.slice(fbF1).find((x) => x && x.pin_id === kyPinInfo.id && x.action === 'unmark'), 10000, 150);
             const hasFUnmark = await kyTab.page.eval(`JSON.parse(localStorage.getItem('marked_layers') || '[]').map(String).includes(${JSON.stringify(kyPinInfo.rawId)})`);
