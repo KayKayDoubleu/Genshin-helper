@@ -251,9 +251,6 @@ pub fn matches_game_window(title: &str, class_name: &str, titles: &[&str]) -> bo
     if is_ignored_game_window(title, class_name) {
         return false;
     }
-    if class_name == "UnityWndClass" {
-        return true;
-    }
     let trimmed = title.trim();
     let tl = trimmed.to_lowercase();
     if titles
@@ -596,10 +593,9 @@ impl WindowFinder {
             let title_lower = title.to_lowercase();
             if !is_browser_process_name(&proc_name)
                 && !is_ignored_game_window(&title, &cls)
-                && (cls == "UnityWndClass"
-                    || titles
-                        .iter()
-                        .any(|t| *t == title || t.to_lowercase() == title_lower))
+                && titles
+                    .iter()
+                    .any(|t| *t == title || t.to_lowercase() == title_lower)
                 && let Some((l, t, w, h)) = get_rect_min(fg, 1000, 600)
             {
                 return Some((fg.0 as isize, l, t, w, h));
@@ -1813,6 +1809,33 @@ mod tests {
             "UnityWndClass",
             "genshinimpact.exe",
             &["Genshin Impact"]
+        ));
+    }
+
+    #[test]
+    fn window_finder_requires_title_match_for_unity_windows() {
+        assert!(!matches_game_window(
+            "Honkai: Star Rail",
+            "UnityWndClass",
+            &["Genshin Impact", "原神"]
+        ));
+        assert!(!matches_game_window_with_proc(
+            "Genshin Impact",
+            "UnityWndClass",
+            "genshinimpact.exe",
+            &["__DefinitelyNoSuchGameWindow__"]
+        ));
+        assert!(matches_game_window_with_proc(
+            "Genshin Impact",
+            "UnityWndClass",
+            "genshinimpact.exe",
+            &["Genshin Impact", "原神"]
+        ));
+        assert!(matches_game_window_with_proc(
+            "原神",
+            "UnityWndClass",
+            "yuanshen.exe",
+            &["Genshin Impact", "原神"]
         ));
     }
 

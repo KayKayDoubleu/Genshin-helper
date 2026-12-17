@@ -54,8 +54,15 @@ pub use gh_core::ui_layout::{
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// `CreateProcessWithTokenW` implicitly enables `CREATE_NEW_CONSOLE`,
+/// `CREATE_NEW_PROCESS_GROUP`, and `CREATE_DEFAULT_ERROR_MODE`; combining
+/// `DETACHED_PROCESS` with `CREATE_NEW_CONSOLE` is illegal and fails with
+/// `ERROR_INVALID_PARAMETER` (`0x80070057`).
+const TOKEN_SPAWN_CREATION_FLAGS: PROCESS_CREATION_FLAGS =
+    PROCESS_CREATION_FLAGS(CREATE_NEW_PROCESS_GROUP);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SCHTASKS_TIMEOUT: Duration = Duration::from_secs(3);
+const SHELL_LAUNCH_LOCK_HOLD: Duration = Duration::from_secs(15);
 const MAX_HKCU_STRING_BYTES: u32 = 32 * 1024;
 const MAX_PLUGIN_SCAN_DEPTH: usize = 3;
 const MAX_PLUGIN_DLL_LOCKS: usize = 256;
@@ -991,6 +998,16 @@ impl Drop for VariantGuard {
     }
 }
 
+fn extract_win32_error_code(err: &windows::core::Error) -> u32 {
+    let hr = err.code().0 as u32;
+    if (hr >> 16) == 0x8007 {
+        hr & 0xFFFF
+    } else {
+        // SAFETY: `GetLastError` is safe on any thread as a fallback for non-Win32 HRESULTs.
+        unsafe { GetLastError() }.0
+    }
+}
+
 fn spawn_via_desktop_shell_token(
     exe: &str,
     cmd_args: &[String],
@@ -1081,15 +1098,14 @@ fn spawn_via_desktop_shell_token(
             LOGON_WITH_PROFILE,
             PCWSTR(exe_w.as_ptr()),
             Some(PWSTR(cmdline_w.as_mut_ptr())),
-            PROCESS_CREATION_FLAGS(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP),
+            TOKEN_SPAWN_CREATION_FLAGS,
             None,
             cwd_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
             &startup,
             &mut proc_info,
         )
     } {
-        // SAFETY: `GetLastError` retrieves exact Win32 error (`ERROR_ELEVATION_REQUIRED` when UAC needed).
-        let code = unsafe { GetLastError() }.0;
+        let code = extract_win32_error_code(&err);
         return Err((Some(code), format!("CreateProcessWithTokenW failed: {err}")));
     }
 
@@ -1102,16 +1118,13 @@ fn spawn_via_desktop_shell_token(
     Ok((proc_info.dwProcessId, proc_info.hProcess))
 }
 
-fn spawn_via_explorer_com(exe: &str, cmd_args: &[String], cwd: Option<&Path>) -> Result<(), String> {
-    // SAFETY: Initializes STA COM apartment on this request thread, balanced by `ComApartmentGuard` when S_OK/S_FALSE.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let _com_guard = if hr.is_ok() {
-        Some(ComApartmentGuard)
-    } else {
-        None
-    };
-
-    // SAFETY: Invokes standard Explorer `ShellWindows` COM object to execute from Medium-IL shell context.
+/// Resolves Explorer's `IShellDispatch2` automation object for the active desktop shell.
+///
+/// # Safety
+/// The caller must have an active COM apartment on the current thread and must drop the returned
+/// `IShellDispatch2` before calling `CoUninitialize`.
+unsafe fn acquire_explorer_shell_dispatch_in_apartment() -> Result<IShellDispatch2, String> {
+    // SAFETY: Invokes standard Explorer `ShellWindows` COM objects within the caller's COM apartment.
     unsafe {
         let shell_windows: IShellWindows =
             CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)
@@ -1140,9 +1153,25 @@ fn spawn_via_explorer_com(exe: &str, cmd_args: &[String], cwd: Option<&Path>) ->
         let app_disp = folder_view
             .Application()
             .map_err(|e| format!("IShellFolderViewDual::Application failed: {e}"))?;
-        let shell_disp: IShellDispatch2 = app_disp
+        app_disp
             .cast()
-            .map_err(|e| format!("QueryInterface(IShellDispatch2) failed: {e}"))?;
+            .map_err(|e| format!("QueryInterface(IShellDispatch2) failed: {e}"))
+    }
+}
+
+fn spawn_via_explorer_com(exe: &str, cmd_args: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    // SAFETY: Initializes STA COM apartment on this request thread, balanced by `ComApartmentGuard` when S_OK/S_FALSE.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com_guard = if hr.is_ok() {
+        Some(ComApartmentGuard)
+    } else {
+        None
+    };
+
+    // Inner block ensures all COM proxies drop strictly before `ComApartmentGuard` uninitializes COM.
+    {
+        // SAFETY: COM apartment is initialized above and `shell_disp` drops before `_com_guard`.
+        let shell_disp = unsafe { acquire_explorer_shell_dispatch_in_apartment()? };
 
         let args_str = cmd_args
             .iter()
@@ -1150,23 +1179,127 @@ fn spawn_via_explorer_com(exe: &str, cmd_args: &[String], cwd: Option<&Path>) ->
             .collect::<Vec<_>>()
             .join(" ");
         let file_bstr = BSTR::from(exe);
-        let v_args = VariantGuard::bstr(&args_str);
-        let cwd_text = cwd.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let v_dir = VariantGuard::bstr(&cwd_text);
+        let v_args = if args_str.is_empty() {
+            VariantGuard::empty()
+        } else {
+            VariantGuard::bstr(&args_str)
+        };
+        let cwd_text = cwd
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let v_dir = if cwd_text.is_empty() {
+            VariantGuard::empty()
+        } else {
+            VariantGuard::bstr(&cwd_text)
+        };
         let v_op = VariantGuard::bstr("open");
         let v_show = VariantGuard::i4(SW_SHOWNORMAL.0);
 
-        shell_disp
-            .ShellExecute(&file_bstr, &v_args.0, &v_dir.0, &v_op.0, &v_show.0)
-            .map_err(|e| format!("IShellDispatch2::ShellExecute failed: {e}"))?;
+        // SAFETY: `shell_disp` belongs to the active COM apartment and all BSTR/VARIANT args are initialized.
+        unsafe {
+            shell_disp
+                .ShellExecute(&file_bstr, &v_args.0, &v_dir.0, &v_op.0, &v_show.0)
+                .map_err(|e| format!("IShellDispatch2::ShellExecute failed: {e}"))?;
+        }
     }
     Ok(())
 }
 
+fn spawn_via_shell_execute(exe: &str, cmd_args: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    let exe_w: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+    let args_str = cmd_args
+        .iter()
+        .map(|a| quote_win32_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let params_w: Option<Vec<u16>> = if args_str.is_empty() {
+        None
+    } else {
+        Some(args_str.encode_utf16().chain(std::iter::once(0)).collect())
+    };
+    let cwd_w: Option<Vec<u16>> = cwd
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| {
+            p.as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+
+    // SAFETY: `exe_w`, optional `params_w`, and optional `cwd_w` are NUL-terminated for `ShellExecuteW`.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(exe_w.as_ptr()),
+            params_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            cwd_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code <= 32 {
+        // SAFETY: `GetLastError` retrieves exact Win32 error after `ShellExecuteW` failure.
+        let win32 = unsafe { GetLastError() }.0;
+        return Err(format!("ShellExecuteW failed (code={code}, win32={win32})."));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
 enum LaunchModeOutcome {
     Child(std::process::Child),
     WithHandle { pid: u32, handle_raw: usize },
     ExplorerShell,
+}
+
+fn spawn_trusted_genshin_process_with<FTok, FCom, FDir, FShell>(
+    elevated: bool,
+    mut token_spawn: FTok,
+    mut explorer_com_spawn: FCom,
+    mut direct_spawn: FDir,
+    mut shell_execute_spawn: FShell,
+) -> Result<LaunchModeOutcome, String>
+where
+    FTok: FnMut() -> Result<(u32, HANDLE), (Option<u32>, String)>,
+    FCom: FnMut() -> Result<(), String>,
+    FDir: FnMut() -> std::io::Result<std::process::Child>,
+    FShell: FnMut() -> Result<(), String>,
+{
+    if elevated {
+        match token_spawn() {
+            Ok((pid, handle)) => {
+                return Ok(LaunchModeOutcome::WithHandle {
+                    pid,
+                    handle_raw: handle.0 as usize,
+                });
+            }
+            Err((code_opt, token_err)) => match explorer_com_spawn() {
+                Ok(()) => return Ok(LaunchModeOutcome::ExplorerShell),
+                Err(com_err) => {
+                    if code_opt == Some(ERROR_ELEVATION_REQUIRED.0) {
+                        return Err(com_err);
+                    }
+                    return Err(format!(
+                        "{token_err}; Explorer shell fallback failed: {com_err}"
+                    ));
+                }
+            },
+        }
+    }
+
+    match direct_spawn() {
+        Ok(child) => Ok(LaunchModeOutcome::Child(child)),
+        Err(err) => {
+            if err.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED.0 as i32) {
+                shell_execute_spawn()?;
+                return Ok(LaunchModeOutcome::ExplorerShell);
+            }
+            Err(format!("Failed to spawn Genshin executable: {err}"))
+        }
+    }
 }
 
 fn spawn_trusted_genshin_process(
@@ -1174,36 +1307,25 @@ fn spawn_trusted_genshin_process(
     cmd_args: &[String],
     cwd: Option<&Path>,
 ) -> Result<LaunchModeOutcome, String> {
-    if is_process_elevated() {
-        match spawn_via_desktop_shell_token(exe, cmd_args, cwd) {
-            Ok((pid, handle)) => {
-                return Ok(LaunchModeOutcome::WithHandle {
-                    pid,
-                    handle_raw: handle.0 as usize,
-                });
+    spawn_trusted_genshin_process_with(
+        is_process_elevated(),
+        || spawn_via_desktop_shell_token(exe, cmd_args, cwd),
+        || spawn_via_explorer_com(exe, cmd_args, cwd),
+        || {
+            let mut command = Command::new(exe);
+            if !cmd_args.is_empty() {
+                command.args(cmd_args);
             }
-            Err((Some(code), _)) if code == ERROR_ELEVATION_REQUIRED.0 => {
-                spawn_via_explorer_com(exe, cmd_args, cwd)?;
-                return Ok(LaunchModeOutcome::ExplorerShell);
+            if let Some(parent) = cwd
+                && !parent.as_os_str().is_empty()
+            {
+                command.current_dir(parent);
             }
-            Err((_, msg)) => return Err(msg),
-        }
-    }
-
-    let mut command = Command::new(exe);
-    if !cmd_args.is_empty() {
-        command.args(cmd_args);
-    }
-    if let Some(parent) = cwd
-        && !parent.as_os_str().is_empty()
-    {
-        command.current_dir(parent);
-    }
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    command
-        .spawn()
-        .map(LaunchModeOutcome::Child)
-        .map_err(|e| format!("Failed to spawn Genshin executable: {e}"))
+            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            command.spawn()
+        },
+        || spawn_via_shell_execute(exe, cmd_args, cwd),
+    )
 }
 
 /// Launches (or dry-runs) Genshin Impact in Unity borderless windowed mode.
@@ -1404,7 +1526,7 @@ pub fn launch_genshin_borderless(
             let _ = std::thread::Builder::new()
                 .name("gh-game-lock-hold".to_owned())
                 .spawn(move || {
-                    std::thread::sleep(Duration::from_secs(5));
+                    std::thread::sleep(SHELL_LAUNCH_LOCK_HOLD);
                     drop(locks);
                 });
             BorderlessLaunchResult {
@@ -1856,5 +1978,156 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn token_spawn_flags_and_win32_error_extraction() {
+        const CREATE_NEW_CONSOLE_BIT: u32 = 0x0000_0010;
+        assert_eq!(TOKEN_SPAWN_CREATION_FLAGS.0 & DETACHED_PROCESS, 0);
+        assert_eq!(TOKEN_SPAWN_CREATION_FLAGS.0 & CREATE_NEW_CONSOLE_BIT, 0);
+
+        let err_invalid_param = windows::core::Error::from_hresult(HRESULT::from_win32(87));
+        assert_eq!(extract_win32_error_code(&err_invalid_param), 87);
+
+        let err_elev = windows::core::Error::from_hresult(HRESULT::from_win32(
+            ERROR_ELEVATION_REQUIRED.0,
+        ));
+        assert_eq!(extract_win32_error_code(&err_elev), 740);
+    }
+
+    #[test]
+    fn spawn_trusted_genshin_process_with_fallback_matrix() {
+        // 1. Elevated + token spawn succeeds -> returns WithHandle, COM fallback skipped.
+        let mut com_called = false;
+        let out = spawn_trusted_genshin_process_with(
+            true,
+            || Ok((4242, HANDLE(0x1234 as *mut c_void))),
+            || {
+                com_called = true;
+                Ok(())
+            },
+            || unreachable!("direct spawn must not run when elevated"),
+            || unreachable!("shell execute must not run when elevated"),
+        )
+        .expect("elevated token ok");
+        assert!(!com_called);
+        assert!(matches!(
+            out,
+            LaunchModeOutcome::WithHandle {
+                pid: 4242,
+                handle_raw: 0x1234
+            }
+        ));
+
+        // 2. Elevated + ERROR_ELEVATION_REQUIRED (740) -> Explorer COM -> ExplorerShell.
+        let mut com_called = false;
+        let out = spawn_trusted_genshin_process_with(
+            true,
+            || Err((Some(ERROR_ELEVATION_REQUIRED.0), "need elevation".to_owned())),
+            || {
+                com_called = true;
+                Ok(())
+            },
+            || unreachable!(),
+            || unreachable!(),
+        )
+        .expect("elevated 740 com fallback");
+        assert!(com_called);
+        assert!(matches!(out, LaunchModeOutcome::ExplorerShell));
+
+        // 3. Elevated + ERROR_SERVICE_DISABLED (1058, seclogon off) -> Explorer COM -> ExplorerShell.
+        let mut com_called = false;
+        let out = spawn_trusted_genshin_process_with(
+            true,
+            || Err((Some(1058), "seclogon disabled".to_owned())),
+            || {
+                com_called = true;
+                Ok(())
+            },
+            || unreachable!(),
+            || unreachable!(),
+        )
+        .expect("elevated 1058 com fallback");
+        assert!(com_called);
+        assert!(matches!(out, LaunchModeOutcome::ExplorerShell));
+
+        // 4. Elevated + ERROR_ELEVATION_REQUIRED + COM fails -> returns com_err directly.
+        let err = spawn_trusted_genshin_process_with(
+            true,
+            || Err((Some(ERROR_ELEVATION_REQUIRED.0), "need elevation".to_owned())),
+            || Err("com broken".to_owned()),
+            || unreachable!(),
+            || unreachable!(),
+        )
+        .expect_err("elevated 740 com error");
+        assert_eq!(err, "com broken");
+
+        // 5. Elevated + non-740 error + COM fails -> returns combined error with both messages.
+        let err = spawn_trusted_genshin_process_with(
+            true,
+            || Err((Some(87), "token invalid param".to_owned())),
+            || Err("com broken".to_owned()),
+            || unreachable!(),
+            || unreachable!(),
+        )
+        .expect_err("elevated non-740 + com error");
+        assert!(err.contains("token invalid param"), "got {err}");
+        assert!(err.contains("com broken"), "got {err}");
+
+        // 6. Non-elevated + direct spawn hits 740 -> ShellExecuteW -> ExplorerShell.
+        let mut shell_called = false;
+        let out = spawn_trusted_genshin_process_with(
+            false,
+            || unreachable!("token spawn must not run when non-elevated"),
+            || unreachable!("explorer COM must not run when non-elevated"),
+            || Err(std::io::Error::from_raw_os_error(
+                ERROR_ELEVATION_REQUIRED.0 as i32,
+            )),
+            || {
+                shell_called = true;
+                Ok(())
+            },
+        )
+        .expect("non-elevated 740 shell fallback");
+        assert!(shell_called);
+        assert!(matches!(out, LaunchModeOutcome::ExplorerShell));
+
+        // 7. Non-elevated + direct spawn hits ENOENT (2) -> returns direct error, skips ShellExecuteW.
+        let mut shell_called = false;
+        let err = spawn_trusted_genshin_process_with(
+            false,
+            || unreachable!(),
+            || unreachable!(),
+            || Err(std::io::Error::from_raw_os_error(2)),
+            || {
+                shell_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("non-elevated enoent error");
+        assert!(!shell_called);
+        assert!(err.contains("Failed to spawn Genshin executable:"), "got {err}");
+    }
+
+    #[test]
+    fn explorer_shell_dispatch_com_chain_resolves_when_desktop_present() {
+        // SAFETY: `GetShellWindow` is thread-safe and returns null when no desktop shell is present.
+        if unsafe { GetShellWindow() }.0.is_null() {
+            return;
+        }
+        // SAFETY: Initializes STA COM for this test thread; balanced by `ComApartmentGuard` on S_OK/S_FALSE.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let _com_guard = if hr.is_ok() {
+            Some(ComApartmentGuard)
+        } else {
+            None
+        };
+        {
+            // SAFETY: COM apartment is active above and any returned `IShellDispatch2` drops before `_com_guard`.
+            let res = unsafe { acquire_explorer_shell_dispatch_in_apartment() };
+            if let Err(err) = res {
+                panic!("Explorer ShellWindows -> IShellDispatch2 COM chain failed: {err}");
+            }
+        }
     }
 }
