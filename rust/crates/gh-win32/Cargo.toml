@@ -10,7 +10,7 @@ gh-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
     # Core Win32 types, handles, errors
@@ -19,7 +19,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
     "Win32_System_StationsAndDesktops",
-    # P0.2: wgc_hdr.rs (DXGI HDR detection, DisplayConfig SDR white level, D3D11/WGC R16G16B16A16Float)
+    # P0.2: wgc_hdr.rs (DXGI H[target.'cfg(windows)'.dependencies.windows]DR detection, DisplayConfig SDR white level, D3D11/WGC R16G16B16A16Float)
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Direct3D11",

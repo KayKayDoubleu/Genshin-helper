@@ -45,8 +45,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
 /// Maximum automatic install retries per target version before requiring manual action.
@@ -817,46 +820,64 @@ fn spawn_verified_installer_exe(
         .chain(std::iter::once(0))
         .collect();
 
-    // SAFETY: All wide strings are NUL-terminated for the duration of `ShellExecuteW`, and
-    // `locked` remains open across UAC elevation so `%LOCALAPPDATA%\updates` cannot be swapped mid-prompt.
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            w!("runas"),
-            PCWSTR(exe_w.as_ptr()),
-            PCWSTR(args_w.as_ptr()),
-            PCWSTR(cwd_w.as_ptr()),
-            SW_SHOWNORMAL,
-        )
-    };
-    drop(locked);
-    if (res.0 as isize) <= 32 {
-        return Err(format!(
-            "Windows declined or failed to start installer (ShellExecute code {})",
-            res.0 as isize
-        ));
+    #[cfg(windows)]
+    {
+        // SAFETY: All wide strings are NUL-terminated for the duration of `ShellExecuteW`, and
+        // `locked` remains open across UAC elevation so `%LOCALAPPDATA%\updates` cannot be swapped mid-prompt.
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("runas"),
+                PCWSTR(exe_w.as_ptr()),
+                PCWSTR(args_w.as_ptr()),
+                PCWSTR(cwd_w.as_ptr()),
+                SW_SHOWNORMAL,
+            )
+        };
+        drop(locked);
+        if (res.0 as isize) <= 32 {
+            return Err(format!(
+                "Windows declined or failed to start installer (ShellExecute code {})",
+                res.0 as isize
+            ));
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let _ = (&exe_w, &args_w, &cwd_w, locked);
+        Err("in-place installer launch is not supported on Linux".to_string())
+    }
 }
 
 fn open_https_url_in_browser(url: &str, repo: &str) -> Result<(), String> {
     if !is_allowed_release_page_url_for_repo(url, repo, false) {
         return Err(format!("refused to open untrusted GitHub release URL: {url}"));
     }
-    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `wide` is NUL-terminated for the duration of `ShellExecuteW`.
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(wide.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
-        return Err(format!("failed to open browser URL (code {})", res.0 as isize));
+    #[cfg(windows)]
+    {
+        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated for the duration of `ShellExecuteW`.
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!("failed to open browser URL (code {})", res.0 as isize));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("failed to open browser URL via xdg-open: {e}"))?;
     }
     Ok(())
 }

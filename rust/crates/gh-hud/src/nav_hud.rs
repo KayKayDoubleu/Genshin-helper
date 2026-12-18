@@ -28,8 +28,12 @@ use tiny_skia::{
     FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
     PixmapMut, PixmapPaint, PremultipliedColorU8, Stroke, Transform,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_APP};
+#[cfg(not(windows))]
+const WM_APP: u32 = 0x8000;
 
 // ---------------------------------------------------------------------------
 // Public Constants
@@ -4534,13 +4538,20 @@ struct NavHandler {
 
 impl NavHandler {
     fn cursor_over_hud(&self) -> bool {
-        let Some(rect) = self.last_hud_screen_rect else {
-            return false;
-        };
-        let mut pt = POINT::default();
-        // SAFETY: `GetCursorPos` writes cursor screen coordinates into a valid stack `POINT`.
-        let ok = unsafe { GetCursorPos(&mut pt).is_ok() };
-        ok && point_in_rect(pt.x, pt.y, rect)
+        #[cfg(windows)]
+        {
+            let Some(rect) = self.last_hud_screen_rect else {
+                return false;
+            };
+            let mut pt = POINT::default();
+            // SAFETY: `GetCursorPos` writes cursor screen coordinates into a valid stack `POINT`.
+            let ok = unsafe { GetCursorPos(&mut pt).is_ok() };
+            ok && point_in_rect(pt.x, pt.y, rect)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     fn update_hover_fade(
@@ -4974,6 +4985,7 @@ impl LayeredHandler for NavHandler {
                     self.render_timer_active = false;
                 }
                 self.stop_guide_anim(ctx);
+                #[cfg(windows)]
                 // SAFETY: Valid HWND on owning UI thread; post asynchronously so `layered_wnd_proc`
                 // finishes releasing `&mut self` / `&mut WindowState` before `DestroyWindow` runs.
                 unsafe {

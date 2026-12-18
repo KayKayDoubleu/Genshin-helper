@@ -19,7 +19,10 @@ use gh_core::frame::RectI32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, IntSize, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+#[cfg(not(windows))]
+const WM_APP: u32 = 0x8000;
 
 pub const WM_APP_MMAP_UPDATE: u32 = WM_APP + 31;
 pub const WM_APP_MMAP_HIDE: u32 = WM_APP + 32;

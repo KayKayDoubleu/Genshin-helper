@@ -17,7 +17,10 @@ use std::time::Instant;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+#[cfg(not(windows))]
+const WM_APP: u32 = 0x8000;
 
 pub const TOAST_FADE_DURATION_MS: u64 = 350;
 pub const TOAST_FADE_TICK_MS: u32 = 25;

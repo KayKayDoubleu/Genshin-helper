@@ -35,6 +35,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
@@ -279,17 +280,29 @@ impl MinimapPreLostRingBuffer {
 }
 
 pub fn local_timestamp_compact_and_iso() -> (String, String) {
-    // SAFETY: `GetLocalTime` writes a stack-allocated `SYSTEMTIME` struct.
-    let st = unsafe { GetLocalTime() };
-    let compact = format!(
-        "{:04}{:02}{:02}_{:02}{:02}{:02}",
-        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
-    );
-    let iso = format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
-        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
-    );
-    (compact, iso)
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetLocalTime` writes a stack-allocated `SYSTEMTIME` struct.
+        let st = unsafe { GetLocalTime() };
+        let compact = format!(
+            "{:04}{:02}{:02}_{:02}{:02}{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        );
+        let iso = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
+        );
+        (compact, iso)
+    }
+    #[cfg(not(windows))]
+    {
+        let dur = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = dur.as_secs();
+        let ms = dur.subsec_millis();
+        (format!("{secs}"), format!("{secs}.{ms:03}"))
+    }
 }
 
 pub type BrowserStateReader = Arc<dyn Fn() -> Map<String, Value> + Send + Sync>;

@@ -5,6 +5,7 @@
 
 pub mod diag_annotate;
 pub mod fonts;
+#[cfg_attr(not(windows), path = "layered_linux.rs")]
 pub mod layered;
 pub mod mmap_overlay;
 pub mod nav_hud;

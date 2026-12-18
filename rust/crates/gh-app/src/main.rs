@@ -56,8 +56,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
 #[derive(Debug, Clone, Parser)]
@@ -146,17 +149,24 @@ fn should_auto_elevate(args: &CliArgs, env_no_elevate: bool, is_elevated: bool) 
 }
 
 fn open_shell_target(target: &str) {
-    let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `wide` is NUL-terminated for the duration of `ShellExecuteW`.
-    unsafe {
-        let _ = ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(wide.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
+    #[cfg(windows)]
+    {
+        let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated for the duration of `ShellExecuteW`.
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
     }
 }
 
@@ -502,7 +512,7 @@ async fn main() {
         mmap_view::LocatorRegistrar::new(Arc::clone(&locator)),
     )));
     let state_slot_gp = Arc::clone(&state_slot);
-    let gamepad_mgr = GamepadManager::new(
+    let gamepad_mgr = Arc::new(GamepadManager::new(
         cfg.gamepad.clone(),
         Arc::new(move |act: &str| {
             if let Some(st) = state_slot_gp
@@ -522,7 +532,7 @@ async fn main() {
                 gh_app::dispatch_hotkey_action(&st, act);
             }
         }),
-    );
+    ));
 
     let state = Arc::new(AppState {
         paths: paths.clone(),
