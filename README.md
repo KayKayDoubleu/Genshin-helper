@@ -10,8 +10,14 @@
     <a href="https://github.com/tuanminh26596/Genshin-helper/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tuanminh26596/Genshin-helper/ci.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0ea5e9?style=flat-square" alt="Windows 10/11 x64">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License"></a>
-    <a href="https://discord.gg/DdA4qyvqH3"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Community"></a>
     <a href="https://ko-fi.com/minmories"><img src="https://img.shields.io/badge/Ko--fi-minmories-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
+  </p>
+  <p>
+    <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><img src="https://img.shields.io/badge/Download-Setup%20(%E2%89%889%20MB)-0284c7?style=for-the-badge&logo=github&logoColor=white" alt="Download Setup v5.10.3 (~8.9 MB)" /></a>
+    &nbsp;
+    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=en"><img src="https://img.shields.io/badge/Illustrated%20Encyclopedia-12%20Video%20Guides-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Illustrated Encyclopedia — 12 Interactive Video Guides" /></a>
+    &nbsp;
+    <a href="https://discord.gg/DdA4qyvqH3"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord Community" /></a>
   </p>
   <p>
     <img src="docs/media/demo-v57-en.gif" alt="Genshin-Helper v5.10.3 demo: 60 Hz Web Map Sync, M-Map Route Overlay, Live Radar + Guide Card, Mobile LAN Companion, and 100% Passive CV proof" width="800" />
@@ -19,10 +25,6 @@
     <sub><em>60 Hz Web Map Sync · M-Map Route Overlay · Live Radar &amp; Guide Card · Mobile LAN Companion · ~2% CPU 100% Passive CV</em></sub>
   </p>
   <p>
-    <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><strong>⬇ Download Setup v5.10.3 (~8.9 MB)</strong></a>
-    &nbsp;·&nbsp;
-    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=en"><strong>📖 Illustrated Encyclopedia</strong></a>
-    &nbsp;·&nbsp;
     <a href="#supported-interactive-maps">Supported Maps</a>
     &nbsp;·&nbsp;
     <a href="#quick-start">Quick Start</a>
@@ -31,13 +33,28 @@
     &nbsp;·&nbsp;
     <a href="#quick-troubleshooting">Troubleshooting</a>
     &nbsp;·&nbsp;
-    <a href="https://discord.gg/DdA4qyvqH3">Discord Support</a>
+    <a href="https://discord.gg/DdA4qyvqH3">Discord</a>
     &nbsp;·&nbsp;
     <a href="#support-the-project">☕ Support / Donate</a>
   </p>
 </div>
 
+> [!TIP]
+> **Skip the wall of text — watch the [Illustrated Web Encyclopedia (12 Video Guides · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=en)!**
+> Every feature has a 10–20s clip with clickable step captions, instant search, and 1-click setup links.
+
+| Topic | Jump Straight to the Video Guide |
+| --- | --- |
+| **30s Setup & Extension Folder** | [▶ Install Setup & Load `extension` (`Chrome / Edge / Brave / Firefox`)](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-install) |
+| **`M` Auto-Sync vs `Alt+F` Mark** | [▶ Why `M` only syncs position + AppSample auto-skip & 360° tracking](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-sync) |
+| **Mini-HUD, Guide Cards & Live Radar** | [▶ `Alt+H` Guide Cards, <code>Alt+`</code> Radar (+2.8× zoom) & Borderless tip](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) |
+| **Farming Routes & `M`-Map Overlay** | [▶ 4-Tab Route Center, `#gh-route-drawer`, Filter-OFF `Alt+F` & Detour `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-routes) |
+| **6-Way Cross-Map & 1-Tap Paimon.moe** | [▶ Migrate pins (`HoYoLAB ↔ AppSample ↔ Kongying`) + 1-Tap Wish Import](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-crossmap) |
+| **15 Hotkeys, Gamepad & Bug Report** | [▶ Rebind keys / Safe Gamepad Preset + UID-safe `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hotkeys) |
+
 ---
+
+<a id="supported-interactive-maps"></a>
 
 ## Supported Interactive Maps
 
@@ -55,13 +72,13 @@
 
 **Genshin-Helper** is a local-only, **100% passive Computer Vision** companion for **Genshin Impact (Windows 10/11 x64)** — pure Rust (`0` external DLLs, `~2%` CPU, `0%` in Standby) that tracks your real-time position & 360° camera without reading game memory, injecting DLLs, or sending fake inputs.
 
-- **Multi-Map Live Sync, Full `VI / EN / JA / RU` Localization & Manual Floor Lock:** Instant 60 Hz sync across HoYoLAB, AppSample & Kongying Tavern with full Vietnamese/English/Japanese/Russian UI and pin localization (even when the web map uses another language), a crisp 4-corner target reticle, and **`Shift + Right-Click`** to snap position / lock underground floors.
-- **Floating Live Radar (60 fps, ``Alt + ` ``) & M-Map Route Overlay:** Radar is default OFF (`0%` CPU/RAM) with official pin icons, high-contrast floor badges (`▲`/`▼`/`↕`), 360° camera cone, filter sync, and colored route polylines; M-Map projects active farming routes directly onto fullscreen in-game Map (`M`).
-- **Route Center, Web Map Drawer, Detour (`Alt + V` / `Alt + F7`) & 1-Tap Paimon.moe:** Smart EN/JA/IME/yomigana route search & community packs, Web Map All-Sections Overview + persistent Route Side Drawer (`Pick on Web Map`, section toggle/export, per-section vs. full reset), manual-first collectible progress (waypoint/teleport breadcrumbs skipped locally on `Alt + F`, numbered badges & `Alt + E` wrap on collectibles only), off-route detour (`Alt + V`), `Alt + F7` stop, and 1-tap Paimon.moe wish import.
-- **Capture-Ready Mini-HUD & Auto-Matched Guide Cards (`Alt + H` / `Alt + N`):** 360° click-through Mini-HUD and proximity Guide Card — downloaded BetterGI & custom routes auto-match 2-tier HoYoLAB + live AppSample guides (and preview the upcoming collectible on waypoints, with `Alt + N` tip cycling) plus OBS / Screenshot / NVIDIA `Alt + F9` visibility toggle.
-- **Controller / Gamepad Support (Xbox, PlayStation & Switch):** Read-only `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`) with auto-detected shrunk controller HUD (`~0.835×`), M-Map controller parity, and live combo recording in **Popup → Tab 4 → Controller**.
-- **Automatic Windows HDR Capture & 60 Hz Multi-Floor Tracking:** Auto-detects HDR displays (`IDXGIOutput6` + 16-bit WGC tonemapping, GDI `SRCCOPY` fallback on SDR), hybrid SIFT + Wiener phase correlation + 0.5× structural Surface ↔ Underground detection, post-teleport underground relocation, and offline RootSIFT full-Teyvat relocation.
-- **Mobile LAN Companion (`:8766`), Signed Firefox `.xpi` & Verified Updater:** Scan Wi-Fi QR for 1:1 mobile map + quick mark; Mozilla-signed `.xpi` for Firefox 140+; FIPS 180-4 `SHA256SUMS.txt` + GitHub build-provenance attestation and zero-UAC Scheduled Task (`GenshinHelper_Elevated`).
+- **Multi-Map 60 Hz Sync (`VI / EN / JA / RU`) & Manual Floor Lock:** Instant sync across HoYoLAB, AppSample & Kongying with full localization, 360° Minimap tracking + HDR tonemapping, and `Shift + Right-Click` underground floor lock.
+- **Floating Live Radar (``Alt + ` ``) & M-Map Route Overlay:** Default-OFF 60 fps radar with official icons, floor badges (`▲`/`▼`/`↕`), camera cone, and fullscreen in-game Map (`M`) route projection.
+- **Route Center, 6-Way Sync & 1-Tap Paimon.moe:** Community route packs + `#gh-route-drawer` section picker, `Alt + V` detour / `Alt + F7` stop, 6-way pin migrator with 1-click Undo, and Paimon.moe wish import without PowerShell.
+- **Capture-Ready Mini-HUD, Guide Cards (`Alt + H` / `Alt + N`) & Gamepad:** Language-matched screenshot hints (`Alt + N` cycles tips), OBS / `Alt + F9` visibility switch, and read-only `XInput` + HID (`DualSense`, `DualShock 4`, `Switch Pro`).
+- **Mobile LAN Companion (`:8766`), Signed `.xpi` & Verified Updates:** Wi-Fi QR mobile map, Mozilla-signed Firefox `.xpi`, `SHA256SUMS.txt` + GitHub build provenance, and zero-UAC Scheduled Task (`GenshinHelper_Elevated`).
+
+> Full technical breakdown & screenshots: see the **[Illustrated Encyclopedia](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-popup)**.
 
 | In-Game Mini-HUD, Guide Card & Live Radar Route | 100% Passive CV Proof (~2% CPU · 181 MB RAM) |
 | :---: | :---: |
@@ -84,18 +101,18 @@
 
 ---
 
+<a id="quick-start"></a>
+
 ## Quick Start
 
-> 📖 **New here or migrating from another map?** Open the **[Illustrated Web Encyclopedia](https://tuanminh26596.github.io/Genshin-helper/?lang=en)** for visual step-by-step screenshots of every feature (Control Deck, Live Radar, M-Map Routes, Underground Auto-Track, Cross-Map 6-Way Sync, Controller Combos & LAN Companion).
+> ▶ **Prefer watching?** Follow the **[30-Second Install Video Guide](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-install)** (includes 1-click copy buttons for `chrome://extensions` / `about:addons`).
 
-1. **Install the Desktop App:** Download **`GenshinHelper-Setup-v5.10.3.exe`** (`~9.0 MB`, `0` external DLLs) from [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) and run it as **Administrator** *(required by Windows UIPI so hotkeys & HUD overlays work over Genshin)*. `GenshinHelper.exe` has **no main window** — it runs quietly in the **Windows System Tray** (`^` near clock) and auto-downloads public HoYoLAB map metadata (~15 MB) once on first launch (~10–20s).
-2. **Install the Browser Extension (1-Time Setup):** Setup automatically opens the **Extension Setup Guide** (`install_extension.html`) when finished *(reopen anytime via **Start Menu → Genshin Helper → Browser Extension Setup Guide**)*.
-   - **Chrome / Microsoft Edge / Brave:** Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`) → enable **Developer mode** → click **Load unpacked** → select the **`extension` folder** inside your install directory (default `C:\Program Files\Genshin Helper\extension` — select the folder itself, **not** `manifest.json` inside it) → pin the compass icon to your toolbar.
-   - **Firefox (140+):** Download the Mozilla-signed **`GenshinHelper-Firefox-v5.10.3.xpi`** from [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) → drag & drop it into Firefox (or `about:addons` → gear icon → *Install Add-on From File...*). Setup pre-registers Native Messaging so the Power button works automatically.
-3. **Open Any Supported Map & Check `ON`:** Open [**HoYoLAB**](https://act.hoyolab.com/ys/app/interactive-map/index.html#/map/2), [**AppSample**](https://genshin-impact-map.appsample.com/#/), or [**Kongying Tavern v3**](https://v3.yuanshen.site/#/) *(press `F5` if already open)* and confirm the pinned extension badge shows green **`ON`**.
-4. **Set Borderless Windowed & Press `M`:** Set Genshin Impact to **Borderless Windowed** *(or click **Launch Borderless** inside the Extension Popup)*, press **`M`** once (~1 second) until you hear a soft chime, then close `M` and explore!
-
-> **Updating from an older version?** Just run the new Setup EXE over your existing install, then open `chrome://extensions` / `edge://extensions` and click **Reload (↻)** once on Genshin Helper (all hotkeys and settings stay intact). On Firefox, install the new `.xpi`.
+1. **Install Desktop App:** Download **`GenshinHelper-Setup-v5.10.3.exe`** (`~9.0 MB`) from [**GitHub Releases**](https://github.com/tuanminh26596/Genshin-helper/releases/latest) and run as **Administrator** *(no main window — runs quietly in the System Tray `^`, downloads ~15 MB public map metadata on first run)*.
+2. **Load Extension (1-Time):** Setup opens the Setup Guide automatically:
+   - **Chrome / Edge / Brave:** Open `chrome://extensions` → **Developer mode** → **Load unpacked** → pick the **`extension` folder** inside your install folder (`C:\Program Files\Genshin Helper\extension`, NOT `manifest.json`) → pin the icon.
+   - **Firefox 140+:** Drag Mozilla-signed **`GenshinHelper-Firefox-v5.10.3.xpi`** from Releases onto Firefox / `about:addons`.
+3. **Open a Map & Verify `ON`:** Open **HoYoLAB**, **AppSample**, or **Kongying v3** (`F5` if open) and confirm green **`ON`** in the Popup.
+4. **Borderless + Press `M`:** Set Genshin to **Borderless Windowed** *(or click **Launch Borderless** in Tab 2)* → press **`M`** once (~1s) → explore! *(Updating? Re-run Setup EXE and click **Reload ↻** in `chrome://extensions`.)*
 
 <details>
 <summary><strong>🛠️ Build from Source (Rust 1.92+ / Edition 2024), CLI Flags &amp; Config</strong></summary>
@@ -141,9 +158,17 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 | **Edit Layout / Switch Window** | `Alt + F3` / `Alt + Q` | Drag/resize Mini-HUD & Radar layout (works even before first sync) / switches focus Game ↔ Map tab. |
 | **Bug Report (`.zip`)** | `Alt + F12` | Creates a UID-blurred diagnostic `.zip` bundle for Discord `#report-a-bug`. (Map `M` auto-syncs position & cave floor.) |
 
+- **All 15 hotkeys + Gamepad safe presets & live conflict advisor:** see **[Encyclopedia §9](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hotkeys)** (`M` syncs position only — `Alt + F` marks collectible pins).
+
+<details>
+<summary><strong>⚙️ Game-Key Protection, Manual Floor Lock &amp; OBS / NVIDIA Capture Tips</strong></summary>
+<br/>
+
 - **Game keys stay safe:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` share F2 (Co-op), F3 (Wish), F5 (Events), and F6 (Miliastra Wonderland) with Genshin, but while the game is in front the app swallows the key, so no menu opens, even while you hold `Shift` to sprint. If another program (NVIDIA / AMD overlay, Discord, Steam, or any app with a global shortcut) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one. Updating keeps the hotkeys you set yourself.
 - **Manual Position & Floor Lock:** **`Shift + Right-Click`** anywhere on the web map (or use the **Set location** toolbar button) to manually snap your character position and optionally lock an underground floor.
 - **Recording Tip:** Enable **Show HUD in screenshots & video** in Popup Control tab for OBS / `Win+Shift+S` / Share Screen. For NVIDIA `Alt + F9`, also enable **Desktop Capture** in NVIDIA Overlay (`Alt + Z`) → Settings → Privacy Control.
+
+</details>
 
 ---
 
@@ -208,6 +233,8 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 </details>
 
 ---
+
+<a id="support-the-project"></a>
 
 ## Support the Project
 
