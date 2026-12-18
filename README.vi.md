@@ -15,7 +15,7 @@
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><img src="https://img.shields.io/badge/T%E1%BA%A3i%20App-B%E1%BB%99%20c%C3%A0i%20(%E2%89%889%20MB)-0284c7?style=for-the-badge&logo=github&logoColor=white" alt="Tải Bộ cài v5.10.3 (~8.9 MB)" /></a>
     &nbsp;
-    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=vi"><img src="https://img.shields.io/badge/B%C3%A1ch%20Khoa%20To%C3%A0n%20Th%C6%B0-12%20Video%20H%C6%B0%E1%BB%9Bng%20D%E1%BA%ABn-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Bách khoa Toàn thư — 12 Video Hướng dẫn" /></a>
+    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=vi"><img src="https://img.shields.io/badge/B%C3%A1ch%20Khoa%20To%C3%A0n%20Th%C6%B0-13%20Video%20H%C6%B0%E1%BB%9Bng%20D%E1%BA%ABn-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Bách khoa Toàn thư — 13 Video Hướng dẫn" /></a>
     &nbsp;
     <a href="https://discord.gg/DdA4qyvqH3"><img src="https://img.shields.io/badge/Discord-C%E1%BB%99ng%20%C4%91%E1%BB%93ng-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Cộng đồng Discord" /></a>
   </p>
@@ -40,7 +40,7 @@
 </div>
 
 > [!TIP]
-> **Không cần đọc hết README dài dòng — hãy mở ngay [Bách Khoa Toàn Thư (12 Video Hướng Dẫn · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi)!**
+> **Không cần đọc hết README dài dòng — hãy mở ngay [Bách Khoa Toàn Thư (13 Video Hướng Dẫn · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi)!**
 > Mỗi tính năng đều có clip 10–20 giây kèm dải bước bấm để tua, tìm kiếm nhanh và nút copy sẵn link cài đặt.
 
 | Bạn đang cần xem gì? | Mở thẳng Video Hướng Dẫn (10–20 giây) |
@@ -48,7 +48,7 @@
 | **Cài đặt 30 giây & nạp thư mục `extension`** | [▶ Cài Setup & Nạp Extension (`Chrome / Edge / Brave / Firefox`)](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-install) |
 | **Phân biệt `M` đồng bộ vs `Alt+F` đánh dấu** | [▶ Vì sao `M` chỉ khớp vị trí + AppSample tự bỏ qua ghim NPC](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-sync) |
 | **Mini-HUD, Thẻ ảnh & Live Radar 60 fps** | [▶ Bật `Alt+H` ảnh gợi ý, Radar (+2.8× zoom) & mẹo Borderless](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-hud-radar) |
-| **Chạy Route & Phủ Tuyến lên Map (`M`)** | [▶ Trung tâm Route 4 Tab, `#gh-route-drawer`, Filter-OFF `Alt+F` & `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-routes) |
+| **Chạy Route & Phủ Tuyến lên Map (`M`)** | [▶ Trung tâm Route 4 Tab, `#gh-route-drawer`, Filter-OFF `Alt+F` & `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-routes) · [Tạo & Xuất `.ghroute.json`](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-route-export) |
 | **Đồng bộ 6 chiều & Cầu nguyện Paimon.moe** | [▶ Chuyển ghim (`HoYoLAB ↔ AppSample ↔ Kongying`) + Nhập Wish 1 chạm](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-crossmap) |
 | **15 Phím tắt, Tay cầm & Báo lỗi `.zip`** | [▶ Đổi phím / Bộ an toàn Tay cầm + Chụp `Alt+F12` sạch UID](https://tuanminh26596.github.io/Genshin-helper/?lang=vi#sec-hotkeys) |
 

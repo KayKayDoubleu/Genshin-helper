@@ -15,7 +15,7 @@
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-%D0%A3%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA%20(%E2%89%889%20%D0%9C%D0%91)-0284c7?style=for-the-badge&logo=github&logoColor=white" alt="Скачать установщик v5.10.3 (~8.9 МБ)" /></a>
     &nbsp;
-    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=ru"><img src="https://img.shields.io/badge/%D0%AD%D0%BD%D1%86%D0%B8%D0%BA%D0%BB%D0%BE%D0%BF%D0%B5%D0%B4%D0%B8%D1%8F-12%20%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE%D0%B3%D0%B8%D0%B4%D0%BE%D0%B2-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Иллюстрированная Энциклопедия — 12 видеогидов" /></a>
+    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=ru"><img src="https://img.shields.io/badge/%D0%AD%D0%BD%D1%86%D0%B8%D0%BA%D0%BB%D0%BE%D0%BF%D0%B5%D0%B4%D0%B8%D1%8F-13%20%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE%D0%B3%D0%B8%D0%B4%D0%BE%D0%B2-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Иллюстрированная Энциклопедия — 13 видеогидов" /></a>
     &nbsp;
     <a href="https://discord.gg/DdA4qyvqH3"><img src="https://img.shields.io/badge/Discord-%D0%A1%D0%BE%D0%BE%D0%B1%D1%89%D0%B5%D1%81%D1%82%D0%B2%D0%BE-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Сообщество Discord" /></a>
   </p>
@@ -40,7 +40,7 @@
 </div>
 
 > [!TIP]
-> **Не читайте длинный текст — откройте [Иллюстрированную Энциклопедию (12 видеогидов · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=ru)!**
+> **Не читайте длинный текст — откройте [Иллюстрированную Энциклопедию (13 видеогидов · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=ru)!**
 > Для каждой функции есть клип на 10–20 секунд с кликабельными шагами на русском, мгновенным поиском и кнопками копирования ссылок.
 
 | Что нужно сейчас? | Перейти сразу к видеогиду |
@@ -48,7 +48,7 @@
 | **Установка за 30с и папка `extension`** | [▶ Установка Setup и загрузка (`Chrome / Edge / Brave / Firefox`)](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-install) |
 | **Разница между `M` и `Alt+F`** | [▶ Почему `M` только выравнивает позицию + автопропуск NPC на AppSample](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-sync) |
 | **Мини-HUD, подсказки и Живой радар** | [▶ Фото `Alt+H`, Радар (+2.8× зум) и совет по режиму «Без рамок»](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-hud-radar) |
-| **Маршруты фарма и оверлей на карте `M`** | [▶ 4 вкладки Центра маршрутов, `#gh-route-drawer`, Filter-OFF `Alt+F` и `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-routes) |
+| **Маршруты фарма и оверлей на карте `M`** | [▶ 4 вкладки Центра маршрутов, `#gh-route-drawer`, Filter-OFF `Alt+F` и `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-routes) · [Создать и экспортировать `.ghroute.json`](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-route-export) |
 | **Импорт 6 направлений и Paimon.moe** | [▶ Перенос меток (`HoYoLAB ↔ AppSample ↔ Kongying`) + Молитвы в 1 клик](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-crossmap) |
 | **15 клавиш, геймпад и баг-репорт** | [▶ Переназначение / пресет геймпада + `Alt+F12` архив без UID](https://tuanminh26596.github.io/Genshin-helper/?lang=ru#sec-hotkeys) |
 
@@ -176,7 +176,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/register_dev_native_host.p
 
 ## Частые вопросы и устранение неполадок
 
-<details id="частые-вопросы">
+<details>
 <summary><strong>❓ Частые вопросы (папка расширения, не видно HUD, подземные уровни, Cloud Gaming)</strong></summary>
 <br/>
 

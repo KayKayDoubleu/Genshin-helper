@@ -234,6 +234,9 @@ def verify_extension_i18n_and_manifest() -> None:
     assert "rawPinId.includes(':')" in page_main and "isEventForThisHoyolabTab" in page_main, (
         "page_main.js must ignore foreign namespaced pin_ids and non-owner events"
     )
+    assert "stalePopupBlocked" in page_main and "_handleDirectHoyolabApiMark" in page_main, (
+        "page_main.js handleNavMarkPin must guard stale popups and fall back to direct HoYoLAB API"
+    )
     bg_txt = _read_text("extension/background.js")
     assert "{ requiredProvider: 'hoyolab' }" in bg_txt, (
         "background.js must route GH_CMD_EXPORT_PINS strictly to a HoYoLAB tab"
@@ -888,6 +891,68 @@ const routeHarness = new Function(
     const back = CT.leafletToCanonical(stf, ll[0], ll[1]);
     assert(Math.hypot(back.lat - (-200), back.lng - 300) < 1e-3, `AppSample sub-map ${subId} round-trip failed`);
   }
+
+  // 6. Weak-PC HoYoLAB mark-override TTL preservation + coalesced force-refresh queue
+  const markSyncSrc = [
+    'const cachedMarkedIdsByMap = new Map();',
+    'const cachedMarkedFetchedAt = new Map();',
+    'const markedFetchInFlight = new Map();',
+    'const markedRefreshQueued = new Set();',
+    'const recentMarkOverrideByMap = new Map();',
+    'let playerLastState = null;',
+    extractFn('_setLocalMarkOverride'),
+    extractFn('_getLocalMarkOverride'),
+    extractFn('_applyLocalOverridesToSet'),
+    extractFn('_extractMarkedIdsFromEnvelope'),
+    extractFn('_refreshMarkedPinIds'),
+    'return { _setLocalMarkOverride, _getLocalMarkOverride, _applyLocalOverridesToSet, _refreshMarkedPinIds, recentMarkOverrideByMap, cachedMarkedIdsByMap };'
+  ].join('\n');
+
+  let fetchCallCount = 0;
+  let releaseFirstFetch = null;
+  const mockResponses = [
+    new Promise((res) => { releaseFirstFetch = res; }),
+    Promise.resolve({ retcode: 0, data: { list: [{ point_id: 72253 }] } })
+  ];
+  const markHarness = new Function(
+    'getCurrentWebMapId', '_ghHoyolabApiLang', '_fetchHoyolabOriginJson', 'pushNearbyPinsToServer',
+    markSyncSrc
+  )(
+    () => 2,
+    () => 'en-us',
+    () => {
+      const idx = fetchCallCount++;
+      return mockResponses[idx] || Promise.resolve({ retcode: 0, data: { list: [{ point_id: 72253 }] } });
+    },
+    () => {}
+  );
+
+  // 6a. Shorter same-direction override (4000ms) must NOT shorten an active 15000ms override,
+  // while flipping to unmarked (false) must override immediately.
+  markHarness._setLocalMarkOverride(2, '9001', true, 15000);
+  const longUntil = markHarness.recentMarkOverrideByMap.get(2).get('9001').until;
+  markHarness._setLocalMarkOverride(2, '9001', true, 4000);
+  assert.strictEqual(markHarness.recentMarkOverrideByMap.get(2).get('9001').until, longUntil, 'Shorter same-direction TTL must preserve longer Alt+F override');
+  assert.strictEqual(markHarness._getLocalMarkOverride(2, '9001'), true);
+  markHarness._setLocalMarkOverride(2, '9001', false, 4000);
+  assert.strictEqual(markHarness._getLocalMarkOverride(2, '9001'), false, 'Explicit unmark override must flip immediately');
+
+  // 6b. Forced _refreshMarkedPinIds(2, true) while an older fetch is in flight must queue a follow-up fetch
+  const staleFetch = markHarness._refreshMarkedPinIds(2, false);
+  const passiveDup = markHarness._refreshMarkedPinIds(2, false);
+  assert.strictEqual(passiveDup, staleFetch, 'Non-forced refresh should coalesce onto inflight fetch');
+  const queuedForce = markHarness._refreshMarkedPinIds(2, true);
+  assert.notStrictEqual(queuedForce, staleFetch, 'Forced refresh must return queued follow-up promise when fetch is inflight');
+  releaseFirstFetch({ retcode: 0, data: { list: [] } });
+  const finalSet = await queuedForce;
+  assert.strictEqual(fetchCallCount, 2, 'Queued forced refresh must perform second fetch after inflight completes');
+  assert(finalSet.has('72253'), 'Queued forced refresh must yield post-mark pin ID from fresh server fetch');
+
+  // 6c. Static contract: stalePopupBlocked & direct API fallback present inside handleNavMarkPin
+  const handleStart = pageSrc.indexOf('async function handleNavMarkPin(');
+  assert(handleStart >= 0, 'Missing handleNavMarkPin in page_main.js');
+  const handleSlice = pageSrc.slice(handleStart, handleStart + 9000);
+  assert(handleSlice.includes('stalePopupBlocked') && handleSlice.includes('_handleDirectHoyolabApiMark'), 'handleNavMarkPin must guard stale popups and fall back to _handleDirectHoyolabApiMark');
 
   console.log('NODE_RUNTIME_OK');
 })().catch((err) => {

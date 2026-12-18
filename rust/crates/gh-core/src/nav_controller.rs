@@ -45,7 +45,7 @@ pub const HEADING_ALIGN_ZERO_DEG: f64 = 105.0;
 pub const DEFAULT_PROTECT_SECONDS: f64 = 8.0;
 pub const ROLLBACK_PROTECT_SECONDS: f64 = 5.0;
 pub const DEFAULT_HOLD_DURATION_SECONDS: f64 = 1.0;
-pub const MANUAL_UNMARK_GRACE_SECS: f64 = 6.0;
+pub const MANUAL_UNMARK_GRACE_SECS: f64 = 15.0;
 
 pub const TAKEOVER_TARGET_AHEAD_DEG: f64 = 75.0;
 pub const TAKEOVER_CAND_BEHIND_DEG: f64 = 110.0;
@@ -7249,11 +7249,15 @@ mod tests {
         assert!(!nav.collected_ids.contains("pin_1"));
         assert!(nav.current_target().is_some());
 
-        // 3. Re-mark pin_1 and let grace expire without an intermediate drop;
+        // 3. Re-mark pin_1 and verify grace holds across laggy/throttled extension waits (>10s),
+        // then clears once MANUAL_UNMARK_GRACE_SECS (15s) expires without confirmation;
         // stale skip/blacklist stay unaffected.
         nav.mark_collected(Some("pin_1"));
         nav.skipped_ids.insert("pin_2".to_owned());
-        now.store(109, std::sync::atomic::Ordering::Relaxed);
+        now.store(112, std::sync::atomic::Ordering::Relaxed);
+        nav.set_pins(vec![p1.clone(), p2.clone()], false, Some((10.0, 20.0, 200.0)));
+        assert!(nav.collected_ids.contains("pin_1"));
+        now.store(118, std::sync::atomic::Ordering::Relaxed);
         nav.set_pins(vec![p1.clone(), p2.clone()], false, Some((10.0, 20.0, 200.0)));
         assert!(!nav.collected_ids.contains("pin_1"));
         assert!(nav.skipped_ids.contains("pin_2"));
@@ -7261,7 +7265,7 @@ mod tests {
         // 4. Local-only marks stay collected even after grace expires.
         nav.mark_collected(Some("pin_1"));
         nav.mark_local_only_collected("pin_1");
-        now.store(120, std::sync::atomic::Ordering::Relaxed);
+        now.store(135, std::sync::atomic::Ordering::Relaxed);
         nav.set_pins(vec![p1, p2], false, Some((10.0, 20.0, 200.0)));
         assert!(nav.collected_ids.contains("pin_1"));
     }

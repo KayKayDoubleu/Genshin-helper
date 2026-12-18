@@ -160,9 +160,10 @@
     const cachedMarkedIdsByMap = new Map();
     const cachedMarkedFetchedAt = new Map();
     const markedFetchInFlight = new Map();
+    const markedRefreshQueued = new Set();
     const recentMarkOverrideByMap = new Map(); // Map<number, Map<string, { marked: boolean, until: number }>>
 
-    function _setLocalMarkOverride(mapId, pinId, marked, ttlMs = 8000) {
+    function _setLocalMarkOverride(mapId, pinId, marked, ttlMs = 15000) {
         if (pinId === null || pinId === undefined || String(pinId).trim() === '') return;
         const mid = (mapId !== null && mapId !== undefined && !isNaN(Number(mapId)))
             ? parseInt(mapId, 10)
@@ -174,7 +175,12 @@
             overrides = new Map();
             recentMarkOverrideByMap.set(mid, overrides);
         }
-        overrides.set(pid, { marked: isMarked, until: Date.now() + ttlMs });
+        const nextUntil = Date.now() + ttlMs;
+        const prev = overrides.get(pid);
+        const effectiveUntil = (prev && prev.marked === isMarked && prev.until > nextUntil)
+            ? prev.until
+            : nextUntil;
+        overrides.set(pid, { marked: isMarked, until: effectiveUntil });
         let cached = cachedMarkedIdsByMap.get(mid);
         if (!cached && isMarked) {
             cached = new Set();
@@ -5892,6 +5898,67 @@
         }
     }
 
+    async function _handleDirectHoyolabApiMark(ctx, opts) {
+        const { targetMapId, numericPinId, pinKey, marker, action, name, seq, isRouteStop } = opts;
+        const apiRes = await _markPinViaHoyolabApi(targetMapId, numericPinId, action);
+        if (apiRes.ok) {
+            _setLocalMarkOverride(targetMapId, pinKey, action === 'mark', 15000);
+            let curSet = cachedMarkedIdsByMap.get(targetMapId);
+            if (!curSet) {
+                curSet = new Set();
+                cachedMarkedIdsByMap.set(targetMapId, curSet);
+            }
+            if (action === 'mark') curSet.add(pinKey);
+            else curSet.delete(pinKey);
+            if (marker) {
+                _syncMarkerVisualState(ctx, marker, action === 'mark', action === 'mark' ? true : false, true);
+                if (ctx.ciLayer && ctx.ciLayer.contextMenuMarker === marker) {
+                    ctx.ciLayer.contextMenuMarker = null;
+                }
+                _redrawCiLayer(ctx.ciLayer);
+            }
+            setLog(
+                tr(action === 'mark' ? 'page.nav.marked_direct' : 'page.nav.unmarked_direct', { name }),
+                '#22c55e'
+            );
+            _sendNavMarkFeedback(action, action === 'mark' ? 'marked' : 'unmarked', name, seq, pinKey);
+            _syncStoreMarkPointList(ctx, targetMapId).finally(() => {
+                const latestCtx = findMapContext() || ctx;
+                const latestMid = getCurrentWebMapId();
+                if (latestCtx && targetMapId === latestMid) {
+                    const unmarkedSet = (action === 'unmark' && pinKey) ? new Set([pinKey]) : null;
+                    _reconcileMarkedVisuals(latestCtx, {
+                        skipSelectedPopup: false,
+                        unmarkedIds: unmarkedSet,
+                        forceRedraw: true
+                    });
+                    pushLanPinsSnapshot(latestCtx, latestMid, true);
+                    if (playerLastState && typeof playerLastState.lat === 'number' && typeof playerLastState.lng === 'number') {
+                        pushNearbyPinsToServer(
+                            playerLastState.lat,
+                            playerLastState.lng,
+                            latestMid,
+                            playerLastState.floor_id !== undefined ? playerLastState.floor_id : (playerLastState.floor_short || null),
+                            { force: true }
+                        );
+                    }
+                }
+            });
+            return { handled: true, apiRes };
+        }
+        if (apiRes.notLoggedIn) {
+            if (isRouteStop) {
+                setLog(tr('page.nav.route_local_login', { name }), '#38bdf8');
+                _sendNavMarkFeedback(action, 'local_only', name, seq, pinKey, '', 'not_logged_in');
+            } else {
+                setLog(tr('page.export.login_required'), '#f59e0b');
+                _sendNavMarkFeedback(action, 'error', name, seq, pinKey, tr('page.export.login_required'), 'not_logged_in');
+            }
+            return { handled: true, apiRes };
+        }
+        return { handled: false, apiRes };
+    }
+
     async function handleNavMarkPin(data) {
         const rawPinId = (data && data.pin_id !== undefined && data.pin_id !== null) ? String(data.pin_id) : '';
         if (rawPinId.includes(':')) return;
@@ -5927,53 +5994,17 @@
                     : null;
                 if (!found) {
                     if (isHoyolabNumericId) {
-                        const apiRes = await _markPinViaHoyolabApi(targetMapId, numericPinId, action);
-                        if (apiRes.ok) {
-                            _setLocalMarkOverride(targetMapId, pinId, action === 'mark', 8000);
-                            let curSet = cachedMarkedIdsByMap.get(targetMapId);
-                            if (!curSet) {
-                                curSet = new Set();
-                                cachedMarkedIdsByMap.set(targetMapId, curSet);
-                            }
-                            if (action === 'mark') curSet.add(pinId);
-                            else curSet.delete(pinId);
-                            setLog(
-                                tr(action === 'mark' ? 'page.nav.marked_direct' : 'page.nav.unmarked_direct', { name }),
-                                '#22c55e'
-                            );
-                            _sendNavMarkFeedback(action, action === 'mark' ? 'marked' : 'unmarked', name, seq, pinId);
-                            _syncStoreMarkPointList(ctx, targetMapId).finally(() => {
-                                const latestCtx = findMapContext() || ctx;
-                                const latestMid = getCurrentWebMapId();
-                                if (latestCtx && targetMapId === latestMid) {
-                                    const unmarkedSet = (action === 'unmark' && pinId) ? new Set([pinId]) : null;
-                                    _reconcileMarkedVisuals(latestCtx, {
-                                        skipSelectedPopup: false,
-                                        unmarkedIds: unmarkedSet,
-                                        forceRedraw: true
-                                    });
-                                    pushLanPinsSnapshot(latestCtx, latestMid, true);
-                                    if (playerLastState && typeof playerLastState.lat === 'number' && typeof playerLastState.lng === 'number') {
-                                        pushNearbyPinsToServer(
-                                            playerLastState.lat,
-                                            playerLastState.lng,
-                                            latestMid,
-                                            playerLastState.floor_id !== undefined ? playerLastState.floor_id : (playerLastState.floor_short || null),
-                                            { force: true }
-                                        );
-                                    }
-                                }
-                            });
-                            return;
-                        }
-                        if (apiRes.notLoggedIn) {
-                            if (isRouteStop) {
-                                setLog(tr('page.nav.route_local_login', { name }), '#38bdf8');
-                                _sendNavMarkFeedback(action, 'local_only', name, seq, pinId, '', 'not_logged_in');
-                            } else {
-                                setLog(tr('page.export.login_required'), '#f59e0b');
-                                _sendNavMarkFeedback(action, 'error', name, seq, pinId, tr('page.export.login_required'), 'not_logged_in');
-                            }
+                        const direct = await _handleDirectHoyolabApiMark(ctx, {
+                            targetMapId,
+                            numericPinId,
+                            pinKey: pinId,
+                            marker: null,
+                            action,
+                            name,
+                            seq,
+                            isRouteStop
+                        });
+                        if (direct.handled) {
                             return;
                         }
                         if (isRouteStop) {
@@ -5985,7 +6016,7 @@
                                 seq,
                                 pinId,
                                 '',
-                                apiRes.networkError ? 'network_error' : 'custom_or_unmarkable'
+                                direct.apiRes.networkError ? 'network_error' : 'custom_or_unmarkable'
                             );
                         } else {
                             setLog(tr('page.nav.pin_not_found', { name }), '#f59e0b');
@@ -6021,57 +6052,92 @@
                     return;
                 }
 
+                let stalePopupBlocked = false;
                 if (findPopupContainer()) {
                     closeOpenPopup();
-                    await _waitUntil(() => !findPopupContainer(), 600);
+                    const closed = await _waitUntil(() => !findPopupContainer(), 1200);
+                    if (!closed && findPopupContainer()) {
+                        stalePopupBlocked = true;
+                    }
                 }
-                restoreView = await _openPinPopup(ctx, found);
-
-                await _waitUntil(() => Boolean(findGhimButton() || findAlreadyMarkedButton()), 2600);
-                const markBtn = findGhimButton();
-                const unmarkBtn = findAlreadyMarkedButton();
-
                 let status = null;
-                let actionBtn = null;
-                if (action === 'mark') {
-                    if (markBtn) {
-                        actionBtn = markBtn;
-                    } else if (unmarkBtn) {
-                        status = 'already_marked';
-                    }
-                } else {
-                    if (unmarkBtn) {
-                        actionBtn = unmarkBtn;
-                    } else if (markBtn) {
-                        status = 'already_unmarked';
-                    }
-                }
+                if (!stalePopupBlocked) {
+                    restoreView = await _openPinPopup(ctx, found);
 
-                if (actionBtn) {
-                    const hadStoreBefore = Boolean(_getMarkedRecordFromStore(ctx, targetPid));
-                    const hadMarkerBefore = Boolean(found.marker && found.marker.marked);
-                    actionBtn.click();
-                    const confirmed = await _waitUntil(() => {
-                        const storeHas = Boolean(_getMarkedRecordFromStore(ctx, targetPid));
-                        const markerHas = Boolean(found.marker && found.marker.marked);
-                        if (action === 'mark') {
-                            return Boolean(findAlreadyMarkedButton()) || (!hadStoreBefore && storeHas) || (!hadMarkerBefore && markerHas) || (markerHas && storeHas);
+                    await _waitUntil(() => Boolean(findGhimButton() || findAlreadyMarkedButton()), 2600);
+                    const markBtn = findGhimButton();
+                    const unmarkBtn = findAlreadyMarkedButton();
+
+                    let actionBtn = null;
+                    if (action === 'mark') {
+                        if (markBtn) {
+                            actionBtn = markBtn;
+                        } else if (unmarkBtn) {
+                            status = 'already_marked';
                         }
-                        return Boolean(findGhimButton()) || (hadStoreBefore && !storeHas) || (hadMarkerBefore && !markerHas && !storeHas);
-                    }, 3500);
-                    if (confirmed) {
-                        status = (action === 'mark') ? 'marked' : 'unmarked';
                     } else {
+                        if (unmarkBtn) {
+                            actionBtn = unmarkBtn;
+                        } else if (markBtn) {
+                            status = 'already_unmarked';
+                        }
+                    }
+
+                    if (actionBtn) {
+                        const hadStoreBefore = Boolean(_getMarkedRecordFromStore(ctx, targetPid));
+                        const hadMarkerBefore = Boolean(found.marker && found.marker.marked);
+                        actionBtn.click();
+                        const confirmed = await _waitUntil(() => {
+                            const storeHas = Boolean(_getMarkedRecordFromStore(ctx, targetPid));
+                            const markerHas = Boolean(found.marker && found.marker.marked);
+                            if (action === 'mark') {
+                                return Boolean(findAlreadyMarkedButton()) || (!hadStoreBefore && storeHas) || (!hadMarkerBefore && markerHas) || (markerHas && storeHas);
+                            }
+                            return Boolean(findGhimButton()) || (hadStoreBefore && !storeHas) || (hadMarkerBefore && !markerHas && !storeHas);
+                        }, 3500);
+                        if (confirmed) {
+                            status = (action === 'mark') ? 'marked' : 'unmarked';
+                        } else {
+                            setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
+                            status = 'error';
+                        }
+                    } else if (!status) {
                         setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
                         status = 'error';
                     }
-                } else if (!status) {
+                }
+
+                if ((stalePopupBlocked || !status || status === 'error') && isHoyolabNumericId) {
+                    closeOpenPopup();
+                    await _waitUntil(() => !findPopupContainer(), 400);
+                    if (restoreView && ctx.map && typeof ctx.map.setView === 'function') {
+                        try { ctx.map.setView(restoreView.center, restoreView.zoom, { animate: false }); } catch (e) { /* ignore */ }
+                        restoreView = null;
+                    }
+                    const direct = await _handleDirectHoyolabApiMark(ctx, {
+                        targetMapId,
+                        numericPinId,
+                        pinKey: targetPid || pinId,
+                        marker: found.marker,
+                        action,
+                        name,
+                        seq,
+                        isRouteStop
+                    });
+                    if (direct.handled) {
+                        return;
+                    }
+                    if (stalePopupBlocked) {
+                        setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
+                        status = 'error';
+                    }
+                } else if (stalePopupBlocked && !status) {
                     setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
                     status = 'error';
                 }
 
                 if (status === 'marked' || status === 'already_marked') {
-                    _setLocalMarkOverride(targetMapId, targetPid, true, 8000);
+                    _setLocalMarkOverride(targetMapId, targetPid, true, 15000);
                     const rec = _getMarkedRecordFromStore(ctx, targetPid) || (found.marker && found.marker.marked) || true;
                     _syncMarkerVisualState(ctx, found.marker, true, rec, true);
                     if (ctx.ciLayer && ctx.ciLayer.contextMenuMarker === found.marker) {
@@ -6079,7 +6145,7 @@
                     }
                     _redrawCiLayer(ctx.ciLayer);
                 } else if (status === 'unmarked' || status === 'already_unmarked') {
-                    _setLocalMarkOverride(targetMapId, targetPid, false, 8000);
+                    _setLocalMarkOverride(targetMapId, targetPid, false, 15000);
                     _syncMarkerVisualState(ctx, found.marker, false, false, true);
                     if (ctx.ciLayer && ctx.ciLayer.contextMenuMarker === found.marker) {
                         ctx.ciLayer.contextMenuMarker = null;
@@ -6392,7 +6458,18 @@
             return Promise.resolve(cachedMarkedIdsByMap.get(mid));
         }
         if (markedFetchInFlight.has(mid)) {
-            return markedFetchInFlight.get(mid);
+            const inflight = markedFetchInFlight.get(mid);
+            if (!force) {
+                return inflight;
+            }
+            markedRefreshQueued.add(mid);
+            const runQueued = () => {
+                if (markedRefreshQueued.delete(mid)) {
+                    return _refreshMarkedPinIds(mid, true);
+                }
+                return markedFetchInFlight.get(mid) || cachedMarkedIdsByMap.get(mid) || new Set();
+            };
+            return inflight.then(runQueued, runQueued);
         }
         const apiLang = _ghHoyolabApiLang();
         const url = `https://sg-public-api.hoyolab.com/common/map_user/ys_obc/v1/map/point/mark_map_point_list?map_id=${encodeURIComponent(mid)}&app_sn=ys_obc&lang=${encodeURIComponent(apiLang)}`;

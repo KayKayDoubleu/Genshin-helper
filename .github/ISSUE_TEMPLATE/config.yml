@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: "📖 Illustrated Encyclopedia & Hotkeys / Trang Bách Khoa (Auto EN · VI)"
+  - name: "📖 Illustrated Encyclopedia & Hotkeys / Bách Khoa Toàn Thư (Auto VI · EN · JA · RU)"
     url: https://tuanminh26596.github.io/Genshin-helper/
-    about: Visual guide with clips, all 14 hotkeys, Live Radar drag/resize (Alt+F3), routes & troubleshooting — auto-detects EN / Tiếng Việt!
+    about: Visual guide with 13 video walkthroughs, all 15 hotkeys, Live Radar drag/resize (Alt+F3), routes & personal export, troubleshooting — auto-detects VI / EN / JA / RU!
   - name: "💬 Discord Community — Support & FAQ (EN / VI)"
     url: https://discord.gg/DdA4qyvqH3
     about: Ask questions, open a private 1-on-1 bug ticket with your UID-safe Alt+F12 .zip in #report-a-bug, or discuss ideas in English & Vietnamese.

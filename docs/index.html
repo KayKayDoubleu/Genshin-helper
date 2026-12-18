@@ -1114,7 +1114,7 @@
           <li><a class="toc-link" href="#sec-sync"><span class="toc-num">3</span><span data-i18n="toc.s3">Đồng bộ 360° &amp; Sub-Map</span></a></li>
           <li><a class="toc-link" href="#sec-hud-radar"><span class="toc-num">4</span><span data-i18n="toc.s4">Mini-HUD &amp; Live Radar</span></a></li>
           <li><a class="toc-link" href="#sec-underground"><span class="toc-num">5</span><span data-i18n="toc.s5">Hang động &amp; Khóa tầng</span></a></li>
-          <li><a class="toc-link" href="#sec-routes"><span class="toc-num">6</span><span data-i18n="toc.s6">Trung tâm Route &amp; Alt+F</span></a></li>
+          <li><a class="toc-link" href="#sec-routes"><span class="toc-num">6</span><span data-i18n="toc.s6">Trung tâm Route &amp; Xuất file</span></a></li>
           <li><a class="toc-link" href="#sec-crossmap"><span class="toc-num">7</span><span data-i18n="toc.s7">Đồng bộ liên Bản đồ</span></a></li>
           <li><a class="toc-link" href="#sec-wish"><span class="toc-num">8</span><span data-i18n="toc.s_wish">Cầu nguyện Paimon.moe</span></a></li>
           <li><a class="toc-link" href="#sec-hotkeys"><span class="toc-num">9</span><span data-i18n="toc.s8">15 Phím tắt &amp; Tay cầm</span></a></li>
@@ -1297,9 +1297,9 @@
           <div class="info-box">
             <h3 data-i18n="s4.c1_t">Mini-HUD &amp; Thẻ ảnh cộng đồng</h3>
             <ul>
-              <li data-i18n="s4.l1">Xoay vòng <kbd>Alt+H</kbd>: mở thẻ gọn → phóng to toàn ảnh → đóng.</li>
+              <li data-i18n="s4.l1">Thẻ ảnh hỗ trợ 3 chế độ trong Popup (<b>Xoay vòng (Nhỏ → To)</b> / <b>Chỉ mở gọn</b> / <b>Mở to luôn</b>); nhấn <kbd>Alt+H</kbd> để mở thẻ gọn → phóng to toàn ảnh → đóng.</li>
               <li data-i18n="s4.l2">Nhấn <kbd>Alt+N</kbd>: chuyển sang ảnh/gợi ý tiếp theo từ cộng đồng HoYoLAB (hoặc AppSample/Kongying); tên ghim &amp; thẻ hướng dẫn tự đổi theo ngôn ngữ Popup (<b>VI / EN / JA / RU</b>).</li>
-              <li data-i18n="s4.l3">Nhấn <kbd>Alt+F3</kbd>: kéo thả đặt vị trí HUD và kích cỡ Radar bất kỳ đâu (hoạt động ngay cả trước khi có vị trí trực tiếp), nhấn lại để lưu.</li>
+              <li data-i18n="s4.l3">Chọn nhanh 5 kiểu vị trí Mini-HUD trong Popup (<i>Dưới minimap</i>, <i>Cạnh phải minimap</i>, <i>Giữa phía trên</i>, <i>Giữa phía dưới</i>, <i>Tùy chỉnh</i>) hoặc nhấn <kbd>Alt+F3</kbd> kéo thả đặt vị trí HUD và kích cỡ Radar bất kỳ đâu (hoạt động cả trước khi có vị trí trực tiếp), nhấn lại để lưu.</li>
               <li data-i18n="s4.l4"><b>Tắt Mini-HUD, Auto-Target vẫn chạy:</b> Khi tắt <b>Mini-HUD &amp; Thẻ Điểm</b> (Popup hoặc <kbd>Alt+X</kbd>), bộ chọn mục tiêu vẫn tự cập nhật khi bạn di chuyển hoặc dịch chuyển cho Web Map, Live Radar và <kbd>Alt+F</kbd>/<kbd>Alt+E</kbd>, chuyển sang ghim gần hơn nhạy hơn nhưng vẫn giữ nguyên ghim bạn đã chủ động khóa (<kbd>Alt+E</kbd>).</li>
             </ul>
           </div>
@@ -1308,7 +1308,7 @@
             <ul>
               <li data-i18n="s4.r1">Bấm <kbd>Alt+`</kbd> để bật/tắt nhanh bản đồ nổi góc dưới phải (tự che dải UID gọn gàng), hiển thị <b>huy hiệu tròn căn đúng tâm tọa độ thật</b> (khoảng cách nhìn trên Radar khớp đúng ghim gần nhất), badge tầng <b>▲/▼/↕</b> và viền vàng + ổ khóa cho ghim đang khóa (<kbd>Alt+E</kbd>).</li>
               <li data-i18n="s4.r2">Đưa chuột vào khung Radar và <b>cuộn con lăn</b> để zoom từ toàn cảnh tới cận cảnh <b>+2.8</b> (rất tiện khi nhiều ghim sát nhau).</li>
-              <li data-i18n="s4.r3">Tùy chọn <b>Hiện HUD khi chụp / quay</b> trong Popup cho phép OBS/Win+Shift+S quay được HUD mà tự ẩn khi bạn Alt+Tab. Nếu chưa thấy overlay đè lên game, hãy đặt Genshin ở <b>Cửa sổ Không viền (Borderless)</b> và chạy <code>GenshinHelper.exe</code> bằng quyền <b>Administrator</b>.</li>
+              <li data-i18n="s4.r3">Tùy chọn <b>Hiện HUD khi chụp / quay</b> trong Popup cho phép OBS/Win+Shift+S quay được HUD mà tự ẩn khi bạn Alt+Tab (nếu quay bằng NVIDIA <kbd>Alt+F9</kbd>, bật thêm <kbd>Alt+Z</kbd> → <i>Cài đặt</i> → <i>Quyền riêng tư</i> → <b>Desktop Capture</b>). Nếu chưa thấy overlay đè lên game, hãy đặt Genshin ở <b>Cửa sổ Không viền (Borderless)</b> và chạy <code>GenshinHelper.exe</code> bằng quyền <b>Administrator</b>.</li>
             </ul>
           </div>
         </div>
@@ -1336,7 +1336,7 @@
       </section>
 
       <!-- 6. ROUTES -->
-      <section id="sec-routes" class="chapter" data-search="tuyến đường route center trung tâm route mmap alt+f alt+v alt+f7 tắt route rẽ ngang tách tuyến filter alt+f5 alt+f6 đoạn route trước sau auto pass share_id ghroute xem trên web map pick on web map ảnh hướng dẫn tự động đặt lại chặng auto pass mặc định tắt ngăn kéo gh-route-drawer kho cộng đồng bettergi tsp chọn chặng đặt lại 1 chặng tự bắt ghim gần 15m маршруты фарм сегмент фильтр сброс центр маршрутов">
+      <section id="sec-routes" class="chapter" data-search="tuyến đường route center trung tâm route mmap alt+f alt+v alt+f7 tắt route rẽ ngang tách tuyến filter alt+f5 alt+f6 đoạn route trước sau auto pass share_id ghroute xem trên web map pick on web map ảnh hướng dẫn tự động đặt lại chặng auto pass mặc định tắt ngăn kéo gh-route-drawer kho cộng đồng bettergi tsp chọn chặng đặt lại 1 chặng tự bắt ghim gần 15m xuất file route cá nhân export personal route route-export Tạo từ ghim маршруты фарм сегмент фильтр сброс центр маршрутов экспорт">
         <div class="chapter-head"><span class="chapter-badge">6</span><h2 data-i18n="s6.title">Chạy Tuyến đường (Route) &amp; Đánh dấu khi tắt Filter</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-routes" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <div class="where-bar" data-i18n="s6.where"><span class="where-label">📍 Vị trí mở:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab Công cụ</span> → <span class="where-step where-step--cta">Tuyến đường Web Map (Trung tâm ↗ / Nạp tuyến)</span></div>
         <p class="chapter-lead" data-i18n="s6.lead">Chế độ Route vẽ thẳng đường đi nối tiếp giữa các điểm thu thập, cổng dịch chuyển và hang động lên cả Live Radar lẫn bản đồ Map (M).</p>
@@ -1383,6 +1383,33 @@
             </ul>
           </div>
         </div>
+        <div id="sec-route-export" data-anchor-box class="info-box" style="margin-top:14px;">
+          <div class="sub-anchor-head">
+            <h3 data-i18n="s6.exp_t">Tạo &amp; Xuất file Route cá nhân (.ghroute.json)</h3>
+            <button type="button" class="copy-link-btn copy-link-btn--sm" data-copy-anchor="sec-route-export" aria-label="Copy link"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button>
+          </div>
+          <p class="chapter-lead" style="margin:6px 0 12px;" data-i18n="s6.exp_lead">Muốn tự tạo tuyến farm từ ghim cá nhân của bạn, gộp nhiều tuyến thành 1 hoặc chia sẻ file <code>.ghroute.json</code> cho bạn bè / máy khác? App hỗ trợ xuất file trực tiếp ở cả 4 nơi:</p>
+          <figure class="figure" style="margin:0 0 14px;">
+            <div class="media-player">
+              <video class="guide-video" data-video-base="route-export" autoplay loop muted playsinline preload="metadata" poster="media/guide/route-export.webp">
+                <source src="media/guide/route-export.mp4" type="video/mp4">
+              </video>
+              <div class="media-toolbar">
+                <button type="button" class="media-ctrl-btn js-video-toggle" data-i18n="common.pause">Tạm dừng</button>
+                <button type="button" class="media-ctrl-btn js-video-zoom" data-i18n="common.zoom">Phóng to</button>
+              </div>
+            </div>
+            <div class="video-steps" data-steps-for="route-export"></div>
+            <figcaption><span data-i18n="s6.fig_exp_cap">Tạo &amp; Xuất Route cá nhân: Tab 3 (TSP) tạo từ ghim → Tab 2 gộp nhiều file → Tab 1 / Thanh đầu xuất nhanh → #gh-route-drawer xuất riêng chặng đã chọn.</span><span class="zoom-hint" data-i18n="common.zoom_hint">Bấm video để phóng to</span></figcaption>
+          </figure>
+          <ul>
+            <li data-i18n="s6.exp_l1"><b>Tab 3 — Tạo từ Ghim (TSP):</b> Mở Web Map (HoYoLAB / AppSample / Kongying), bật lọc các ghim bạn muốn đi hoặc tạo sẵn ghim cá nhân, chọn chế độ gom (<b>Ghim đang bật trên Map</b> hoặc <b>Ghim cá nhân của tôi</b>) rồi bấm <b>Đọc ghim từ tab Web Map</b> → đặt tên tuyến và bấm <b>Tạo &amp; Tải file .ghroute.json</b> (hoặc <b>Tạo &amp; Kích hoạt</b> để chạy ngay).</li>
+            <li data-i18n="s6.exp_l2"><b>Tab 2 — Gộp nhiều tuyến thành 1 file:</b> Kéo thả hoặc nạp nhiều file <code>.ghroute.json</code> / BetterGI JSON / link HoYoLAB <code>share_id=...</code>, kéo sắp thứ tự rồi bấm <b>Gộp &amp; Tải .ghroute.json</b>.</li>
+            <li data-i18n="s6.exp_l3"><b>Xuất tuyến đang chạy hoặc chỉ xuất chặng đã chọn:</b> Bấm <b>Xuất file</b> ngay trong Popup (Tab Công cụ), nút <b>Xuất .ghroute.json</b> trên thanh đầu Route Center, hoặc vào <b>Xem trên Web Map</b> → tick giữ các chặng muốn lấy trong ngăn kéo <code>#gh-route-drawer</code> để xuất riêng các chặng đó.</li>
+            <li data-i18n="s6.exp_l4"><b>Xuất lại từ Thư viện &amp; Kho cộng đồng (Tab 1 &amp; Tab 4):</b> Bấm <b>Xuất file</b> trên từng thẻ trong Tab 1 (tải về mà không làm gián đoạn tuyến đang chạy), bấm <b>Mở thư mục lưu</b> để sao lưu nhiều file, hoặc bấm <b>Tải .ghroute.json</b> ngay trong Tab 4 / cửa sổ Xem trước.</li>
+            <li data-i18n="s6.exp_l5"><b>Chia sẻ &amp; nạp lại siêu gọn:</b> Mọi file <code>.ghroute.json</code> đều hoạt động độc lập (mang theo tọa độ, tên chặng và ghi chú hướng dẫn) — gửi cho bạn bè hoặc máy khác chỉ cần bấm <b>Chọn file .ghroute.json...</b> trong Popup để chạy ngay.</li>
+          </ul>
+        </div>
         <figure class="figure">
           <div class="media-player">
             <video class="guide-video" data-video-base="ingame-mmap-route" autoplay loop muted playsinline preload="metadata" poster="media/guide/ingame-mmap-route.webp">
@@ -1404,7 +1431,7 @@
       </section>
 
       <!-- 7. CROSS-MAP -->
-      <section id="sec-crossmap" class="chapter" data-search="đồng bộ liên bản đồ cross map appsample kongying hoyolab 6 chiều undo rollback batch mark paimon moe wish перенос меток откат импорт между картами">
+      <section id="sec-crossmap" class="chapter" data-search="đồng bộ liên bản đồ cross map appsample kongying hoyolab 6 chiều undo rollback batch mark paimon moe wish xuất nhanh json data_kyjg kongying offline quick export перенос меток откат импорт между картами">
         <div class="chapter-head"><span class="chapter-badge">7</span><h2 data-i18n="s7.title">Đồng bộ tiến trình từ Map này sang Map khác</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-crossmap" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <div class="where-bar" data-i18n="s7.where"><span class="where-label">📍 Nút mở nằm ở đâu?</span> <span class="where-step">Icon Extension (Popup)</span> → <span class="where-step">Tab 2: Công cụ</span> → <span class="where-step">Ô bên phải: Đồng bộ liên bản đồ</span> → <span class="where-step where-step--cta">Nút vàng “Mở Đồng bộ đa chiều”</span></div>
         <p class="chapter-lead" data-i18n="s7.lead">Đang farm dở trên AppSample hoặc Kongying Tavern và muốn chuyển sang HoYoLAB (hoặc ngược lại) không cần đánh dấu lại hàng nghìn ghim? Công cụ <b>Đồng bộ liên bản đồ</b> hỗ trợ cả 6 chiều linh hoạt trong vài giây.</p>
@@ -1442,6 +1469,7 @@
             <p data-i18n="s7.s2_p">Trước khi ghi hàng loạt (tối đa 100 ghim mỗi đợt), app tự chụp lại <b>ảnh delta</b> các ghim mới vừa thêm. Nếu không ưng ý, bấm <b>Hoàn tác lần đồng bộ gần nhất</b> để rút lại chỉ đúng những ghim vừa đồng bộ, giữ nguyên dữ liệu cũ của bạn.</p>
           </div>
         </div>
+        <div class="callout" style="margin-top:14px;" data-i18n="s7.quick_export"><b>Xuất file JSON nhanh &amp; sao lưu Kongying offline:</b> Trong <b>Popup → Tab Công cụ → Xuất nhanh file JSON (từ HoYoLAB)</b> bạn có thể tải nhanh file dự phòng HoYoLAB bất cứ lúc nào. Bên trong cửa sổ Đồng bộ liên bản đồ, nếu chưa mở tab Kongying Web, vẫn có nút <b>Tải file Data_KYJG (.json)</b> để tải file nạp tay vào Kongying Tavern.</div>
         <div class="nudge-strip">
           <span data-i18n="s7.nudge">Vừa chuyển xong hàng trăm ghim chỉ bằng 1 click? Nếu công cụ giúp bạn tiết kiệm cả buổi tối đánh dấu tay, mời mình một ly cà phê nhé!</span>
           <button type="button" class="btn-pill btn-pill--support js-open-support" data-i18n="support.btn">Ủng hộ</button>
@@ -1488,7 +1516,7 @@
       </section>
 
       <!-- 9. HOTKEYS & GAMEPAD -->
-      <section id="sec-hotkeys" class="chapter" data-search="phím tắt hotkey tay cầm gamepad xbox playstation nvidia amd xung đột r3 l3 dpad alt+e alt+v alt+f2 alt+f3 alt+f7 rẽ ngang tắt route dualsense bluetooth thiên tinh kỳ vực miliastra wonderland астральный предел горячие клавиши геймпад конфликт">
+      <section id="sec-hotkeys" class="chapter" data-search="phím tắt hotkey tay cầm gamepad xbox playstation nvidia amd xung đột r3 l3 dpad alt+e alt+v alt+f2 alt+f3 alt+f7 rẽ ngang tắt route dualsense bluetooth thiên tinh kỳ vực miliastra wonderland mouse 4 mouse 5 chuột phải hud safe-area bộ an toàn switch 1-click remap астральный предел горячие клавиши геймпад конфликт">
         <div class="chapter-head"><span class="chapter-badge">9</span><h2 data-i18n="s8.title">Bảng 15 Phím tắt, Tay cầm &amp; Chống xung đột NVIDIA</h2><button type="button" class="copy-link-btn" data-copy-anchor="sec-hotkeys" aria-label="Copy link"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="copy-link-txt" data-i18n="common.copy_link">Copy link</span></button></div>
         <div class="where-bar" data-i18n="s8.where"><span class="where-label">📍 Vị trí đổi phím:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 4: Phím tắt</span> → <span class="where-step where-step--cta">Chọn Bàn phím / Tay cầm</span></div>
         <p class="chapter-lead" data-i18n="s8.lead">Bộ phím mặc định dùng phím Alt tay trái (không dùng Shift; đang giữ Shift chạy nhanh vẫn bấm được). <kbd>Alt + F2</kbd> / <kbd>Alt + F3</kbd> / <kbd>Alt + F5</kbd> / <kbd>Alt + F6</kbd> trùng phím F2 (Co-op), F3 (Cầu Nguyện), F5 (Sự kiện) và F6 (Thiên Tinh Kỳ Vực) của Genshin, nhưng khi game đang ở trước app tự chặn phím nên menu không mở. Nếu trùng phím tắt của phần mềm khác (NVIDIA, AMD, Discord, Steam…), tab Phím tắt cảnh báo và gợi ý phím trống; khi cập nhật, phím bạn tự đặt được giữ nguyên. Các bộ gõ tiếng Việt (Telex/VNI), Nhật (MS-IME/JIS) và Nga (Cyrillic) đều ghi chuẩn phím vật lý.</p>
@@ -1527,6 +1555,7 @@
             <tr><td data-i18n="hk.dbg_n">Chụp báo lỗi (.zip)</td><td><kbd>Alt + F12</kbd></td><td>—</td><td data-i18n="hk.dbg_d">Lưu ảnh tự che UID + log sạch để gửi hỗ trợ Discord</td></tr>
           </tbody>
         </table>
+        <div class="callout callout--cyan" style="margin-top:14px;" data-i18n="s8.extra_tip"><b>Mẹo gán phím nâng cao &amp; Tay cầm:</b> (1) Hỗ trợ cả <b>Chuột hông (Mouse 4 / Mouse 5)</b>, <b>Chuột giữa</b>, <b>Chuột phải</b>; bấm <b>Chuột phải</b> trực tiếp lên bất kỳ ô phím tắt nào để gỡ nhanh. (2) Nếu xung đột với <b>NVIDIA Overlay</b>, tab Phím tắt cho phép đổi phím NVIDIA sang tổ hợp trống chỉ với <b>1 bấm</b> (và khôi phục lại bất cứ lúc nào). (3) Ở chế độ <b>Tay cầm</b>, có nút bật/tắt <b>HUD Safe-Area</b> (dịch vùng nhận diện minimap theo lề tay cầm trong Genshin), nút nạp <b>Bộ an toàn</b> (<code>R3+</code> / <code>L3+</code>) và đổi hiển thị nút <b>Xbox / PlayStation / Switch</b>.</div>
       </section>
 
       <!-- 10. LAN & DIAGNOSTICS -->
@@ -1631,7 +1660,7 @@
         'toc.s3': 'Auto-Sync 360° & Sub-Maps',
         'toc.s4': 'Mini-HUD & Live Radar',
         'toc.s5': 'Underground & Manual Lock',
-        'toc.s6': 'Route Center & Alt+F',
+        'toc.s6': 'Route Center & Export',
         'toc.s7': 'Cross-Map Progress Sync',
         'toc.s_wish': 'Paimon.moe Wish Import',
         'toc.s8': '15 Hotkeys & Gamepad',
@@ -1697,14 +1726,14 @@
         's4.lead': 'Play cleanly on a single monitor: see target direction, distance, community screenshots, and a 60 fps Live Radar right inside the game.',
         's4.fig_cap': 'Real gameplay clip: Live Radar scrolling zoom up to +2.8, Alt+F3 drag positioning, and Alt+H / Alt+N community guide tips.',
         's4.c1_t': 'Mini-HUD & Guide Cards',
-        's4.l1': 'Press <kbd>Alt+H</kbd> to cycle compact card → large screenshot → hidden.',
+        's4.l1': 'Choose from 3 Guide Card modes in Popup (<b>Cycle (Small → Large)</b> / <b>Compact only</b> / <b>Always large</b>); press <kbd>Alt+H</kbd> to cycle compact card → large screenshot → hidden.',
         's4.l2': 'Press <kbd>Alt+N</kbd> to cycle community tips and guide photos; pin titles &amp; guide cards follow your Popup language (<b>VI / EN / JA / RU</b>).',
-        's4.l3': 'Press <kbd>Alt+F3</kbd> to drag/resize Mini-HUD &amp; Radar freely (works even before a live position is acquired), then press again to save.',
+        's4.l3': 'Pick any of 5 Mini-HUD presets in Popup (<i>Under minimap</i>, <i>Right of minimap</i>, <i>Top center</i>, <i>Bottom center</i>, <i>Custom</i>) or press <kbd>Alt+F3</kbd> to drag/resize Mini-HUD &amp; Radar freely (even before a live position is acquired), then press again to save.',
         's4.l4': '<b>Auto-Target Stays Active Without Mini-HUD:</b> Even with <b>Mini-HUD &amp; Spot Card</b> turned OFF (Popup or <kbd>Alt+X</kbd>), Auto-Target keeps updating on walk or teleport across Web Map, Live Radar, and <kbd>Alt+F</kbd>/<kbd>Alt+E</kbd>, switching sooner to closer pins while preserving manual <kbd>Alt+E</kbd> locks.',
         's4.c2_t': 'Live Radar Map (Default OFF = 0% Load)',
         's4.r1': 'Press <kbd>Alt+`</kbd> to toggle the bottom-right Radar overlay (keeps UID covered), featuring <b>true-center circular pin medallions</b> anchored directly on exact map coordinates, crisp <b>▲/▼/↕</b> floor badges, and an amber-gold padlock ring on locked targets (<kbd>Alt+E</kbd>).',
         's4.r2': 'Hover over Radar and scroll the <b>mouse wheel</b> to zoom smoothly up to <b>+2.8</b> for dense pin clusters.',
-        's4.r3': 'Enable <b>Show HUD in capture &amp; video</b> in Popup to include overlays in OBS / screenshots while auto-hiding when Alt+Tabbing. If overlays do not appear over the game, keep Genshin in <b>Borderless Windowed</b> mode and run <code>GenshinHelper.exe</code> as <b>Administrator</b>.',
+        's4.r3': 'Enable <b>Show in capture &amp; video</b> in Popup to include overlays in OBS / screenshots while auto-hiding when Alt+Tabbing (for NVIDIA <kbd>Alt+F9</kbd> recording, also enable <kbd>Alt+Z</kbd> → <i>Settings</i> → <i>Privacy Control</i> → <b>Desktop Capture</b>). If overlays do not appear over the game, keep Genshin in <b>Borderless Windowed</b> mode and run <code>GenshinHelper.exe</code> as <b>Administrator</b>.',
         's5.title': 'Multi-Floor Underground Caves & Manual Lock',
         's5.where': '<span class="where-label">📍 Quick Action:</span> <span class="where-step">Any open Web Map tab</span> → <span class="where-step where-step--cta">Hold Shift + Right-Click</span> → <span class="where-step">Set Position / Lock B1–B2</span>',
         's5.lead': 'Layered cave matching automatically transitions between Surface (G) and underground B1/B2/B3 floors. Need instant manual override?',
@@ -1728,6 +1757,14 @@
         's6.safe_l1': '<b>Auto-pass farm spots (~5m) defaults OFF:</b> Keeps full control with <kbd>Alt+F</kbd> so grazing near a spot never advances your route early.',
         's6.safe_l2': '<b>Auto-snap nearby pins (≤ 15m) &amp; <kbd>Alt+V</kbd>:</b> Suggests close off-route pins or press <kbd>Alt+V</kbd> to grab a side chest and snap straight back.',
         's6.safe_l3': '<b>Auto <kbd>Alt+H</kbd> photo guides &amp; clean waypoints:</b> <kbd>Alt+H</kbd> auto-matches the next pickup screenshot, while navigation waypoints advance locally without marking personal pins. On HoYoLAB, <kbd>Alt+F</kbd> marks route collectibles directly even with web filters turned OFF.',
+        's6.exp_t': 'Create &amp; Export Personal Route Files (.ghroute.json)',
+        's6.exp_lead': 'Want to build a custom path from your own pins, merge several routes into one, or share a <code>.ghroute.json</code> bundle with friends or another PC? You can export from 4 places:',
+        's6.fig_exp_cap': 'Create &amp; Export Personal Routes: Tab 3 (TSP) build from pins → Tab 2 combine &amp; download → Tab 1 / Top bar quick export → #gh-route-drawer export selected sections.',
+        's6.exp_l1': '<b>Tab 3 — Create from Pins (TSP):</b> Open your Web Map (HoYoLAB / AppSample / Kongying), filter target collectibles or prepare personal markers, choose <b>Visible Filtered Pins</b> or <b>My Personal Pins</b>, click <b>Read Pins from Map Tab</b> → enter a title and click <b>Build &amp; Export .ghroute.json</b> (or <b>Build &amp; Activate Route</b> to run immediately).',
+        's6.exp_l2': '<b>Tab 2 — Merge Multiple Routes into One:</b> Drop or load several <code>.ghroute.json</code> / BetterGI JSON files or HoYoLAB <code>share_id=...</code> links, reorder steps, and click <b>Merge &amp; Download .ghroute.json</b>.',
+        's6.exp_l3': '<b>Export Active Route or Selected Sections Only:</b> Click <b>Export</b> in Popup (Tools tab), <b>Export .ghroute.json</b> in the Route Center top bar, or click <b>Pick on Web Map</b> → keep desired sections checked inside <code>#gh-route-drawer</code> to export only those sections.',
+        's6.exp_l4': '<b>Export from Saved Library &amp; Community (Tab 1 &amp; Tab 4):</b> Click <b>Export</b> on any Tab 1 card (downloads a clean copy without interrupting your active run), click <b>Open Folder</b> for batch backup, or click <b>Download .ghroute.json</b> in Tab 4 / Preview.',
+        's6.exp_l5': '<b>Portable Sharing:</b> Every <code>.ghroute.json</code> file carries full coordinates, section titles, and notes — friends or your other PC only need <b>Choose .ghroute.json file...</b> in Popup to run it instantly.',
         's6.c1_t': 'Route Center &amp; 1-Click Loading',
         's6.c1_p': 'Browse built-in community packs in <b>Route Center</b> (with smart VI/EN/JA/RU &amp; shorthand search), click <b>Pick on Web Map</b> to toggle/export sections in the map side drawer, switch saved routes &amp; M-Map Overlay modes (<code>Full / Minimal / Off</code>) right from Popup, or load HoYoLAB routes, <code>share_id=...</code> URLs, and <code>.ghroute.json</code> files.',
         's6.c2_t': 'Smart Mark (<kbd>Alt+F</kbd>) &amp; Detour (<kbd>Alt+V</kbd>)',
@@ -1746,6 +1783,7 @@
         's7.l4': 'Review <b>Exact / High</b> + <b>Medium</b> matches (keep <b>Ambiguous</b> unchecked to prevent false marks) and click <b>Start Sync</b>.',
         's7.s2_t': 'Delta-Safe 1-Click Rollback',
         's7.s2_p': 'Before batch-marking (up to 100 pins per batch), the importer records a delta snapshot of newly added pins only so you can undo cleanly without affecting pre-existing marks.',
+        's7.quick_export': '<b>Quick JSON Export &amp; Offline Kongying Backup:</b> Under <b>Popup → Tools Tab → Quick JSON export (from HoYoLAB)</b> you can download a HoYoLAB progress backup anytime. Inside Cross-Map Sync, even without a live Kongying Web tab open, click <b>Download Data_KYJG (.json)</b> to export an importable file for Kongying Tavern.',
         's7.nudge': 'Just migrated hundreds of pins in seconds? Buying the dev a coffee helps keep every provider synced!',
         'sw.title': '1-Tap Paimon.moe Wish Import (No PowerShell Needed)',
         'sw.where': '<span class="where-label">📍 Where to open:</span> <span class="where-step">Extension Popup</span> → <span class="where-step">Tab 3: Wish</span> → <span class="where-step where-step--cta">1-Tap Import to Paimon.moe</span>',
@@ -1780,6 +1818,7 @@
         'hk.lay_n': 'Edit HUD Layout', 'hk.lay_d': 'Drag/resize Mini-HUD & Radar (press again to save)',
         'hk.sw_n': 'Switch Game ↔ Map', 'hk.sw_d': 'Toggles focus between Genshin and active map browser',
         'hk.dbg_n': 'Save Diagnostic (.zip)', 'hk.dbg_d': 'Captures UID-redacted bundle for Discord support',
+        's8.extra_tip': '<b>Advanced Binding &amp; Controller Tools:</b> (1) Supports <b>Mouse 4 / Mouse 5</b>, <b>Middle Click</b>, and <b>Right Click</b> bindings; <b>Right-Click</b> any hotkey box to unbind quickly. (2) If a binding clashes with <b>NVIDIA Overlay</b>, use the <b>1-Click Remap</b> button (and restore anytime). (3) On the <b>Controller</b> sub-tab, toggle <b>HUD Safe-Area</b> margins, load the non-conflicting <b>Safe Preset</b> (<code>R3+</code> / <code>L3+</code>), and switch <b>Xbox / PlayStation / Switch</b> button glyphs.',
         's9.title': 'LAN Companion (Mobile Map) & Bug Reporting (Alt+F12 vs Report Button)',
         's9.where': '<span class="where-label">📍 Where to open:</span> <span class="where-step">Popup → Tools → LAN Companion (QR)</span> &amp; <span class="where-step where-step--cta"><kbd>Alt+F12</kbd> In-Game / Footer Report Bug</span>',
         's9.lead': 'Keep your monitor completely overlay-free while viewing the 60 fps map on your phone. If you ever hit a tracking glitch, use the 1-Click UID-safe workflow below:',
@@ -1811,7 +1850,7 @@
         'toc.s3': '360°追従＆サブマップ',
         'toc.s4': 'ミニHUD＆ライブレーダー',
         'toc.s5': '地下＆手動階層ロック',
-        'toc.s6': 'ルートセンター＆Alt+F',
+        'toc.s6': 'ルートセンター＆書出し',
         'toc.s7': 'マップ間進捗インポート',
         'toc.s_wish': 'Paimon.moe 祈願履歴',
         'toc.s8': '15ホットキー＆パッド',
@@ -1877,14 +1916,14 @@
         's4.lead': 'シングルモニターでもブラウザを見返すことなく、ゲーム画面上で方向・距離・攻略画像カード・右下 60fps ライブレーダーを確認できます。',
         's4.fig_cap': '実機クリップ: ホイールで +2.8 倍まで拡大できるライブレーダー、Alt+F3 配置ドラッグ、Alt+H / Alt+N コミュニティ攻略画像切替。',
         's4.c1_t': 'ミニHUD＆コミュニティ攻略カード',
-        's4.l1': '<kbd>Alt+H</kbd> を押すごとに「小カード → 大画像 → 非表示」を順番に切り替えます。',
+        's4.l1': 'Popup でガイドカードの表示方式を3種類から選択可能（<b>循環 (小 → 大 → 閉)</b>／<b>常に縮小表示</b>／<b>常に拡大表示</b>）。<kbd>Alt+H</kbd> を押すごとに切り替わります。',
         's4.l2': '<kbd>Alt+N</kbd> で他の投稿者の攻略ヒントや別アングル画像へ切替。ピン名・カード表記も Popup の言語設定 (<b>VI / EN / JA / RU</b>) に自動追従します。',
-        's4.l3': '<kbd>Alt+F3</kbd> でミニHUD＆レーダーの配置とサイズをマウスドラッグ変更できます（初回位置検出前でも編集可）。再押下で保存。',
+        's4.l3': 'Popup の5種プリセット（<i>ミニマップの下</i>・<i>ミニマップの右</i>・<i>画面上部中央</i>・<i>画面下部中央</i>・<i>カスタム</i>）から選べ、<kbd>Alt+F3</kbd> でミニHUD＆レーダーを自由にドラッグ配置できます（初回位置検出前でも編集可、再押下で保存）。',
         's4.l4': '<b>ミニHUD OFFでも自動ターゲット継続:</b> <b>ミニHUD＆スポットカード</b>を無効にしても（Popup または <kbd>Alt+X</kbd>）、移動・ワープ時のターゲット切替は Webマップ・ライブレーダー・<kbd>Alt+F</kbd>/<kbd>Alt+E</kbd> 向けに動作し続け、近くのピンへ素早く切替えつつ手動ロック（<kbd>Alt+E</kbd>）は維持します。',
         's4.c2_t': 'ライブレーダーマップ (既定 OFF = 負荷 0%)',
         's4.r1': '<kbd>Alt+`</kbd> で右下にライブレーダーを表示/非表示（UID保護対応）。<b>実座標に中心を合わせた円形マーカー</b>で実際の距離関係が一目で分かり、高コントラストな <b>▲/▼/↕</b> 階層バッジと固定中ピンの金枠＋南京錠アイコンを表示します。',
         's4.r2': 'レーダー枠上で<b>マウスホイール</b>を回すと密集ピンが見やすい <b>+2.8</b> まで滑らかに拡大できます。',
-        's4.r3': 'Popup の<b>配信・録画に映す</b>をONにすると、Alt+Tab時のみ自動非表示を保ちつつ OBS やスクショに HUD を映せます。オーバーレイが表示されない場合は原神を<b>ボーダレス</b>表示にし、<code>GenshinHelper.exe</code> を<b>管理者として実行</b>してください。',
+        's4.r3': 'Popup の<b>配信・録画に映す</b>をONにすると、Alt+Tab時のみ自動非表示を保ちつつ OBS やスクショに HUD を映せます（NVIDIA <kbd>Alt+F9</kbd> 録画では <kbd>Alt+Z</kbd> → <i>設定</i> → <i>プライバシー管理</i> → <b>デスクトップキャプチャ</b> もONにしてください）。表示されない場合は原神を<b>ボーダレス</b>表示にし、<code>GenshinHelper.exe</code> を<b>管理者として実行</b>してください。',
         's5.title': '地下多層マップ＆手動位置・階層ロック',
         's5.where': '<span class="where-label">📍 クイック操作:</span> <span class="where-step">Webマップタブ上で</span> → <span class="where-step where-step--cta">Shift + 右クリック</span> → <span class="where-step">現在地設定 / B1–B2 階層ロック</span>',
         's5.lead': '多層洞窟マップでは地上 (G) と地下 B1/B2/B3 を画像照合で自動切替します。手動で即指定したいときも1秒で設定可能です：',
@@ -1908,6 +1947,14 @@
         's6.safe_l1': '<b>回収地点の自動通過 (~5m) は既定 OFF:</b> 通過しただけで誤って次へ進まないよう、既定では <kbd>Alt+F</kbd> による手動完了を優先します。',
         's6.safe_l2': '<b>近くへ自動切替 (≤ 15m) ＆ <kbd>Alt+V</kbd>:</b> ルート付近の未取得ピンへの自動切替提案に加え、<kbd>Alt+V</kbd> で寄り道してからすぐ元のルートへ復帰できます。',
         's6.safe_l3': '<b><kbd>Alt+H</kbd> 画像自動マッチング＆純粋な案内点:</b> 次の収集ポイントに合わせて攻略画像を自動選定し、中継案内点はローカル通過のみで個人Webピンを汚しません。HoYoLAB 利用時はフィルターOFFでも <kbd>Alt+F</kbd> でルート上の収集ピンを直接標記できます。',
+        's6.exp_t': '個人ルートの作成＆ファイル書出し (.ghroute.json)',
+        's6.exp_lead': '自分のピンから最短周回ルートを作ったり、複数ルートを1本にまとめたり、<code>.ghroute.json</code> ファイルをフレンドや別PCへ渡せます。書出し方法は4通りあります：',
+        's6.fig_exp_cap': '個人ルートの作成＆書出し: Tab 3 (TSP) でピンから作成 → Tab 2 で複数結合保存 → Tab 1・上部バーで即出力 → #gh-route-drawer で選択区間のみ書出し。',
+        's6.exp_l1': '<b>Tab 3 — ピンから作成 (TSP):</b> Webマップ（HoYoLAB / AppSample / Kongying）で対象ピンや個人ピンを準備し、<b>表示中の絞り込みピン</b> または <b>個人登録ピン</b> を選んで <b>Webマップからピン読込</b> → ルート名を入力し <b>作成＆ .ghroute.json 出力</b>（または即実行なら <b>作成＆有効化</b>）。',
+        's6.exp_l2': '<b>Tab 2 — 複数ルートを1本に結合:</b> 複数の <code>.ghroute.json</code>・BetterGI JSON・HoYoLAB <code>share_id=...</code> リンクを追加して順序を並べ替え、<b>結合＆ .ghroute.json 保存</b> をクリック。',
+        's6.exp_l3': '<b>実行中ルートまたは選択区間のみ書出し:</b> Popup（ツールタブ）の <b>ファイル出力</b>、ルートセンター上部バーの <b>.ghroute.json を出力</b>、または <b>Webマップで選ぶ</b> → 右側 <code>#gh-route-drawer</code> で必要な区間だけチェックして出力できます。',
+        's6.exp_l4': '<b>保存済ライブラリ＆コミュニティ庫から出力 (Tab 1 &amp; Tab 4):</b> Tab 1 のカード上の <b>出力</b>（実行中ルートを止めずに書出し可能）、まとめてバックアップする <b>フォルダを開く</b>、Tab 4／プレビュー内の <b>.ghroute.json を取得</b> に対応。',
+        's6.exp_l5': '<b>そのまま共有・再読込:</b> 出力された <code>.ghroute.json</code> には座標・区間名・ガイド注記がすべて含まれ、別PCやフレンド側でも Popup の <b>.ghroute.json を選択...</b> から1クリックで動かせます。',
         's6.c1_t': 'ルートセンター＆1クリック読込',
         's6.c1_p': '<b>ルートセンター</b>から配布ルートを VI/EN/JA/RU・略称・よみがな検索で読み込み、<b>Webマップで選ぶ</b>から全体図と固定ドロワーで区間ON/OFF・書き出し、Popup から保存済ルートや全体マップ (M) オーバーレイ表示（<code>完全 / 簡易 / オフ</code>）を即切替。HoYoLABルート・<code>share_id=...</code> URL・<code>.ghroute.json</code> にも対応します。',
         's6.c2_t': 'スマート標記 (<kbd>Alt+F</kbd>) ＆ 寄り道 (<kbd>Alt+V</kbd>)',
@@ -1926,6 +1973,7 @@
         's7.l4': '<b>完全/高信頼度</b> と <b>中信頼度</b> を確認（誤爆防止のため<b>曖昧</b>はOFF推奨）して <b>同期先に反映</b> を押します。',
         's7.s2_t': '差分のみの安全スナップショット＆1クリック復元',
         's7.s2_p': '一括書き込み (1回最大100ピン) の前に「今回新しく追加したピンだけ」を記録するため、既存の標記を壊さずいつでも 1クリックで綺麗にロールバックできます。',
+        's7.quick_export': '<b>クイックJSON出力＆Kongyingオフライン保存:</b> <b>Popup → ツールタブ → クイックJSON出力 (HoYoLABから)</b> からいつでも進捗バックアップを取得できます。マップ間同期ウィンドウでは、Kongying Webタブを開いていなくても <b>Data_KYJG (.json) をダウンロード</b> から手動取込用ファイルを書き出せます。',
         's7.nudge': '何百ものピンが数秒で移行できましたか？手作業の時間を大幅に節約できたら、コーヒー1杯の応援をいただけると嬉しいです！',
         'sw.title': 'Paimon.moe 祈願履歴ワンタップ取込 (PowerShell不要)',
         'sw.where': '<span class="where-label">📍 開き方:</span> <span class="where-step">拡張機能Popup</span> → <span class="where-step">Tab 3: 祈願</span> → <span class="where-step where-step--cta">Paimon.moeへワンタップ取込</span>',
@@ -1960,6 +2008,7 @@
         'hk.lay_n': 'HUD配置を編集', 'hk.lay_d': 'ミニHUDとレーダーの位置・大きさをドラッグ調整',
         'hk.sw_n': 'ゲーム ↔ マップ切替', 'hk.sw_d': '原神と開いているWebマップのフォーカス切替',
         'hk.dbg_n': '診断バンドル (.zip)', 'hk.dbg_d': 'Discordサポート用のUID保護済み診断データ保存',
+        's8.extra_tip': '<b>高度なキー割当＆コントローラー機能:</b> (1) <b>サイドボタン (Mouse 4 / Mouse 5)</b>・<b>中クリック</b>・<b>右クリック</b> の割当に対応し、各入力枠を<b>右クリック</b>すると即クリアできます。(2) <b>NVIDIA オーバーレイ</b> と競合時は空きキーへの<b>ワンクリック自動変更＆復元</b>に対応。(3) <b>コントローラー</b>画面では <b>HUD Safe-Area</b> 補正、安全な <b>R3+ / L3+ プリセット</b>、<b>Xbox / PlayStation / Switch</b> 表記切替を利用できます。',
         's9.title': 'LANコンパニオン (スマホ連携) ＆ 不具合報告手順 (Alt+F12)',
         's9.where': '<span class="where-label">📍 開き方:</span> <span class="where-step">Popup → ツール → LAN コンパニオン (QR)</span> ＆ <span class="where-step where-step--cta">ゲーム内 <kbd>Alt+F12</kbd> / フッター不具合報告</span>',
         's9.lead': 'ゲーム画面に何も重ねず手元のスマホに60fpsマップを出したい場合はLANコンパニオンが使えます。もし位置ずれが起きた際は下の1クリックUID保護手順をご活用ください：',
@@ -1991,7 +2040,7 @@
         'toc.s3': 'Автосинхронизация 360° и подкарты',
         'toc.s4': 'Мини-HUD и живой радар',
         'toc.s5': 'Пещеры и блокировка этажа',
-        'toc.s6': 'Центр маршрутов и Alt+F',
+        'toc.s6': 'Центр маршрутов и экспорт',
         'toc.s7': 'Импорт между картами',
         'toc.s_wish': 'Молитвы Paimon.moe',
         'toc.s8': '15 горячих клавиш и геймпад',
@@ -2057,14 +2106,14 @@
         's4.lead': 'Играйте комфортно на одном мониторе: направление к цели, дистанция, скриншоты сообщества и вращающийся радар 60 fps прямо поверх окна игры.',
         's4.fig_cap': 'Запись из игры: плавный зум радара колесом мыши до +2.8, перетаскивание позиции (Alt+F3) и карточки подсказок (Alt+H / Alt+N).',
         's4.c1_t': 'Мини-HUD и фото-подсказки сообщества',
-        's4.l1': '<kbd>Alt+H</kbd> переключает по кругу: компактная карточка → крупный скриншот → скрыть.',
+        's4.l1': 'В Popup доступно 3 режима карточки (<b>Цикл (Малая → Большая)</b> / <b>Только малая</b> / <b>Всегда большая</b>); клавиша <kbd>Alt+H</kbd> переключает компактную карточку → крупный скриншот → скрытие.',
         's4.l2': '<kbd>Alt+N</kbd> листает другие подсказки и фото от игроков; названия меток и интерфейс подсказок подстраиваются под язык Popup (<b>VI / EN / JA / RU</b>).',
-        's4.l3': '<kbd>Alt+F3</kbd> включает свободное перетаскивание и масштабирование HUD и радара (работает даже до первой синхронизации), повторное нажатие сохраняет макет.',
+        's4.l3': 'Выберите любой из 5 пресетов позиции в Popup (<i>Под мини-картой</i>, <i>Справа от мини-карты</i>, <i>Сверху по центру</i>, <i>Снизу по центру</i>, <i>Своя</i>) или нажмите <kbd>Alt+F3</kbd> для перетаскивания HUD и Радара в любом месте (даже до первой синхронизации); повторное нажатие сохраняет.',
         's4.l4': '<b>Автоцель работает даже без Мини-HUD:</b> Если выключить <b>Мини-HUD и карточку цели</b> (в Popup или <kbd>Alt+X</kbd>), автовыбор ближайшей метки продолжает обновляться для веб-карты, радара и <kbd>Alt+F</kbd>/<kbd>Alt+E</kbd>, сохраняя ручную фиксацию (<kbd>Alt+E</kbd>).',
         's4.c2_t': 'Живой радар 60 fps (по умолчанию выключен = 0%)',
         's4.r1': '<kbd>Alt+`</kbd> скрывает и показывает радар в правом нижнем углу (закрывая UID). <b>Круглые значки привязаны точно к мировым координатам</b>, отображают чёткие стрелки этажей <b>▲/▼/↕</b> и золотую рамку с замком на зафиксированной цели (<kbd>Alt+E</kbd>).',
         's4.r2': 'Наведите курсор на радар и прокрутите <b>колёсико мыши</b> для увеличения до <b>+2.8</b> — удобно в плотных скоплениях меток.',
-        's4.r3': 'Опция <b>Показывать на записи / скриншотах</b> в Popup позволяет захватывать HUD в OBS / Win+Shift+S, автоматически скрывая его при Alt+Tab. Если оверлей не виден поверх игры, включите режим <b>Оконный без рамок</b> и запустите <code>GenshinHelper.exe</code> от имени <b>Администратора</b>.',
+        's4.r3': 'Опция <b>Виден в записи и OBS</b> в Popup позволяет захватывать HUD в OBS / Win+Shift+S, скрывая его при Alt+Tab (для записи NVIDIA <kbd>Alt+F9</kbd> также включите <kbd>Alt+Z</kbd> → <i>Настройки</i> → <i>Контроль конфиденциальности</i> → <b>Захват рабочего стола</b>). Если оверлей не виден поверх игры, включите режим <b>Оконный без рамок</b> и запустите <code>GenshinHelper.exe</code> от имени <b>Администратора</b>.',
         's5.title': 'Многоуровневые пещеры и ручная блокировка этажа',
         's5.where': '<span class="where-label">📍 Быстрое действие:</span> <span class="where-step">Любая открытая веб-карта</span> → <span class="where-step where-step--cta">Shift + ПКМ</span> → <span class="where-step">Указать позицию / Закрепить B1–B2</span>',
         's5.lead': 'Распознавание слоёв автоматически переключает Поверхность (G) и подземные уровни B1/B2/B3. При необходимости этаж можно закрепить вручную за 1 секунду:',
@@ -2088,6 +2137,14 @@
         's6.safe_l1': '<b>Автопереход (~5м) по умолчанию ВЫКЛ:</b> вы сами подтверждаете сбор по <kbd>Alt+F</kbd>, чтобы случайный проход мимо не перелистывал точку.',
         's6.safe_l2': '<b>Подхват рядом (≤ 15м) и <kbd>Alt+V</kbd>:</b> подсказывает близкие метки по пути или позволяет временно свернуть за сундуком по <kbd>Alt+V</kbd> и вернуться.',
         's6.safe_l3': '<b>Авто-фото <kbd>Alt+H</kbd> и чистые путевые точки:</b> <kbd>Alt+H</kbd> подбирает скриншот следующей цели, а путевые маркеры пропускаются локально. На HoYoLAB <kbd>Alt+F</kbd> отмечает ресурсы маршрута даже при выключенных фильтрах.',
+        's6.exp_t': 'Создание и экспорт личных маршрутов (.ghroute.json)',
+        's6.exp_lead': 'Хотите собрать маршрут из своих меток, склеить несколько путей в один или поделиться файлом <code>.ghroute.json</code> с друзьями и другим ПК? Экспорт работает в 4 местах:',
+        's6.fig_exp_cap': 'Создание и экспорт: Вкладка 3 (TSP) из меток → Вкладка 2 объединение файлов → Вкладка 1 / верхняя панель быстрый экспорт → #gh-route-drawer выбранные сегменты.',
+        's6.exp_l1': '<b>Вкладка 3 — Создать из меток (TSP):</b> На веб-карте (HoYoLAB / AppSample / Kongying) отфильтруйте нужные точки или личные метки, выберите режим (<b>Видимые метки</b> или <b>Мои личные метки</b>), нажмите <b>Считать метки со вкладки</b> → введите название и нажмите <b>Построить и экспортировать .ghroute.json</b> (или <b>Создать и включить</b>).',
+        's6.exp_l2': '<b>Вкладка 2 — Объединение маршрутов в один файл:</b> Загрузите несколько <code>.ghroute.json</code>, JSON BetterGI или ссылок HoYoLAB <code>share_id=...</code>, задайте порядок и нажмите <b>Объединить и скачать .ghroute.json</b>.',
+        's6.exp_l3': '<b>Экспорт активного маршрута или отдельных сегментов:</b> Нажмите <b>Экспорт</b> в Popup (вкладка Инструменты), <b>Экспорт .ghroute.json</b> на верхней панели Центра маршрутов или откройте <b>Выбрать на веб-карте</b> → оставьте галочки нужных этапов в панели <code>#gh-route-drawer</code> для экспорта только выбранных.',
+        's6.exp_l4': '<b>Экспорт из библиотеки и базы сообщества (Вкладки 1 и 4):</b> Кнопка <b>Экспорт</b> на карточке во Вкладке 1 скачивает файл без сброса активного маршрута, кнопка <b>Открыть папку</b> открывает каталог резервных копий, а во Вкладке 4 и окне предпросмотра есть кнопка <b>Скачать .ghroute.json</b>.',
+        's6.exp_l5': '<b>Готово к обмену:</b> Каждый файл <code>.ghroute.json</code> содержит координаты, названия этапов и заметки — на другом ПК достаточно выбрать <b>Выбрать .ghroute.json...</b> прямо в Popup.',
         's6.c1_t': 'Центр маршрутов и загрузка в 1 клик',
         's6.c1_p': 'Ищите паки в <b>Центре маршрутов</b> (умный поиск VI / EN / JA / RU и сокращения), настраивайте сегменты через <b>Выбрать на веб-карте</b>, переключайте режимы карты M (<code>Полный / Кратко / Выкл</code>) из Popup или загружайте <code>share_id=...</code> и <code>.ghroute.json</code>.',
         's6.c2_t': 'Умная отметка (<kbd>Alt+F</kbd>) и отклонение (<kbd>Alt+V</kbd>)',
@@ -2106,6 +2163,7 @@
         's7.l4': 'Проверьте категории <b>Точно / Высокая</b> и <b>Средняя</b> точность (<b>Спорные</b> лучше не включать) и нажмите <b>Синхронизировать</b>.',
         's7.s2_t': 'Безопасный дельта-снимок и откат в 1 клик',
         's7.s2_p': 'Перед пакетной записью (до 100 меток за запрос) импортёр запоминает только новые добавленные метки — откат вернёт всё как было, не трогая ваши старые отметки.',
+        's7.quick_export': '<b>Быстрый экспорт JSON и резервная копия Kongying:</b> В разделе <b>Popup → Вкладка Инструменты → Быстрый экспорт JSON (из HoYoLAB)</b> можно скачать резервную копию меток в любой момент. А в окне синхронизации даже без открытой вкладки Kongying доступна кнопка <b>Скачать Data_KYJG (.json)</b> для ручного импорта в Kongying Tavern.',
         's7.nudge': 'Перенесли сотни меток за пару секунд? Ваша поддержка поможет поддерживать точность карт!',
         'sw.title': 'Импорт Молитв в Paimon.moe в 1 клик (без PowerShell)',
         'sw.where': '<span class="where-label">📍 Где открыть:</span> <span class="where-step">Popup расширения</span> → <span class="where-step">Вкладка 3: Молитвы</span> → <span class="where-step where-step--cta">Импорт в Paimon.moe</span>',
@@ -2140,6 +2198,7 @@
         'hk.lay_n': 'Переместить HUD', 'hk.lay_d': 'Режим перетаскивания и масштаба Мини-HUD и радара (повторное нажатие сохраняет)',
         'hk.sw_n': 'Игра ↔ Карта', 'hk.sw_d': 'Быстрое переключение фокуса между окном Genshin и вкладкой веб-карты',
         'hk.dbg_n': 'Снимок для баг-репорта (.zip)', 'hk.dbg_d': 'Сохраняет очищенный от UID скриншот и логи для отправки в Discord',
+        's8.extra_tip': '<b>Расширенная настройка клавиш и геймпада:</b> (1) Поддерживаются боковые кнопки мыши (<b>Mouse 4 / Mouse 5</b>), <b>средняя</b> и <b>правая</b> кнопка; <b>Правый клик</b> по любому полю быстро очищает назначение. (2) При конфликте с <b>NVIDIA Overlay</b> доступно <b>переназначение в 1 клик</b> с возможностью отката. (3) На вкладке <b>Геймпад</b> есть переключатель <b>HUD Safe-Area</b>, кнопка <b>Безопасный пресет</b> (<code>R3+</code> / <code>L3+</code>) и выбор значков <b>Xbox / PlayStation / Switch</b>.',
         's9.title': 'LAN-карта (Телефон) и баг-репорт (Alt+F12 или кнопка)',
         's9.where': '<span class="where-label">📍 Где открыть:</span> <span class="where-step">Popup → Инструменты → LAN-компаньон (QR)</span> и <span class="where-step where-step--cta"><kbd>Alt+F12</kbd> в игре / кнопка Баг-репорт</span>',
         's9.lead': 'Хотите оставить экран игры полностью чистым и смотреть карту 60 fps с телефона? Включите LAN-компаньон. А при сбое трекинга используйте быстрый отчёт без утечки UID:',
@@ -2194,6 +2253,12 @@
         { t: 8.1, vi: '3. Bấm Xem trên Web Map mở ngăn kéo chặng', en: '3. Click Pick on Web Map to open drawer', ja: '3. 「Webマップで選ぶ」で区間ドロワーを開く', ru: '3. «Выбрать на карте» открывает панель сегментов' },
         { t: 11.0, vi: '4. Bật/tắt hoặc reset 0% từng chặng riêng', en: '4. Toggle or reset 0% individual sections', ja: '4. 区間ごとのON/OFFや個別0%リセット', ru: '4. Включение/выключение и сброс 0% сегментов' },
         { t: 14.2, vi: '5. Theo dõi tiến độ HUD (Alt+H / Alt+V)', en: '5. Follow HUD route guidance (Alt+H / Alt+V)', ja: '5. HUDガイド＆ Alt+H / Alt+V でルート進行', ru: '5. Ведение по маршруту на HUD (Alt+H / Alt+V)' },
+      ],
+      'route-export': [
+        { t: 0, vi: '1. Tab 3 (TSP): Đọc ghim cá nhân → Tạo & Tải .ghroute.json', en: '1. Tab 3 (TSP): Read Map Pins → Build & Export .ghroute.json', ja: '1. Tab 3 (TSP): ピン読込 → 作成＆ .ghroute.json 出力', ru: '1. Вкладка 3 (TSP): Считать метки → Экспорт .ghroute.json' },
+        { t: 4.2, vi: '2. Tab 2: Gộp nhiều file → Gộp & Tải .ghroute.json', en: '2. Tab 2: Combine files → Merge & Download .ghroute.json', ja: '2. Tab 2: 複数ファイル結合 → 結合＆ .ghroute.json 保存', ru: '2. Вкладка 2: Склеить файлы → Скачать .ghroute.json' },
+        { t: 7.6, vi: '3. Tab 1 & Thanh đầu: Xuất file từ Thư viện / tuyến đang chạy', en: '3. Tab 1 & Top Bar: Export saved or active .ghroute.json', ja: '3. Tab 1＆上部バー: 保存済・実行中ルートを書出し', ru: '3. Вкладка 1 и верхняя панель: Экспорт из библиотеки' },
+        { t: 10.8, vi: '4. Web Map (#gh-route-drawer): Tick chặng cần lấy → Xuất riêng', en: '4. Web Map (#gh-route-drawer): Check sections → Export selected', ja: '4. Webマップ (#gh-route-drawer): 必要区間だけ選択書出し', ru: '4. Веб-карта (#gh-route-drawer): Экспорт выбранных сегментов' },
       ],
       'ingame-mmap-route': [
         { t: 0, vi: '1. Chọn tuyến & đồng bộ sang bản đồ M', en: '1. Pick route on Web & sync to game', ja: '1. Web側でルート選択してゲームへ同期', ru: '1. Выберите маршрут на карте для синхронизации' },

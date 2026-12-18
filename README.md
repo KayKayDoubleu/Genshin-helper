@@ -15,7 +15,7 @@
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><img src="https://img.shields.io/badge/Download-Setup%20(%E2%89%889%20MB)-0284c7?style=for-the-badge&logo=github&logoColor=white" alt="Download Setup v5.10.3 (~8.9 MB)" /></a>
     &nbsp;
-    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=en"><img src="https://img.shields.io/badge/Illustrated%20Encyclopedia-12%20Video%20Guides-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Illustrated Encyclopedia — 12 Interactive Video Guides" /></a>
+    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=en"><img src="https://img.shields.io/badge/Illustrated%20Encyclopedia-13%20Video%20Guides-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Illustrated Encyclopedia — 13 Interactive Video Guides" /></a>
     &nbsp;
     <a href="https://discord.gg/DdA4qyvqH3"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord Community" /></a>
   </p>
@@ -40,7 +40,7 @@
 </div>
 
 > [!TIP]
-> **Skip the wall of text — watch the [Illustrated Web Encyclopedia (12 Video Guides · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=en)!**
+> **Skip the wall of text — watch the [Illustrated Web Encyclopedia (13 Video Guides · VI / EN / JA / RU)](https://tuanminh26596.github.io/Genshin-helper/?lang=en)!**
 > Every feature has a 10–20s clip with clickable step captions, instant search, and 1-click setup links.
 
 | Topic | Jump Straight to the Video Guide |
@@ -48,7 +48,7 @@
 | **30s Setup & Extension Folder** | [▶ Install Setup & Load `extension` (`Chrome / Edge / Brave / Firefox`)](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-install) |
 | **`M` Auto-Sync vs `Alt+F` Mark** | [▶ Why `M` only syncs position + AppSample auto-skip & 360° tracking](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-sync) |
 | **Mini-HUD, Guide Cards & Live Radar** | [▶ `Alt+H` Guide Cards, <code>Alt+`</code> Radar (+2.8× zoom) & Borderless tip](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hud-radar) |
-| **Farming Routes & `M`-Map Overlay** | [▶ 4-Tab Route Center, `#gh-route-drawer`, Filter-OFF `Alt+F` & Detour `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-routes) |
+| **Farming Routes & `M`-Map Overlay** | [▶ 4-Tab Route Center, `#gh-route-drawer`, Filter-OFF `Alt+F` & Detour `Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-routes) · [Create & Export `.ghroute.json`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-route-export) |
 | **6-Way Cross-Map & 1-Tap Paimon.moe** | [▶ Migrate pins (`HoYoLAB ↔ AppSample ↔ Kongying`) + 1-Tap Wish Import](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-crossmap) |
 | **15 Hotkeys, Gamepad & Bug Report** | [▶ Rebind keys / Safe Gamepad Preset + UID-safe `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=en#sec-hotkeys) |
 

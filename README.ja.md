@@ -15,7 +15,7 @@
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases/latest"><img src="https://img.shields.io/badge/%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89-%E3%82%BB%E3%83%83%E3%83%88%E3%82%A2%E3%83%83%E3%83%97%20(%E2%89%889%20MB)-0284c7?style=for-the-badge&logo=github&logoColor=white" alt="セットアップ v5.10.3 (~8.9 MB)" /></a>
     &nbsp;
-    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=ja"><img src="https://img.shields.io/badge/%E5%9B%B3%E8%A7%A3%E3%82%AC%E3%82%A4%E3%83%89%E3%83%96%E3%83%83%E3%82%AF-%E5%8B%95%E7%94%BB12%E6%9C%AC-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="図解ガイドブック — 動画12本" /></a>
+    <a href="https://tuanminh26596.github.io/Genshin-helper/?lang=ja"><img src="https://img.shields.io/badge/%E5%9B%B3%E8%A7%A3%E3%82%AC%E3%82%A4%E3%83%89%E3%83%96%E3%83%83%E3%82%AF-%E5%8B%95%E7%94%BB13%E6%9C%AC-d97706?style=for-the-badge&logo=readthedocs&logoColor=white" alt="図解ガイドブック — 動画13本" /></a>
     &nbsp;
     <a href="https://discord.gg/DdA4qyvqH3"><img src="https://img.shields.io/badge/Discord-%E3%82%B3%E3%83%9F%E3%83%A5%E3%83%8B%E3%83%86%E3%82%A3-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord コミュニティ" /></a>
   </p>
@@ -40,7 +40,7 @@
 </div>
 
 > [!TIP]
-> **長い文章を読む手間なし — [図解ガイドブック（解説動画12本 · VI / EN / JA / RU）](https://tuanminh26596.github.io/Genshin-helper/?lang=ja) を開いてください！**
+> **長い文章を読む手間なし — [図解ガイドブック（解説動画13本 · VI / EN / JA / RU）](https://tuanminh26596.github.io/Genshin-helper/?lang=ja) を開いてください！**
 > 各機能10〜20秒の短い動画＋日本語ステップバー・高速検索・1クリックコピーボタン付きです。
 
 | 項目 | 動画ガイドをすぐ開く |
@@ -48,7 +48,7 @@
 | **30秒導入＆ `extension` フォルダ** | [▶ Setup 導入＆拡張読込 (`Chrome / Edge / Brave / Firefox`)](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-install) |
 | **`M` 同期 vs `Alt+F` 標記の違い** | [▶ `M` は位置同期のみ + AppSample 自動スキップ＆360°追従](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-sync) |
 | **ミニHUD・攻略カード＆ライブレーダー** | [▶ `Alt+H` ガイド画像・レーダー (+2.8倍拡大)・ボーダレス設定](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-hud-radar) |
-| **回収ルート＆全体マップ (`M`) 表示** | [▶ 4タブ ルートセンター・`#gh-route-drawer`・フィルターOFF `Alt+F`・`Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-routes) |
+| **回収ルート＆全体マップ (`M`) 表示** | [▶ 4タブ ルートセンター・`#gh-route-drawer`・フィルターOFF `Alt+F`・`Alt+V`](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-routes) · [個人ルート作成＆書出し `.ghroute.json`](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-route-export) |
 | **6方向マップ同期＆ Paimon.moe 取込** | [▶ 進捗移行 (`HoYoLAB ↔ AppSample ↔ Kongying`) + 祈願履歴ワンタップ](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-crossmap) |
 | **15ホットキー・パッド＆不具合報告** | [▶ キー変更 / 安全パッドプリセット + UID保護 `Alt+F12` `.zip`](https://tuanminh26596.github.io/Genshin-helper/?lang=ja#sec-hotkeys) |
 
@@ -177,7 +177,7 @@ Shift/Ctrl 不要・左手中心の `Alt` コンボ（**拡張機能ポップア
 
 ## よくある質問・トラブルシューティング
 
-<details id="quick-troubleshooting">
+<details>
 <summary><strong>❓ セットアップ・拡張機能フォルダ・HUD未表示・地下階層・クラウドゲーミング</strong></summary>
 <br/>
 
