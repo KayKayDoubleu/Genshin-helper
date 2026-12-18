@@ -1187,7 +1187,7 @@ mod tests {
                             http_request(port, "POST", "/action_feedback", Some(&wrong_seq)).await;
 
                         let wrong_type = json!({
-                            "event_type": "SYNC_AND_MARK",
+                            "event_type": "NAV_MARK",
                             "status": "error",
                             "seq": seq,
                         })

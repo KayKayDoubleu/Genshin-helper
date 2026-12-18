@@ -713,6 +713,7 @@ fn build_inno_update_arg_list(lang: &str, trigger: InstallTrigger) -> [&'static 
     let inno_lang = match gh_core::i18n::normalize_lang_code(Some(lang)) {
         Some("vi") => "/LANG=vietnamese",
         Some("ja") => "/LANG=japanese",
+        Some("ru") => "/LANG=russian",
         _ => "/LANG=english",
     };
     let mode = match trigger {
@@ -2169,6 +2170,11 @@ mod tests {
         assert!(ja_restart.contains("/VERYSILENT"));
         assert!(ja_restart.contains("/AUTOUPDATE=1"));
         assert!(ja_restart.contains("/LANG=japanese"));
+
+        let ru_exit = build_inno_update_args("ru", InstallTrigger::OnExit);
+        assert!(ru_exit.contains("/VERYSILENT"));
+        assert!(ru_exit.contains("/AUTOUPDATE=exit"));
+        assert!(ru_exit.contains("/LANG=russian"));
     }
 
     #[test]

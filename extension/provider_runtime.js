@@ -5004,7 +5004,7 @@
   // 5. Inbound Desktop Event Handling
   // =========================================================================
 
-  function handlePositionEvent(data, { isManualSync = false, autoMark = false, keepZoom = false } = {}) {
+  function handlePositionEvent(data, { isManualSync = false, keepZoom = false } = {}) {
     if (!data || !engineActive) return;
     if (!isManualSync && !autoSyncEnabled) return;
     const lat = Number(data.lat);
@@ -5020,7 +5020,7 @@
     const curMapId = activeAdapter.getCurrentMapId(ctx);
     const inspectingActive = Boolean(routeInspecting && activeWebRoute && activeWebRoute.active);
     if (inspectingActive) {
-      if (autoMark || maybeSmartReattach(lastCanonicalPos)) {
+      if (maybeSmartReattach(lastCanonicalPos)) {
         routeInspecting = false;
         autoPanPinned = true;
         ensureRecenterBtn();
@@ -5088,123 +5088,6 @@
     }
 
     pushNearbyPins(ctx, { force: isManualSync, userInitiated: isManualSync });
-
-    if (autoMark) {
-      const eventSeq = (data && typeof data._seq === 'number') ? data._seq : 0;
-      // Find nearest uncollected, markable pin within 60 canonical units and mark it
-      const visible = activeAdapter.collectVisiblePins(ctx, tf).filter((p) => !p.marked && p.markable !== false);
-      let best = null;
-      let bestD = 60;
-      for (const p of visible) {
-        const d = Math.hypot(p.lat - lat, p.lng - lng);
-        if (d < bestD) { bestD = d; best = p; }
-      }
-      if (!best) {
-        showLocalizedToast('page.sync.no_nearby_toast', null, 'Aligned position & floor! (No nearby pin < 60m)', 2400);
-        extRequest('/action_feedback', {
-          method: 'POST',
-          body: {
-            event_type: 'SYNC_AND_MARK',
-            status: 'no_nearby',
-            title: tr('page.sync.no_nearby_title', null, 'No nearby pin (< 60m)'),
-            detail: '',
-            seq: eventSeq
-          }
-        });
-      } else {
-        const pinTitle = String(best.name || best.category || tr('page.sync.default_pin_title', null, 'Map Pin'));
-        const distM = bestD;
-        navMarkChain = navMarkChain.then(async () => {
-          const liveCtx = getLiveContext();
-          if (!liveCtx) {
-            extRequest('/action_feedback', {
-              method: 'POST',
-              body: {
-                event_type: 'SYNC_AND_MARK',
-                status: 'error',
-                title: tr('page.sync.error_title', null, 'Sync Error'),
-                detail: 'Map not ready',
-                pin_id: best.id,
-                seq: eventSeq
-              }
-            });
-            return;
-          }
-          try {
-            const res = await activeAdapter.markPin(liveCtx, best.rawId, 'mark');
-            if (res && res.ok && res.already) {
-              showLocalizedToast('page.sync.already_marked_toast', null, 'This pin is ALREADY MARKED!', 2600);
-              extRequest('/action_feedback', {
-                method: 'POST',
-                body: {
-                  event_type: 'SYNC_AND_MARK',
-                  status: 'already_marked',
-                  title: tr('page.sync.already_marked_title', null, 'Already Marked'),
-                  detail: pinTitle,
-                  pin_id: best.id,
-                  seq: eventSeq
-                }
-              });
-            } else if (res && res.ok) {
-              showLocalizedToast('page.sync.marked_toast', { title: pinTitle }, `Synced & MARKED: [${pinTitle}]!`, 2800);
-              extRequest('/action_feedback', {
-                method: 'POST',
-                body: {
-                  event_type: 'SYNC_AND_MARK',
-                  status: 'marked',
-                  title: tr('page.sync.marked_title', { title: pinTitle }, `Marked: ${pinTitle}`),
-                  detail: tr('page.sync.marked_dist', { dist: distM.toFixed(1) }, `${distM.toFixed(1)}m away`),
-                  pin_id: best.id,
-                  seq: eventSeq
-                }
-              });
-              syncActiveRouteMarkedIds(liveCtx);
-              pushNearbyPins(liveCtx, { force: true, userInitiated: true });
-            } else if (res && res.unmarkable) {
-              showLocalizedToast('page.sync.no_nearby_toast', null, 'Aligned position & floor! (No nearby pin < 60m)', 2400);
-              extRequest('/action_feedback', {
-                method: 'POST',
-                body: {
-                  event_type: 'SYNC_AND_MARK',
-                  status: 'no_nearby',
-                  title: tr('page.sync.no_nearby_title', null, 'No nearby pin (< 60m)'),
-                  detail: '',
-                  seq: eventSeq
-                }
-              });
-            } else {
-              const msg = (res && res.error) || 'Failed to mark pin';
-              showMiniToast(msg, 3200);
-              extRequest('/action_feedback', {
-                method: 'POST',
-                body: {
-                  event_type: 'SYNC_AND_MARK',
-                  status: 'error',
-                  title: tr('page.sync.error_title', null, 'Sync Error'),
-                  detail: msg,
-                  pin_id: best.id,
-                  seq: eventSeq
-                }
-              });
-            }
-          } catch (err) {
-            const msg = (err && err.message) ? err.message : 'Mark error';
-            showMiniToast(msg, 3200);
-            extRequest('/action_feedback', {
-              method: 'POST',
-              body: {
-                event_type: 'SYNC_AND_MARK',
-                status: 'error',
-                title: tr('page.sync.error_title', null, 'Sync Error'),
-                detail: msg,
-                pin_id: best.id,
-                seq: eventSeq
-              }
-            });
-          }
-        });
-      }
-    }
   }
 
   function handleNavMarkPin(data) {
@@ -5426,9 +5309,6 @@
         handlePositionEvent(data, { isManualSync: true, keepZoom: data.source === 'manual' });
         break;
       }
-      case 'SYNC_AND_MARK':
-        handlePositionEvent(data, { isManualSync: true, autoMark: isEventForThisProviderTab(data) });
-        break;
       case 'NAV_MARK_PIN':
         handleNavMarkPin(data);
         break;

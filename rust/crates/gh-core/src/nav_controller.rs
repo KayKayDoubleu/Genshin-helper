@@ -64,6 +64,10 @@ pub const COVERAGE_INSIDE_FACTOR: f64 = 0.97;
 pub const GENERIC_PIN_NAMES: &[&str] = &[
     "map pin",
     "điểm đánh dấu",
+    "マップピン",
+    "метка на карте",
+    "метка",
+    "маркер",
     "pin",
     "mini-hud chỉ đường",
 ];
@@ -102,6 +106,17 @@ pub const TIER6_KEYWORDS: &[&str] = &[
     "giọt cánh",
     "khối ký ức",
     "phiếu quà",
+    "анемокул",
+    "геокул",
+    "электрокул",
+    "дендрокул",
+    "гидрокул",
+    "пирокул",
+    "лунокул",
+    "криокул",
+    "багровый агат",
+    "светоносный кристалл",
+    "духовный карп",
 ];
 
 pub const TIER5_KEYWORDS: &[&str] = &[
@@ -114,6 +129,8 @@ pub const TIER5_KEYWORDS: &[&str] = &[
     "rương hoa lệ",
     "luxurious chest",
     "华丽宝箱",
+    "усыпальница глубин",
+    "роскошный сундук",
 ];
 
 pub const TIER4_KEYWORDS: &[&str] = &[
@@ -130,9 +147,12 @@ pub const TIER4_KEYWORDS: &[&str] = &[
     "奇馈宝箱",
     "rương snezhnaya",
     "rương báu",
+    "драгоценный сундук",
+    "богатый сундук",
+    "удивительный сундук",
 ];
 
-pub const TIER3_KEYWORDS: &[&str] = &["rương thường", "common chest", "普通宝箱"];
+pub const TIER3_KEYWORDS: &[&str] = &["rương thường", "common chest", "普通宝箱", "обычный сундук"];
 
 pub const TIER2_KEYWORDS: &[&str] = &[
     "tiên linh",
@@ -149,6 +169,10 @@ pub const TIER2_KEYWORDS: &[&str] = &[
     "huyền thoại",
     "bia nguyên tố",
     "challenge",
+    "фея",
+    "испытание",
+    "загадка",
+    "маниту",
 ];
 
 pub const TIER1_KEYWORDS: &[&str] = &[
@@ -161,6 +185,8 @@ pub const TIER1_KEYWORDS: &[&str] = &[
     "viewpoint",
     "观景点",
     "đặc sản",
+    "лучистый кристалл",
+    "точка обзора",
 ];
 
 pub fn tier_bonus_m(tier: i32) -> f64 {
@@ -624,11 +650,18 @@ pub fn resolve_localized_pin_name(
                 | "teleport"
                 | "teleport waypoint"
                 | "ワープポイント"
+                | "точка телепортации"
+                | "телепорт"
         );
     let is_generic_waypoint = pin.stop_kind.as_deref() == Some("waypoint")
         && matches!(
             raw_name_l.as_str(),
-            "" | "điểm dẫn hướng" | "path waypoint" | "waypoint" | "経路ポイント"
+            "" | "điểm dẫn hướng"
+                | "path waypoint"
+                | "waypoint"
+                | "経路ポイント"
+                | "путевая точка"
+                | "маршрутная точка"
         );
     let should_localize = raw_name_l.is_empty()
         || is_generic_pin_name(raw_name)
@@ -654,6 +687,7 @@ pub fn resolve_localized_pin_name(
         return match short {
             "vi" => "Điểm Dịch Chuyển",
             "ja" => "ワープポイント",
+            "ru" => "Точка телепортации",
             _ => "Teleport Waypoint",
         }
         .to_owned();
@@ -662,6 +696,7 @@ pub fn resolve_localized_pin_name(
         return match short {
             "vi" => "Điểm dẫn hướng",
             "ja" => "経路ポイント",
+            "ru" => "Путевая точка",
             _ => "Path Waypoint",
         }
         .to_owned();

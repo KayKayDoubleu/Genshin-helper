@@ -1860,7 +1860,7 @@ impl Default for NavRenderOptions<'_> {
             delta_deg: None,
             lang: None,
             scale: 1.0,
-            hotkey_label: "Alt+F11",
+            hotkey_label: "Alt+F",
             hold_progress: 0.0,
             spot_image: None,
             distance_m: None,
@@ -4156,7 +4156,7 @@ impl Default for NavHudConfig {
             custom_pos: None,
             gamepad_mode: false,
             lang: None,
-            hotkey_label: "Alt+F11".to_owned(),
+            hotkey_label: "Alt+F".to_owned(),
             guide_hotkey_label: String::new(),
             layout_hotkey_label: String::new(),
             capture_visible: false,
@@ -5067,7 +5067,7 @@ impl NavMiniHud {
             gamepad_mode: config.gamepad_mode,
             lang: config.lang,
             hotkey_label: if config.hotkey_label.is_empty() {
-                "Alt+F11".to_owned()
+                "Alt+F".to_owned()
             } else {
                 config.hotkey_label
             },

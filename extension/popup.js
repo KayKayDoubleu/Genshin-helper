@@ -118,7 +118,7 @@ function formatRelativeTime(tsVal) {
   if (diffHr < 24) return t('popup.time.hours_ago', { n: diffHr });
   try {
     const cur = getActiveLang();
-    const localeTag = cur === 'vi' ? 'vi-VN' : (cur === 'ja' ? 'ja-JP' : 'en-US');
+    const localeTag = cur === 'vi' ? 'vi-VN' : (cur === 'ja' ? 'ja-JP' : (cur === 'ru' ? 'ru-RU' : 'en-US'));
     return new Date(tsMs).toLocaleTimeString(localeTag, { hour: '2-digit', minute: '2-digit' });
   } catch (e) {
     return '';
@@ -233,13 +233,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Tab 4: Hotkeys & Diagnostics
   const recorders = {
-    sync: {
-      box: document.getElementById('rec-box-sync'),
-      display: document.getElementById('rec-display-sync'),
-      badge: document.getElementById('rec-badge-sync'),
-      val: 'alt+f11',
-      displayText: 'Alt + F11'
-    },
     switch: {
       box: document.getElementById('rec-box-switch'),
       display: document.getElementById('rec-display-switch'),
@@ -282,7 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
       displayText: navDisp
     };
   }
-  const HOTKEY_ACTIONS = ['sync', 'switch', 'debug', ...Object.keys(NAV_HOTKEY_DEFAULTS)];
+  const HOTKEY_ACTIONS = ['switch', 'debug', ...Object.keys(NAV_HOTKEY_DEFAULTS)];
   const presetButtons = Array.from(document.querySelectorAll('.preset-btn[data-target]'));
   const hotkeyBackupsBar = document.getElementById('hotkey-backups-bar');
   const btnSaveHotkeys = document.getElementById('btn-save-hotkeys');
@@ -431,7 +424,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderLangToggleUI(lang) {
     if (!btnLangToggle) return;
-    const active = ['vi', 'en', 'ja'].includes(lang) ? lang : 'en';
+    const active = ['vi', 'en', 'ja', 'ru'].includes(lang) ? lang : 'en';
     btnLangToggle.setAttribute('data-lang', active);
     const opts = btnLangToggle.querySelectorAll('.lang-opt');
     for (const opt of opts) {
@@ -711,7 +704,6 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     const mappings = [
-      { key: 'sync', raw: statusData.hotkey_sync || statusData.hotkey, disp: statusData.display_name_sync || statusData.display_name },
       { key: 'switch', raw: statusData.hotkey_switch, disp: statusData.display_name_switch },
       { key: 'debug', raw: statusData.hotkey_debug, disp: statusData.display_name_debug },
       ...Object.keys(NAV_HOTKEY_DEFAULTS).map((k) => ({
@@ -1161,7 +1153,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const desc = (
         lang === 'ja'
           ? (b.desc_ja || b.desc_en)
-          : (lang === 'en' ? b.desc_en : b.desc_vi)
+          : (lang === 'ru'
+              ? (b.desc_ru || b.desc_en)
+              : (lang === 'en' ? b.desc_en : b.desc_vi))
       ) || b.shortcut_id || '';
       const origDisp = b.original_display || b.original_hotkey || '';
       const curDisp = b.current_display || b.current_hotkey || '';
@@ -2108,7 +2102,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ? e.target.closest('.lang-opt')
         : null;
       const curLang = getActiveLang();
-      const order = ['vi', 'en', 'ja'];
+      const order = ['vi', 'en', 'ja', 'ru'];
       const candidate = clickedOpt ? clickedOpt.getAttribute('data-lang-opt') : null;
       const targetLang = order.includes(candidate)
         ? candidate

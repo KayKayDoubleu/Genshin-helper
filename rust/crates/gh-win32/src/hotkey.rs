@@ -41,9 +41,8 @@ const SUPPRESSED_KEY_GRACE_MS: u64 = 350;
 pub type HotkeyCallback = Arc<dyn Fn() + Send + Sync>;
 pub type ShouldSuppressFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Canonical 9 `AppConfig` hotkey action names in registration order.
-pub const HOTKEY_ACTION_NAMES: [&str; 9] = [
-    "sync",
+/// Canonical 8 `AppConfig` core hotkey action names in registration order.
+pub const HOTKEY_ACTION_NAMES: [&str; 8] = [
     "debug",
     "switch",
     "nav_mark",
@@ -1000,17 +999,6 @@ impl UnifiedHotkeyManager {
         }
     }
 
-    pub fn with_sync_binding(
-        hotkey_str: &str,
-        callback: HotkeyCallback,
-        suppress_triggers: bool,
-        should_suppress: Option<ShouldSuppressFn>,
-    ) -> Self {
-        let mgr = Self::new(suppress_triggers, should_suppress);
-        mgr.register("sync", hotkey_str, callback, true, None);
-        mgr
-    }
-
     fn refresh_snapshot_locked(&self, inner: &InnerManager) {
         let mut kb_words = [0u64; 4];
         let mut m_mask = 0u8;
@@ -1412,8 +1400,8 @@ impl UnifiedHotkeyManager {
             let Ok(inner) = self.inner.lock() else {
                 return false;
             };
-            if inner.bindings.contains_key("sync") {
-                Some("sync".to_owned())
+            if inner.bindings.contains_key("nav_mark") {
+                Some("nav_mark".to_owned())
             } else {
                 inner.binding_order.first().cloned()
             }
@@ -1522,7 +1510,7 @@ mod tests {
     #[test]
     fn sandbox_manager_tracks_bindings_without_installing_os_hooks() {
         let mgr = UnifiedHotkeyManager::with_os_hooks(true, None, false);
-        mgr.register("sync", "f9", Arc::new(|| {}), true, None);
+        mgr.register("nav_mark", "f9", Arc::new(|| {}), true, None);
         mgr.register("switch", "mouse5", Arc::new(|| {}), true, None);
 
         assert!(mgr.start(), "start must succeed without OS hooks");
@@ -1531,10 +1519,10 @@ mod tests {
 
         // Bookkeeping & rebinding behave exactly like the hooked manager.
         assert!(mgr.set_enabled("switch", false));
-        assert!(mgr.update_binding("sync", "alt+shift+k"));
-        assert_eq!(mgr.get_display_name("sync"), "Alt + Shift + K");
+        assert!(mgr.update_binding("nav_mark", "alt+shift+k"));
+        assert_eq!(mgr.get_display_name("nav_mark"), "Alt + Shift + K");
         assert!(mgr.update_hotkey("mouse4"));
-        assert_eq!(mgr.get_hotkey_str("sync"), "mouse4");
+        assert_eq!(mgr.get_hotkey_str("nav_mark"), "mouse4");
         assert!(!mgr.is_kb_hook_active());
         assert!(!mgr.is_mouse_hook_active());
         mgr.stop();
@@ -1544,7 +1532,7 @@ mod tests {
     fn hook_lifecycle_lazy_enable_disable_and_live_rebind() {
         // Real OS hooks on purpose (hook lifecycle); runs exclusively via nextest `desktop-hooks`.
         let mgr = UnifiedHotkeyManager::with_os_hooks(true, Some(Arc::new(|_| false)), true);
-        mgr.register("sync", "f9", Arc::new(|| {}), true, None);
+        mgr.register("nav_mark", "f9", Arc::new(|| {}), true, None);
         mgr.register("switch", "mouse5", Arc::new(|| {}), false, None);
 
         assert!(mgr.start());
@@ -1553,7 +1541,7 @@ mod tests {
             !mgr.is_mouse_hook_active(),
             "mouse hook must stay uninstalled while switch binding is disabled"
         );
-        assert_eq!(mgr.get_display_name("sync"), "F9");
+        assert_eq!(mgr.get_display_name("nav_mark"), "F9");
         assert_eq!(mgr.get_display_name("missing_action"), "F9");
 
         // Enabling mouse binding installs WH_MOUSE_LL; disabling removes it.
@@ -1564,16 +1552,16 @@ mod tests {
 
         // Toggling suppression & live rebind keeps KB hook alive
         mgr.set_suppress_triggers(false);
-        assert_eq!(mgr.binding_suppress("sync"), Some(false));
+        assert_eq!(mgr.binding_suppress("nav_mark"), Some(false));
         mgr.set_suppress_triggers(true);
-        assert_eq!(mgr.binding_suppress("sync"), Some(true));
+        assert_eq!(mgr.binding_suppress("nav_mark"), Some(true));
 
-        assert!(mgr.update_binding("sync", "alt+shift+k"));
-        assert_eq!(mgr.get_hotkey_str("sync"), "alt+shift+k");
-        assert_eq!(mgr.get_display_name("sync"), "Alt + Shift + K");
+        assert!(mgr.update_binding("nav_mark", "alt+shift+k"));
+        assert_eq!(mgr.get_hotkey_str("nav_mark"), "alt+shift+k");
+        assert_eq!(mgr.get_display_name("nav_mark"), "Alt + Shift + K");
         assert!(mgr.is_kb_hook_active());
 
-        // Switching sync to mouse removes KB hook and installs mouse hook
+        // Switching nav_mark to mouse removes KB hook and installs mouse hook
         assert!(mgr.update_hotkey("mouse4"));
         assert!(!mgr.is_kb_hook_active());
         assert!(mgr.is_mouse_hook_active());
@@ -1920,10 +1908,9 @@ mod tests {
     }
 
     #[test]
-    fn all_9_action_bindings_register_cleanly() {
+    fn all_8_action_bindings_register_cleanly() {
         let mgr = UnifiedHotkeyManager::with_os_hooks(true, None, true);
         let defaults = [
-            ("sync", "alt+f11", true),
             ("debug", "alt+f12", true),
             ("switch", "alt+q", false),
             ("nav_mark", "alt+k", true),
@@ -1951,15 +1938,15 @@ mod tests {
         let entered_cb = Arc::clone(&entered);
         let proceed_cb = Arc::clone(&proceed);
         mgr.register(
-            "sync",
+            "nav_mark",
             "f9",
             Arc::new(move || {
                 entered_cb.store(true, Ordering::Release);
                 while !proceed_cb.load(Ordering::Acquire) {
                     std::thread::yield_now();
                 }
-                let _ = mgr_cb.get_display_name("sync");
-                let _ = mgr_cb.set_enabled("sync", false);
+                let _ = mgr_cb.get_display_name("nav_mark");
+                let _ = mgr_cb.set_enabled("nav_mark", false);
             }),
             true,
             None,
@@ -1988,26 +1975,26 @@ mod tests {
     #[test]
     fn vk_mask_tracks_enabled_bindings_and_clears_on_stop() {
         let mgr = UnifiedHotkeyManager::with_os_hooks(true, None, false);
-        mgr.register("sync", "alt+f11", Arc::new(|| {}), true, None);
+        mgr.register("debug", "alt+f12", Arc::new(|| {}), true, None);
         mgr.register("nav_mark", "alt+f", Arc::new(|| {}), true, None);
 
-        let f11_vk = 0x7Au32;
+        let f12_vk = 0x7Bu32;
         let f_vk = 0x46u32;
         let w_vk = 0x57u32;
         let has_vk = |vk: u32| -> bool {
             let word = mgr.shared.kb_vk_mask[(vk >> 6) as usize].load(Ordering::Acquire);
             ((word >> (vk & 63)) & 1) != 0
         };
-        assert!(has_vk(f11_vk));
+        assert!(has_vk(f12_vk));
         assert!(has_vk(f_vk));
         assert!(!has_vk(w_vk));
 
         assert!(mgr.set_enabled("nav_mark", false));
         assert!(!has_vk(f_vk));
-        assert!(has_vk(f11_vk));
+        assert!(has_vk(f12_vk));
 
         mgr.stop();
-        assert!(!has_vk(f11_vk));
+        assert!(!has_vk(f12_vk));
     }
 
     #[test]
@@ -2073,7 +2060,7 @@ mod tests {
     #[test]
     fn rearm_kb_hook_if_stale_respects_sandbox_and_cooldown() {
         let sandbox_mgr = UnifiedHotkeyManager::with_os_hooks(true, None, false);
-        sandbox_mgr.register("sync", "f9", Arc::new(|| {}), true, None);
+        sandbox_mgr.register("nav_mark", "f9", Arc::new(|| {}), true, None);
         assert!(sandbox_mgr.start());
         assert!(!sandbox_mgr.rearm_kb_hook_if_stale(Duration::ZERO));
         sandbox_mgr.stop();
@@ -2082,7 +2069,7 @@ mod tests {
     #[test]
     fn health_snapshot_is_non_blocking_even_under_inner_lock() {
         let mgr = UnifiedHotkeyManager::with_os_hooks(true, None, false);
-        mgr.register("sync", "alt+f11", Arc::new(|| {}), true, None);
+        mgr.register("nav_mark", "alt+f", Arc::new(|| {}), true, None);
         mgr.register("debug", "alt+f12", Arc::new(|| {}), false, None);
         assert!(mgr.start());
 

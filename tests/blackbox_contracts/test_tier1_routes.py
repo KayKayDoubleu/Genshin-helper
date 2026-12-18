@@ -223,7 +223,7 @@ class TestTier1SyncRoutes(unittest.TestCase):
     def test_06_action_feedback(self) -> None:
         resp = self.client.post_json(
             "/action_feedback",
-            {"event_type": "SYNC_AND_MARK", "status": "marked", "seq": 1001, "title": "Marked"},
+            {"event_type": "WEB_MARK", "status": "marked", "seq": 1001, "title": "Marked"},
         )
         self.assertEqual(resp.status, 200)
         assert_cors_pna_headers(self, resp)
@@ -255,38 +255,43 @@ class TestTier1SyncRoutes(unittest.TestCase):
         self.assertTrue(d1["results"]["debug"]["ok"])
         self.assertEqual(d1["results"]["debug"]["hotkey"], "alt+f10")
 
-        r_legacy = self.client.post_json("/set_hotkey", {"hotkey": "alt+f9"})
-        self.assertEqual(r_legacy.status, 200)
-        self.assertTrue(r_legacy.json()["results"]["sync"]["ok"])
+        r_nav = self.client.post_json("/set_hotkey", {"action": "nav_mark", "hotkey": "alt+f9"})
+        self.assertEqual(r_nav.status, 200)
+        self.assertTrue(r_nav.json()["results"]["nav_mark"]["ok"])
+        self.assertEqual(r_nav.json()["results"]["nav_mark"]["hotkey"], "alt+f9")
+
+        r_legacy_ignored = self.client.post_json("/set_hotkey", {"hotkey": "alt+f9"})
+        self.assertEqual(r_legacy_ignored.status, 200)
+        self.assertEqual(r_legacy_ignored.json()["results"], {})
 
     def test_09_set_hotkeys_batch_alias(self) -> None:
         r_batch = self.client.post_json(
             "/set_hotkeys",
-            {"hotkey_sync": "alt+f9", "hotkey_nav_toggle": "alt+p"},
+            {"hotkey_nav_mark": "alt+f9", "hotkey_nav_toggle": "alt+p"},
         )
         self.assertEqual(r_batch.status, 200)
         assert_cors_pna_headers(self, r_batch)
         d2 = r_batch.json()
         self.assertTrue(d2["ok"])
-        self.assertTrue(d2["results"]["sync"]["ok"])
+        self.assertTrue(d2["results"]["nav_mark"]["ok"])
         self.assertTrue(d2["results"]["nav_toggle"]["ok"])
 
     def test_10_check_hotkey_conflicts_readonly(self) -> None:
         r_all = self.client.post_json(
             "/check_hotkey_conflicts",
-            {"bindings": {"sync": "alt+f11", "debug": "alt+f12"}, "lang": "en"},
+            {"bindings": {"nav_mark": "alt+f", "debug": "alt+f12"}, "lang": "ru"},
         )
         self.assertEqual(r_all.status, 200)
         assert_cors_pna_headers(self, r_all)
         d_all = r_all.json()
         self.assertTrue(d_all["ok"])
         self.assertIn("actions", d_all)
-        self.assertIn("sync", d_all["actions"])
+        self.assertIn("nav_mark", d_all["actions"])
         self.assertIsInstance(d_all.get("active_backups"), list)
 
         r_single = self.client.post_json(
             "/check_hotkey_conflicts",
-            {"hotkey": "alt+f11", "action": "sync", "bindings": {"sync": "alt+f11"}, "lang": "en"},
+            {"hotkey": "alt+f", "action": "nav_mark", "bindings": {"nav_mark": "alt+f"}, "lang": "ru"},
         )
         self.assertEqual(r_single.status, 200)
         d_single = r_single.json()
@@ -382,7 +387,7 @@ class TestTier1SyncRoutes(unittest.TestCase):
         assert_cors_pna_headers(self, resp)
         data = resp.json()
         self.assertTrue(data["ok"])
-        self.assertEqual(data["broadcasted"]["type"], "SYNC_AND_MARK")
+        self.assertEqual(data["broadcasted"]["type"], "SYNC_POSITION_ONLY")
         self.assertEqual(data["broadcasted"]["lat"], 42.5)
 
     def test_16_set_language(self) -> None:
@@ -398,6 +403,10 @@ class TestTier1SyncRoutes(unittest.TestCase):
         r_ja = self.client.post_json("/set_language", {"language": "ja"})
         self.assertEqual(r_ja.status, 200)
         self.assertEqual(r_ja.json(), {"ok": True, "language": "ja", "resolved": "ja"})
+
+        r_ru = self.client.post_json("/set_language", {"language": "ru"})
+        self.assertEqual(r_ru.status, 200)
+        self.assertEqual(r_ru.json(), {"ok": True, "language": "ru", "resolved": "ru"})
 
     def test_17_set_minimap_tracking(self) -> None:
         r1 = self.client.post_json("/set_minimap_tracking", {"enabled": False})

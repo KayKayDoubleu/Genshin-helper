@@ -68,8 +68,7 @@ pub const TAB_VISIBLE_TTL_SECS: f64 = 20.0;
 /// Upper bound on tracked tab ids (oldest entries are pruned first).
 pub const TAB_VISIBILITY_MAXLEN: usize = 16;
 
-pub const HOTKEY_ACTIONS: [&str; 16] = [
-    "sync",
+pub const HOTKEY_ACTIONS: [&str; 15] = [
     "debug",
     "switch",
     "nav_mark",
@@ -392,7 +391,7 @@ fn infer_provider_from_pin_id(pin_id: &str) -> Option<String> {
 /// Tracks the single authoritative map tab across ALL connected browsers/profiles
 /// (e.g. Chrome + Edge open simultaneously, same or different providers) so a background
 /// tab/browser cannot silently overwrite the active browser's `/nearby_pins`, `/lan_pins`,
-/// or steal `NAV_MARK_PIN` / `SYNC_AND_MARK` execution.
+/// or steal `NAV_MARK_PIN` execution.
 #[derive(Debug, Clone)]
 struct PinOwnerState {
     tab_id: String,
@@ -1565,7 +1564,6 @@ fn broadcast_inner(
         if matches!(
             msg_type.as_str(),
             "NAV_MARK_PIN"
-                | "SYNC_AND_MARK"
                 | "TARGET_LOCK_UPDATED"
                 | "NAV_TARGET_UPDATED"
                 | "TSP_ROUTE_UPDATED"
@@ -1634,7 +1632,7 @@ fn broadcast_inner(
             st.event_log.push_back((seq, stamped_val.clone()));
         }
 
-        if matches!(msg_type.as_str(), "SYNC_POSITION_ONLY" | "SYNC_AND_MARK")
+        if msg_type == "SYNC_POSITION_ONLY"
             && stamped_val.get("has_world_coords").and_then(Value::as_bool) == Some(true)
         {
             let floor_str = stamped_val
@@ -3013,8 +3011,8 @@ async fn handle_action_feedback(
             {
                 continue;
             }
-            if entry.status == status
-                || (event_type == "SYNC_AND_MARK" && entry.event_type == "SYNC_AND_MARK")
+            if entry.status == "local_handled"
+                || (entry.event_type == event_type && entry.status == status)
             {
                 deduped = true;
                 break;
@@ -3212,10 +3210,6 @@ fn apply_standalone_hotkey(cfg: &mut AppConfig, action: &str, new_key: &str) -> 
         return (false, String::new());
     }
     match action {
-        "sync" => {
-            cfg.hotkey = norm.clone();
-            cfg.hotkey_sync = norm.clone();
-        }
         "debug" => cfg.hotkey_debug = norm.clone(),
         "switch" => cfg.hotkey_switch = norm.clone(),
         "nav_mark" => cfg.hotkey_nav_mark = norm.clone(),
@@ -3326,27 +3320,6 @@ async fn handle_set_hotkey(
                     json!({
                         "type": "HOTKEY_UPDATED",
                         "action": act,
-                        "hotkey": new_k,
-                        "display_name": dname,
-                    }),
-                    false,
-                    false,
-                );
-            }
-        } else if req_map.contains_key("hotkey") {
-            let new_k = json_str_trimmed(req_map.get("hotkey")).to_ascii_lowercase();
-            let (ok, dname) = apply_standalone_hotkey(&mut cfg, "sync", &new_k);
-            results.insert(
-                "sync".to_owned(),
-                json!({"ok": ok, "hotkey": new_k, "display_name": dname}),
-            );
-            if ok {
-                updated_any = true;
-                broadcast_inner(
-                    &inner,
-                    json!({
-                        "type": "HOTKEY_UPDATED",
-                        "action": "sync",
                         "hotkey": new_k,
                         "display_name": dname,
                     }),
@@ -4225,7 +4198,7 @@ async fn handle_trigger_sync(
     payload.remove("type");
     payload.remove("owner_tab_id");
     payload.remove("target_provider");
-    payload.insert("type".to_owned(), Value::String("SYNC_AND_MARK".to_owned()));
+    payload.insert("type".to_owned(), Value::String("SYNC_POSITION_ONLY".to_owned()));
     let val = Value::Object(payload);
     broadcast_inner(&inner, val.clone(), false, false);
     json_response(StatusCode::OK, &json!({"ok": true, "broadcasted": val}))
@@ -4245,7 +4218,7 @@ async fn handle_set_language(
     if !VALID_LANGUAGES.contains(&raw_lang.as_str()) {
         return json_response(
             StatusCode::BAD_REQUEST,
-            &json!({"ok": false, "error": format!("Invalid language {raw_lang:?}; expected 'vi', 'en', 'ja', or 'auto'")}),
+            &json!({"ok": false, "error": format!("Invalid language {raw_lang:?}; expected 'vi', 'en', 'ja', 'ru', or 'auto'")}),
         );
     }
 
@@ -6653,12 +6626,12 @@ mod tests {
             assert_eq!(j, json!({"ok": false, "error": "Forbidden"}));
         }
 
-        // 4. /status returns all 60 keys (including Radar, nav_unlock, nav_guide_next, and route_prev/next keys)
+        // 4. /status returns all 56 keys (including Radar, nav_unlock, nav_guide_next, and route_prev/next keys)
         let r_st = cli.get(format!("{base}/status")).send().await.expect("status");
         assert_eq!(r_st.status(), 200);
         assert_cors_pna(r_st.headers());
         let st_json: Value = r_st.json().await.expect("status json");
-        assert_eq!(st_json.as_object().expect("obj").len(), 60);
+        assert_eq!(st_json.as_object().expect("obj").len(), 56);
         assert_eq!(st_json["hotkey_nav_guide_next"], "alt+n");
         assert_eq!(st_json["version"], gh_core::APP_VERSION);
         assert_eq!(st_json["script_version"], gh_core::SCRIPT_VERSION);
@@ -6740,14 +6713,14 @@ mod tests {
 
         let r_hks = cli
             .post(format!("{base}/set_hotkeys"))
-            .json(&json!({"hotkey_sync": "alt+f8", "hotkey_nav_toggle": "alt+y"}))
+            .json(&json!({"hotkey_nav_mark": "alt+f8", "hotkey_nav_toggle": "alt+y"}))
             .send()
             .await
             .unwrap()
             .json::<Value>()
             .await
             .unwrap();
-        assert_eq!(r_hks["results"]["sync"]["ok"], true);
+        assert_eq!(r_hks["results"]["nav_mark"]["ok"], true);
         assert_eq!(r_hks["results"]["nav_toggle"]["ok"], true);
 
         let r_hk_get = cli
@@ -7293,7 +7266,7 @@ mod tests {
 
         let ev1 = f1.await.unwrap();
         let ev2 = f2.await.unwrap();
-        assert_eq!(ev1["type"], "SYNC_AND_MARK");
+        assert_eq!(ev1["type"], "SYNC_POSITION_ONLY");
         assert_eq!(ev1["_seq"], ev2["_seq"]);
         let sync_seq = ev1["_seq"].as_u64().unwrap();
 
@@ -7317,7 +7290,7 @@ mod tests {
         for i in 0..200 {
             srv.broadcast_ephemeral(json!({"type": "MINIMAP_POSITION", "idx": i}));
         }
-        // Durable SYNC_AND_MARK at sync_seq is still reachable via seq0!
+        // Durable SYNC_POSITION_ONLY at sync_seq is still reachable via seq0!
         let ev_durable: Value = cli
             .get(format!("{base}/poll?since={seq0}"))
             .send()
@@ -7375,10 +7348,10 @@ mod tests {
         assert_eq!(ev_leg["type"], "AUTO_SYNC_UPDATED");
 
         // feedback_handled=true pre-seeds _feedback_seen dedup
-        let bseq = srv.broadcast(json!({"type": "SYNC_AND_MARK"}), true, false);
+        let bseq = srv.broadcast(json!({"type": "NAV_MARK_PIN", "pin_id": "101"}), true, false);
         let fb_pre: Value = cli
             .post(format!("{base}/action_feedback"))
-            .json(&json!({"event_type": "SYNC_AND_MARK", "status": "marked", "seq": bseq}))
+            .json(&json!({"event_type": "NAV_MARK", "status": "marked", "seq": bseq}))
             .send()
             .await
             .unwrap()
@@ -8952,10 +8925,9 @@ mod tests {
             Instant::now(),
         ));
 
-        // 1. All 7 routed event types receive target_provider + owner_tab_id.
+        // All 6 routed event types receive target_provider + owner_tab_id.
         let routed_cases = vec![
             json!({"type": "NAV_MARK_PIN", "action": "mark", "pin_id": "appsample:7301"}),
-            json!({"type": "SYNC_AND_MARK", "map_id": 2, "lat": 1.0, "lng": 2.0}),
             json!({"type": "TARGET_LOCK_UPDATED", "locked_target": {"id": "appsample:7301"}}),
             json!({"type": "TSP_ROUTE_UPDATED", "map_id": 2}),
             json!({"type": "FOCUS_MAP_TAB"}),
@@ -9287,7 +9259,7 @@ mod tests {
             assert_eq!(st.status(), 200);
             assert_cors_pna_for_origin(st.headers(), origin, "GET, POST, OPTIONS");
             let body: Value = st.json().await.unwrap();
-            assert!(body.get("hotkey_sync").is_some());
+            assert!(body.get("hotkey_nav_mark").is_some());
         }
 
         // Firefox origin without token or with wrong token must return 403
@@ -9512,7 +9484,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(trig["broadcasted"]["type"], "SYNC_AND_MARK");
+        assert_eq!(trig["broadcasted"]["type"], "SYNC_POSITION_ONLY");
         let ev: Value = cli
             .get(format!("{base}/poll?since={seq0}"))
             .send()
@@ -9521,7 +9493,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(ev["type"], "SYNC_AND_MARK");
+        assert_eq!(ev["type"], "SYNC_POSITION_ONLY");
         assert_eq!(ev["extra"], 42);
         assert_ne!(ev.get("owner_tab_id").and_then(Value::as_str), Some("forged_tab"));
 

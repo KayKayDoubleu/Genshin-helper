@@ -56,10 +56,11 @@
           </svg>
           <span class="btn-label" data-i18n="popup.header.guide_btn">Hướng dẫn</span>
         </button>
-        <button id="btn-lang-toggle" type="button" class="lang-toggle" data-lang="vi" data-i18n-title="popup.lang.toggle_title" data-i18n-aria-label="popup.lang.toggle_title" title="Đổi ngôn ngữ giao diện (Tiếng Việt / English / 日本語)">
+        <button id="btn-lang-toggle" type="button" class="lang-toggle" data-lang="vi" data-i18n-title="popup.lang.toggle_title" data-i18n-aria-label="popup.lang.toggle_title" title="Đổi ngôn ngữ giao diện (Tiếng Việt / English / 日本語 / Русский)">
           <span class="lang-opt is-active" data-lang-opt="vi">VI</span>
           <span class="lang-opt" data-lang-opt="en">EN</span>
           <span class="lang-opt" data-lang-opt="ja">JA</span>
+          <span class="lang-opt" data-lang-opt="ru">RU</span>
         </button>
       </div>
     </header>
@@ -430,7 +431,7 @@
               </span>
               <span class="btn-label" data-i18n="popup.audio.cue_map_sync">Map (M)</span>
             </button>
-            <button id="audio-cue-pin_mark" type="button" class="audio-cue-chip is-active" data-audio-cue="pin_mark" aria-pressed="true" data-i18n-title="popup.audio.cue_pin_mark_tooltip" title="Âm báo khi đánh dấu ghim hoàn thành (Alt+F / Alt+F11) hoặc hoàn tác (Alt+T)">
+            <button id="audio-cue-pin_mark" type="button" class="audio-cue-chip is-active" data-audio-cue="pin_mark" aria-pressed="true" data-i18n-title="popup.audio.cue_pin_mark_tooltip" title="Âm báo khi đánh dấu ghim hoàn thành (Alt+F) hoặc hoàn tác (Alt+T)">
               <span class="audio-cue-gem" aria-hidden="true">
                 <svg class="cue-gem-hollow" viewBox="0 0 10 10" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.3"><polygon points="5,1 9,5 5,9 1,5"/></svg>
                 <svg class="cue-gem-fill" viewBox="0 0 10 10" width="8" height="8" fill="currentColor"><path d="M5 0.5L6.2 3.8L9.5 5L6.2 6.2L5 9.5L3.8 6.2L0.5 5L3.8 3.8Z"/></svg>
@@ -792,26 +793,6 @@
         <div id="hk-kb-view" class="hk-mode-pane">
         <!-- Sheet 1: Primary Global Hotkeys & Mouse Quick-Picks -->
         <section class="t3-sheet hk-primary-sheet">
-          <!-- Sync & Ghim -->
-          <div class="recorder-group hk-primary-top" data-group="sync">
-            <div class="hk-slot-line">
-              <span class="recorder-title" data-i18n="popup.hotkeys.sync_title">Sync &amp; Ghim</span>
-              <span class="recorder-default sr-only" data-i18n="popup.hotkeys.sync_default">Mặc định: Alt + F11</span>
-              <div id="rec-box-sync" class="recorder-box is-sky" tabindex="0" role="button" data-i18n-title="popup.hotkeys.box_tooltip" title="Click rồi nhấn phím trên bàn phím (Esc để hủy)">
-                <span id="rec-display-sync" class="recorder-value">Alt + F11</span>
-                <span id="rec-badge-sync" class="recorder-badge" data-i18n="popup.hotkeys.badge_change">Đổi phím</span>
-              </div>
-            </div>
-            <div class="preset-row">
-              <button type="button" class="preset-btn" data-target="sync" data-key="mouse4" data-label="Mouse 4 (Chuột hông)" data-label-i18n="popup.hotkeys.mouse4">Mouse 4</button>
-              <button type="button" class="preset-btn" data-target="sync" data-key="mouse5" data-label="Mouse 5 (Chuột hông)" data-label-i18n="popup.hotkeys.mouse5">Mouse 5</button>
-              <button type="button" class="preset-btn" data-target="sync" data-key="middle" data-label="Chuột giữa (Con lăn)" data-label-i18n="popup.hotkeys.mouse_middle" data-i18n="popup.hotkeys.preset_middle">Chuột giữa</button>
-              <button type="button" class="preset-btn preset-btn--brass" data-target="sync" data-key="alt+mouse4" data-label="Alt + Mouse 4">Alt + Mouse 4</button>
-              <button type="button" class="preset-btn" data-target="sync" data-key="alt+f11" data-label="Alt + F11">Alt + F11</button>
-              <button type="button" class="preset-btn" data-target="sync" data-key="f10" data-label="F10">F10</button>
-            </div>
-          </div>
-
           <div class="hk-primary-pair">
             <!-- Quick Switch -->
             <div class="recorder-group hk-primary-cell" data-group="switch">
@@ -1188,18 +1169,6 @@
                     <span id="gp-badge-nav_detour" class="recorder-badge" data-i18n="popup.gamepad.badge_set">Gán</span>
                   </div>
                   <button type="button" class="gp-unbind-btn" data-gp-unbind="nav_detour" data-i18n-aria-label="popup.gamepad.unbind_aria" aria-label="Gỡ phím tay cầm" hidden>×</button>
-                </div>
-              </div>
-            </div>
-            <div class="recorder-group recorder-group--compact" data-gp-group="sync">
-              <div class="hk-nav-line">
-                <span class="recorder-title" data-i18n="popup.hotkeys.sync_title">Sync &amp; Ghim</span>
-                <div class="gp-slot-controls">
-                  <div id="gp-box-sync" class="recorder-box gp-box is-sky" tabindex="0" role="button" data-gp-action="sync">
-                    <span id="gp-display-sync" class="recorder-value">—</span>
-                    <span id="gp-badge-sync" class="recorder-badge" data-i18n="popup.gamepad.badge_set">Gán</span>
-                  </div>
-                  <button type="button" class="gp-unbind-btn" data-gp-unbind="sync" data-i18n-aria-label="popup.gamepad.unbind_aria" aria-label="Gỡ phím tay cầm" hidden>×</button>
                 </div>
               </div>
             </div>

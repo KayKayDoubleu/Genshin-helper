@@ -384,7 +384,6 @@ impl ServerCallbacks for AppServerCallbacks {
             .as_ref()
             .and_then(|u| serde_json::to_value(u).ok())
             .unwrap_or(Value::Null);
-        let sync_d = self.state.hotkey_mgr.get_display_name("sync");
 
         let locked_target_val = {
             let nav = self
@@ -398,10 +397,6 @@ impl ServerCallbacks for AppServerCallbacks {
         };
 
         let mut out = json!({
-            "hotkey": cfg.hotkey,
-            "display_name": sync_d,
-            "hotkey_sync": cfg.hotkey_sync,
-            "display_name_sync": sync_d,
             "hotkey_debug": cfg.hotkey_debug,
             "display_name_debug": self.state.hotkey_mgr.get_display_name("debug"),
             "hotkey_switch": cfg.hotkey_switch,
@@ -1682,7 +1677,7 @@ mod tests {
         .unwrap();
         assert_eq!(code, 200);
         assert_eq!(status["version"], json!(gh_core::APP_VERSION));
-        assert!(status.get("hotkey_sync").is_some());
+        assert!(status.get("hotkey_nav_mark").is_some());
 
         // Language switch
         let (code, lang_res) = tokio::task::spawn_blocking(move || {
@@ -1895,11 +1890,11 @@ mod tests {
         assert!(app_owns_feedback("SYNC_POSITION_ONLY", "synced", || false));
         assert!(app_owns_feedback("sync_position_only", "SYNCED", || false));
         // Marks and errors keep deferring to a visible page (it beeps itself).
-        assert!(!app_owns_feedback("SYNC_AND_MARK", "marked", || false));
+        assert!(!app_owns_feedback("NAV_MARK", "marked", || false));
         assert!(!app_owns_feedback("SYNC_POSITION_ONLY", "error", || false));
-        assert!(!app_owns_feedback("SYNC_AND_MARK", "synced", || false));
+        assert!(!app_owns_feedback("NAV_MARK", "synced", || false));
         // Nobody can see a map tab: the app answers everything, as before.
-        assert!(app_owns_feedback("SYNC_AND_MARK", "marked", || true));
+        assert!(app_owns_feedback("NAV_MARK", "marked", || true));
         assert!(app_owns_feedback("SYNC_POSITION_ONLY", "error", || true));
     }
 
@@ -3832,10 +3827,10 @@ https://gs.hoyoverse.com/gacha?auth_appid=webview_gacha&authkey=TESTKEY333333333
                 "seq": 201
             }))
             .unwrap();
-        // Pin mark still plays sound when `pin_mark` remains enabled.
+        // Pin mark feedback still plays sound when `pin_mark` remains enabled.
         let _ = cb
             .on_action_feedback(&json!({
-                "event_type": "SYNC_AND_MARK",
+                "event_type": "WEB_MARK",
                 "status": "marked",
                 "seq": 202
             }))

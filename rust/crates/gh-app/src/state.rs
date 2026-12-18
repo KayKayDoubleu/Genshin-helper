@@ -148,7 +148,6 @@ pub fn diagnostic_toast_content(bundle: &Value) -> (String, String, ToastKind, &
 /// Shared production hotkey dispatcher invoked by both live `GenshinHelper.exe` and `gh-sim` replay.
 pub fn dispatch_hotkey_action(state: &Arc<AppState>, action: &str) {
     match action {
-        "sync" => state.handle_hotkey_action(),
         "debug" => {
             let _ = state.handle_debug_action("hotkey_debug", "", true);
         }
@@ -487,7 +486,6 @@ pub fn json_str_trimmed(v: Option<&Value>) -> String {
 
 pub fn get_hotkey_field(cfg: &AppConfig, action: &str) -> String {
     match action {
-        "sync" => cfg.hotkey_sync.clone(),
         "debug" => cfg.hotkey_debug.clone(),
         "switch" => cfg.hotkey_switch.clone(),
         "nav_mark" => cfg.hotkey_nav_mark.clone(),
@@ -513,10 +511,6 @@ pub fn set_hotkey_field(cfg: &mut AppConfig, action: &str, new_hk: &str) -> bool
         return false;
     }
     match action {
-        "sync" => {
-            cfg.hotkey = norm.clone();
-            cfg.hotkey_sync = norm;
-        }
         "debug" => cfg.hotkey_debug = norm,
         "switch" => cfg.hotkey_switch = norm,
         "nav_mark" => cfg.hotkey_nav_mark = norm,
@@ -3970,9 +3964,6 @@ impl AppState {
                 let act = json_str_trimmed(req_map.get("action")).to_ascii_lowercase();
                 let new_k = json_str_trimmed(req_map.get("hotkey"));
                 apply_one(&act, &new_k);
-            } else if req_map.contains_key("hotkey") {
-                let new_k = json_str_trimmed(req_map.get("hotkey"));
-                apply_one("sync", &new_k);
             }
         }
 
@@ -4484,151 +4475,6 @@ impl AppState {
     /// behind the game even if Chromium's occlusion tracking misreports it.
     pub fn native_feedback_wanted(&self) -> bool {
         WindowFinder::get_monitor_count() <= 1 || !self.server.any_map_tab_visible()
-    }
-
-    pub fn handle_hotkey_action(&self) {
-        let native_fb = self.native_feedback_wanted();
-
-        let (mut game_hwnd, mut rect) = {
-            let gs = self.game_state.lock().unwrap_or_else(|e| e.into_inner());
-            (gs.hwnd, gs.rect)
-        };
-        if rect.is_none_or(|r| r.width < 1000 || r.height < 600)
-            && let Some((hwnd_found, l, t, w, h)) =
-                WindowFinder::get_game_window(&WINDOW_TITLES, true)
-        {
-            let r = RectI32 {
-                x: l,
-                y: t,
-                width: w,
-                height: h,
-            };
-            rect = Some(r);
-            if hwnd_found != 0 {
-                game_hwnd = Some(hwnd_found);
-            }
-            let mut gs = self.game_state.lock().unwrap_or_else(|e| e.into_inner());
-            gs.rect = Some(r);
-            if hwnd_found != 0 {
-                gs.hwnd = Some(hwnd_found);
-            }
-        }
-
-        if native_fb && !self.server.has_active_client(10.0) {
-            self.hud_toast.show_toast(
-                &t("toast.map_not_ready.title", &[]),
-                &t("toast.map_not_ready.detail", &[]),
-                ToastKind::Error,
-                2800,
-                rect,
-            );
-            self.audio.play_cue(AudioCue::Alerts, "error", false);
-            return;
-        }
-
-        let Some(r) = rect else {
-            if native_fb {
-                self.hud_toast.show_toast(
-                    &t("toast.not_detected.title", &[]),
-                    &t("toast.not_detected.detail", &[]),
-                    ToastKind::Warning,
-                    2500,
-                    None,
-                );
-                self.audio.play_cue(AudioCue::Alerts, "warning", false);
-            }
-            self.server.broadcast(
-                json!({"type": "SYNC_AND_MARK", "detected": false, "native_feedback": native_fb}),
-                native_fb,
-                false,
-            );
-            return;
-        };
-
-        let full_frame_opt = if self.mmap_overlay.capture_visible()
-            && let Some(hwnd) = game_hwnd
-            && hwnd != 0
-        {
-            self.capturer
-                .capture_window_client(hwnd, r.x, r.y, r.width, r.height)
-                .or_else(|| self.capturer.capture_region(r.x, r.y, r.width, r.height))
-        } else {
-            self.capturer.capture_region(r.x, r.y, r.width, r.height)
-        };
-        let Some(full_frame) = full_frame_opt else {
-            if native_fb {
-                self.hud_toast.show_toast(
-                    &t("toast.not_detected.title", &[]),
-                    &t("borderless.tip", &[]),
-                    ToastKind::Warning,
-                    2500,
-                    Some(r),
-                );
-                self.audio.play_cue(AudioCue::Alerts, "warning", false);
-            }
-            self.server.broadcast(
-                json!({"type": "SYNC_AND_MARK", "detected": false, "native_feedback": native_fb}),
-                native_fb,
-                false,
-            );
-            return;
-        };
-
-        let res_opt = self
-            .locator
-            .as_ref()
-            .and_then(|loc| {
-                let res = loc.locate_player_frame(full_frame.as_view(), false, None);
-                gh_cv::locator::release_thread_scratch();
-                res
-            });
-
-        if let Ok(bgr) = gh_cv::ops::color::frame_view_to_bgr(full_frame.as_view()) {
-            self.state_machine
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .mark_synced(Some(bgr.view()));
-        }
-
-        if let Some(res) = res_opt
-            && res.detected
-        {
-            let lang = get_language();
-            let mut payload = match res.to_json_value() {
-                Value::Object(m) => m,
-                _ => Map::new(),
-            };
-            payload.insert("type".to_owned(), Value::String("SYNC_AND_MARK".to_owned()));
-            payload.insert("native_feedback".to_owned(), Value::Bool(native_fb));
-            localize_locate_payload(
-                &mut payload,
-                &res,
-                &self.maps_db,
-                &self.label_catalog,
-                &lang,
-            );
-            self.server
-                .broadcast(Value::Object(payload), false, false);
-            if res.has_world_coords {
-                self.apply_map_m_anchor(&res);
-            }
-        } else {
-            if native_fb {
-                self.hud_toast.show_toast(
-                    &t("toast.not_detected.title", &[]),
-                    &t("toast.not_detected.detail", &[]),
-                    ToastKind::Warning,
-                    2500,
-                    Some(r),
-                );
-                self.audio.play_cue(AudioCue::Alerts, "warning", false);
-            }
-            self.server.broadcast(
-                json!({"type": "SYNC_AND_MARK", "detected": false, "native_feedback": native_fb}),
-                native_fb,
-                false,
-            );
-        }
     }
 
     pub fn handle_debug_action(&self, trigger_source: &str, user_note: &str, broadcast: bool) -> Value {
@@ -6741,7 +6587,7 @@ mod tests {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .hotkey_suppress_conflicts;
-                let _disp = reader_state.hotkey_mgr.get_display_name("sync");
+                let _disp = reader_state.hotkey_mgr.get_display_name("switch");
                 reads += 1;
                 if reads == 1 {
                     reader_ready_tx.store(true, Ordering::Release);
@@ -6765,7 +6611,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker_state = Arc::clone(&state);
         let worker_handle = std::thread::spawn(move || {
-            // Transition all 9 actions from keyboard -> mouse4 so `need_kb` becomes false
+            // Transition all hotkey actions from keyboard -> mouse4 so `need_kb` becomes false
             // and `UnifiedHotkeyManager::update_binding` runs `join_hook_thread` on `gh-kb-hook`.
             let mut to_mouse = Map::new();
             for act in HOTKEY_ACTIONS {
@@ -6776,16 +6622,16 @@ mod tests {
 
             // Transition back to keyboard (`f9`) and then back to mouse (`mouse5`) under contention.
             let r2 = worker_state
-                .set_hotkeys(&json!({"action": "sync", "hotkey": "f9"}))
+                .set_hotkeys(&json!({"action": "switch", "hotkey": "f9"}))
                 .unwrap();
             assert_eq!(r2["ok"], json!(true));
-            assert_eq!(r2["results"]["sync"]["hotkey"], json!("f9"));
+            assert_eq!(r2["results"]["switch"]["hotkey"], json!("f9"));
 
             let r3 = worker_state
-                .set_hotkeys(&json!({"action": "sync", "hotkey": "mouse5"}))
+                .set_hotkeys(&json!({"action": "switch", "hotkey": "mouse5"}))
                 .unwrap();
             assert_eq!(r3["ok"], json!(true));
-            assert_eq!(r3["results"]["sync"]["hotkey"], json!("mouse5"));
+            assert_eq!(r3["results"]["switch"]["hotkey"], json!("mouse5"));
 
             // Partial batch failure: valid `nav_mark` updates, invalid `debug` stays at prior binding.
             let r4 = worker_state
@@ -6813,13 +6659,12 @@ mod tests {
 
         {
             let cfg = state.config.read().unwrap();
-            assert_eq!(cfg.hotkey_sync, "mouse5");
-            assert_eq!(cfg.hotkey, "mouse5");
+            assert_eq!(cfg.hotkey_switch, "mouse5");
             assert_eq!(cfg.hotkey_nav_mark, "f10");
             assert_eq!(cfg.hotkey_debug, "mouse4");
         }
         let disk_cfg = AppConfig::load_from_file(&state.config_path).unwrap();
-        assert_eq!(disk_cfg.hotkey_sync, "mouse5");
+        assert_eq!(disk_cfg.hotkey_switch, "mouse5");
         assert_eq!(disk_cfg.hotkey_nav_mark, "f10");
         assert_eq!(disk_cfg.hotkey_debug, "mouse4");
 

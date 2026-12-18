@@ -375,6 +375,8 @@ pub fn normalize_hoyolab_lang(lang: &str) -> &'static str {
         "vi-vn"
     } else if low.starts_with("ja") {
         "ja-jp"
+    } else if low.starts_with("ru") || low.starts_with("russian") {
+        "ru-ru"
     } else if low.starts_with("zh-tw") || low.starts_with("zh_tw") || low.starts_with("cht") {
         "zh-tw"
     } else if low.starts_with("zh") {
@@ -699,6 +701,10 @@ fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static s
             "聖遺物調査 ルートA (Yang-z)",
             "毎日聖遺物回収 12h/24h ルートA (テイワット)",
         ),
+        ("bgi_artifacts_a", "ru") => (
+            "Артефакты — Точки осмотра A (Yang-z)",
+            "Ежедневный сбор артефактов 12ч/24ч · Маршрут A (Тейват)",
+        ),
         ("bgi_artifacts_b", "vi") => (
             "Di Vật — Tuyến Điều Tra B (Yang-z)",
             "Tuyến farm Di Vật 12h/24h hằng ngày · Tuyến B (Teyvat)",
@@ -706,6 +712,10 @@ fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static s
         ("bgi_artifacts_b", "ja") => (
             "聖遺物調査 ルートB (Yang-z)",
             "毎日聖遺物回収 12h/24h ルートB (テイワット)",
+        ),
+        ("bgi_artifacts_b", "ru") => (
+            "Артефакты — Точки осмотра B (Yang-z)",
+            "Ежедневный сбор артефактов 12ч/24ч · Маршрут B (Тейват)",
         ),
         ("bgi_artifacts_extra", "vi") => (
             "Di Vật — Điểm Điều Tra Bổ Sung (Yang-z)",
@@ -715,6 +725,10 @@ fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static s
             "聖遺物調査 追加スポット (Yang-z)",
             "A/Bルート外の追加聖遺物回収ポイント (テイワット)",
         ),
+        ("bgi_artifacts_extra", "ru") => (
+            "Артефакты — Доп. точки осмотра (Yang-z)",
+            "Дополнительные точки вне маршрутов A/B (Тейват)",
+        ),
         ("bgi_mora_elite400", "vi") => (
             "Farm Mora — Tinh Anh 400",
             "Các chặng diệt Quái Tinh Anh 600/200 Mora mật độ cao",
@@ -722,6 +736,10 @@ fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static s
         ("bgi_mora_elite400", "ja") => (
             "モラ周回 — 精鋭400ルート",
             "高効率 600/200モラ精鋭魔物討伐ルート",
+        ),
+        ("bgi_mora_elite400", "ru") => (
+            "Фарм моры — Элитные враги 400",
+            "Плотные маршруты на элитных врагов (600/200 моры)",
         ),
         ("bgi_mora_mob2000", "vi") => (
             "Farm Mora — Quái Thường 2000",
@@ -731,6 +749,10 @@ fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static s
             "モラ周回 — 通常魔物2000ルート",
             "1日2000体上限向け 高密度一般魔物ルート",
         ),
+        ("bgi_mora_mob2000", "ru") => (
+            "Фарм моры — Обычные враги 2000",
+            "Маршрут зачистки до дневного лимита 2000 врагов",
+        ),
         ("bgi_mora_nodkrai", "vi") => (
             "Farm Mora — Quái Nod-Krai",
             "Tuyến farm quái lấy Mora tại Nod-Krai (Bản đồ 40)",
@@ -739,29 +761,34 @@ fn curated_localized_meta(spec: &CuratedBgiPackSpec, short: &str) -> (&'static s
             "モラ周回 — ナド・クライ魔物ルート",
             "ナド・クライ (マップ40) モラ周回ルート",
         ),
+        ("bgi_mora_nodkrai", "ru") => (
+            "Фарм моры — Враги Нод-Края",
+            "Маршрут фарма моры в Нод-Крае (Карта 40)",
+        ),
         _ => (spec.title, spec.subtitle),
     }
 }
 
 fn localize_region_zh(zh_region: &str, short: &str) -> &'static str {
     let trimmed = zh_region.trim();
-    let (vi, en, ja) = match trimmed {
-        "蒙德" => ("Mondstadt", "Mondstadt", "モンド"),
-        "璃月" => ("Liyue", "Liyue", "璃月"),
-        "稻妻" => ("Inazuma", "Inazuma", "稲妻"),
-        "须弥" => ("Sumeru", "Sumeru", "スメール"),
-        "枫丹" => ("Fontaine", "Fontaine", "フォンテーヌ"),
-        "纳塔" => ("Natlan", "Natlan", "ナタ"),
-        "挪德卡莱" => ("Nod-Krai", "Nod-Krai", "ナド・クライ"),
-        "至冬" => ("Snezhnaya", "Snezhnaya", "スネージナヤ"),
-        "雪山" | "龙脊雪山" => ("Long Tích Tuyết Sơn", "Dragonspine", "ドラゴンスパイン"),
-        "层岩巨渊" => ("Vực Đá Sâu", "The Chasm", "層岩巨淵"),
-        "渊下宫" => ("Enkanomiya", "Enkanomiya", "淵下宮"),
+    let (vi, en, ja, ru) = match trimmed {
+        "蒙德" => ("Mondstadt", "Mondstadt", "モンド", "Мондштадт"),
+        "璃月" => ("Liyue", "Liyue", "璃月", "Ли Юэ"),
+        "稻妻" => ("Inazuma", "Inazuma", "稲妻", "Инадзума"),
+        "须弥" => ("Sumeru", "Sumeru", "スメール", "Сумеру"),
+        "枫丹" => ("Fontaine", "Fontaine", "フォンテーヌ", "Фонтейн"),
+        "纳塔" => ("Natlan", "Natlan", "ナタ", "Натлан"),
+        "挪德卡莱" => ("Nod-Krai", "Nod-Krai", "ナド・クライ", "Нод-Край"),
+        "至冬" => ("Snezhnaya", "Snezhnaya", "スネージナヤ", "Снежная"),
+        "雪山" | "龙脊雪山" => ("Long Tích Tuyết Sơn", "Dragonspine", "ドラゴンスパイン", "Драконий хребет"),
+        "层岩巨渊" => ("Vực Đá Sâu", "The Chasm", "層岩巨淵", "Разлом"),
+        "渊下宫" => ("Enkanomiya", "Enkanomiya", "淵下宮", "Энканомия"),
         _ => return "Teyvat",
     };
     match short {
         "vi" => vi,
         "ja" => ja,
+        "ru" => ru,
         _ => en,
     }
 }
@@ -796,24 +823,30 @@ fn region_to_map_id(zh_region: &str) -> i32 {
 
 fn region_search_aliases(zh_region: &str) -> &'static str {
     match zh_region.trim() {
-        "蒙德" => "蒙德 mondstadt モンド",
-        "璃月" => "璃月 liyue リーユエ",
-        "稻妻" => "稻妻 inazuma いなづま",
-        "须弥" => "须弥 sumeru スメール",
-        "枫丹" => "枫丹 fontaine フォンテーヌ",
-        "纳塔" => "纳塔 natlan ナタ",
-        "挪德卡莱" => "挪德卡莱 nod krai nod-krai ナド クライ",
-        "至冬" => "至冬 snezhnaya スネージナヤ",
-        "雪山" | "龙脊雪山" => "雪山 dragonspine tuyet son ドラゴンスパイン",
+        "蒙德" => "蒙德 mondstadt モンド мондштадт",
+        "璃月" => "璃月 liyue リーユエ ли юэ",
+        "稻妻" => "稻妻 inazuma いなづま инадзума",
+        "须弥" => "须弥 sumeru スメール сумеру",
+        "枫丹" => "枫丹 fontaine フォンテーヌ фонтейн",
+        "纳塔" => "纳塔 natlan ナタ натлан",
+        "挪德卡莱" => "挪德卡莱 nod krai nod-krai ナド クライ нод край",
+        "至冬" => "至冬 snezhnaya スネージナヤ снежная",
+        "雪山" | "龙脊雪山" => "雪山 dragonspine tuyet son ドラゴンスパイン драконий хребет",
         _ => "",
     }
 }
 
 /// Exact BetterGI colloquial folder names that differ slightly from HoYoLAB's zh-cn label/tree.
-/// Tuple: `(zh_folder, vi, en, ja, optional_icon_hint_zh)`.
+/// Tuple: `(vi, en, ja, ru, optional_icon_hint_zh)`.
 fn bgi_shorthand_override(
     clean_zh: &str,
-) -> Option<(&'static str, &'static str, &'static str, Option<&'static str>)> {
+) -> Option<(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+)> {
     let base = strip_item_suffix(clean_zh);
     match clean_zh {
         "小驮兽(面具驮)" => {
@@ -821,6 +854,7 @@ fn bgi_shorthand_override(
                 "Thú Thồ Hàng Nhỏ (Thù Đô)",
                 "Sumpter Beast (Mask)",
                 "駄獣(仮面)",
+                "Вьючный як (в маске)",
                 Some("驮兽"),
             ));
         }
@@ -829,48 +863,51 @@ fn bgi_shorthand_override(
                 "Tuyến Đào Quặng Tổng Hợp",
                 "All-in-One Ore Route",
                 "鉱石一括ルート",
+                "Единый маршрут руды",
                 Some("水晶块"),
             ));
         }
         _ => {}
     }
     match base {
-        "帕蒂沙兰" => Some(("Hoa Padisarah", "Padisarah", "パティサラ", Some("帕蒂沙兰"))),
-        "丘丘人射手" => Some(("Hilichurl Xạ Thủ", "Hilichurl Shooter", "ヒルチャール・射手", Some("丘丘人"))),
-        "债务处理人" => Some(("Fatui · Người Xử Lý Nợ Hỏa", "Fatui Pyro Agent", "ファデュイ・デットエージェント・炎", Some("债务"))),
-        "冬国仕女" => Some(("Fatui · Thiếu Nữ Kính", "Mirror Maiden", "ファデュイ・ミラーメイデン", Some("仕女"))),
-        "大驮兽" => Some(("Thú Thồ Hàng Lớn", "Large Sumpter Beast", "大駄獣", Some("驮兽"))),
-        "小驮兽" => Some(("Thú Thồ Hàng Nhỏ", "Small Sumpter Beast", "小駄獣", Some("驮兽"))),
-        "奇怪的丘丘人" => Some(("Hilichurl Kỳ Lạ", "Unusual Hilichurl", "珍しいヒルチャール", Some("丘丘人"))),
-        "小型深海龙蜥" => Some(("Rồng Biển Sâu Nhỏ", "Bathysmal Vishap Hatchling", "アビサルヴィシャップ・幼体", Some("龙蜥"))),
-        "愚人众风役人" => Some(("Đặc Vụ Gió Fatui", "Wind Operative", "ファデュイ・烈風の従者", Some("役人"))),
-        "浊水幻灵" => Some(("Ảo Linh Nước Đục", "Tainted Hydro Phantasm", "濁水幻霊", Some("幻灵"))),
-        "秘源机兵" => Some(("Cơ Binh Bí Nguồn", "Secret Source Automaton", "秘源機兵", Some("秘源"))),
+        "帕蒂沙兰" => Some(("Hoa Padisarah", "Padisarah", "パティサラ", "Падисара", Some("帕蒂沙兰"))),
+        "丘丘人射手" => Some(("Hilichurl Xạ Thủ", "Hilichurl Shooter", "ヒルチャール・射手", "Хиличурл-стрелок", Some("丘丘人"))),
+        "债务处理人" => Some(("Fatui · Người Xử Lý Nợ Hỏa", "Fatui Pyro Agent", "ファデュイ・デットエージェント・炎", "Фатуи: Пиро агент", Some("债务"))),
+        "冬国仕女" => Some(("Fatui · Thiếu Nữ Kính", "Mirror Maiden", "ファデュイ・ミラーメイデン", "Зеркальная дева", Some("仕女"))),
+        "大驮兽" => Some(("Thú Thồ Hàng Lớn", "Large Sumpter Beast", "大駄獣", "Крупный вьючный як", Some("驮兽"))),
+        "小驮兽" => Some(("Thú Thồ Hàng Nhỏ", "Small Sumpter Beast", "小駄獣", "Малый вьючный як", Some("驮兽"))),
+        "奇怪的丘丘人" => Some(("Hilichurl Kỳ Lạ", "Unusual Hilichurl", "珍しいヒルチャール", "Странный хиличурл", Some("丘丘人"))),
+        "小型深海龙蜥" => Some(("Rồng Biển Sâu Nhỏ", "Bathysmal Vishap Hatchling", "アビサルヴィシャップ・幼体", "Детёныш вишапа глубин", Some("龙蜥"))),
+        "愚人众风役人" => Some(("Đặc Vụ Gió Fatui", "Wind Operative", "ファデュイ・烈風の従者", "Оперативник ветра", Some("役人"))),
+        "浊水幻灵" => Some(("Ảo Linh Nước Đục", "Tainted Hydro Phantasm", "濁水幻霊", "Мутный фантазм гидро", Some("幻灵"))),
+        "秘源机兵" => Some(("Cơ Binh Bí Nguồn", "Secret Source Automaton", "秘源機兵", "Автоматон таинственного источника", Some("秘源"))),
         "纳塔龙众和部族龙形武士" => Some((
             "Long Thú Natlan & Chiến Sĩ Bộ Lạc",
             "Natlan Saurians & Tribal Warriors",
             "ナタの竜・部族竜戦士",
+            "Заврианы Натлана и воины племён",
             None,
         )),
-        "萤术士" => Some(("Thuật Sĩ Cicin", "Fatui Cicin Mage", "ファデュイ・蛍術師", Some("术士"))),
-        "雷火大蕈" => Some(("Nấm Quỷ Lôi/Hỏa Lớn", "Electro/Pyro Winged Shroom", "キノコン(雷/炎)", Some("蕈兽"))),
-        "飘浮灵" => Some(("Bóng Ma (Specter)", "Specter", "フライム", Some("飘浮灵"))),
-        "飞萤" => Some(("Đom Đóm (Cicin)", "Cicin", "飛蛍", Some("飞萤"))),
-        "无智的凝冰体" => Some(("Thể Băng Ngưng Vô Tri", "Mindless Ice Amalgam", "無知の凝氷体", None)),
-        "异种合成魔兽" => Some(("Ma Thú Tổng Hợp Dị Chủng", "Mutated Amalgam Beast", "異種合成魔獣", None)),
-        "兽怪暴徒" => Some(("Bạo Đồ Quái Thú", "Beastly Brute", "獣怪暴徒", None)),
-        "炉壳山鼬" => Some(("Chồn Núi Mai Lò", "Furnace Shell Mountain Weasel", "炉殻イタチ", None)),
-        "深邃拟覆叶" => Some(("Lá Mô Phỏng Thẳm Sâu", "Tenebrous Mimiflora", "深邃の擬覆葉", None)),
-        "深黯钓客" => Some(("Ngư Ông U Ám", "Abyssal Angler", "深闇の釣り人", None)),
+        "萤术士" => Some(("Thuật Sĩ Cicin", "Fatui Cicin Mage", "ファデュイ・蛍術師", "Маг цицинов Фатуи", Some("术士"))),
+        "雷火大蕈" => Some(("Nấm Quỷ Lôi/Hỏa Lớn", "Electro/Pyro Winged Shroom", "キノコン(雷/炎)", "Крылатый плесенник (Электро/Пиро)", Some("蕈兽"))),
+        "飘浮灵" => Some(("Bóng Ma (Specter)", "Specter", "フライム", "Призрак", Some("飘浮灵"))),
+        "飞萤" => Some(("Đom Đóm (Cicin)", "Cicin", "飛蛍", "Цицин", Some("飞萤"))),
+        "无智的凝冰体" => Some(("Thể Băng Ngưng Vô Tri", "Mindless Ice Amalgam", "無知の凝氷体", "Бездумная ледяная масса", None)),
+        "异种合成魔兽" => Some(("Ma Thú Tổng Hợp Dị Chủng", "Mutated Amalgam Beast", "異種合成魔獣", "Мутировавший гибридный зверь", None)),
+        "兽怪暴徒" => Some(("Bạo Đồ Quái Thú", "Beastly Brute", "獣怪暴徒", "Зверь-громила", None)),
+        "炉壳山鼬" => Some(("Chồn Núi Mai Lò", "Furnace Shell Mountain Weasel", "炉殻イタチ", "Горностай с панцирем-печью", None)),
+        "深邃拟覆叶" => Some(("Lá Mô Phỏng Thẳm Sâu", "Tenebrous Mimiflora", "深邃の擬覆葉", "Сумрачная мимифлора", None)),
+        "深黯钓客" => Some(("Ngư Ông U Ám", "Abyssal Angler", "深闇の釣り人", "Бездна-удильщик", None)),
         "先驱秘源统辖阵列" => Some((
             "Trận Pháp Thống Trị Bí Nguồn",
             "Secret Source Overseer Array",
             "秘源統轄アレイ",
+            "Надзиратель таинственного источника",
             None,
         )),
-        "愚人众特辖队" => Some(("Đặc Nhiệm Fatui", "Fatui Special Corps", "ファデュイ特轄隊", None)),
-        "大灵显化身" => Some(("Hóa Thân Đại Linh", "Wayob Manifestation", "大霊の化身", None)),
-        "熔岩游像" => Some(("Thủy Tượng Dung Nham", "Lava Avatar", "溶岩の像", None)),
+        "愚人众特辖队" => Some(("Đặc Nhiệm Fatui", "Fatui Special Corps", "ファデュイ特轄隊", "Спецкорпус Фатуи", None)),
+        "大灵显化身" => Some(("Hóa Thân Đại Linh", "Wayob Manifestation", "大霊の化身", "Воплощение Вайоб", None)),
+        "熔岩游像" => Some(("Thủy Tượng Dung Nham", "Lava Avatar", "溶岩の像", "Воплощение лавы", None)),
         _ => None,
     }
 }
@@ -1031,7 +1068,7 @@ fn resolve_bgi_item_label(
     short: &str,
     entries: &[LabelIndexEntry],
 ) -> ResolvedBgiItemLabel {
-    if let Some((vi, en, ja, icon_hint)) = bgi_shorthand_override(raw_zh) {
+    if let Some((vi, en, ja, ru, icon_hint)) = bgi_shorthand_override(raw_zh) {
         let icon_url = icon_hint
             .and_then(|hint| find_label_entry_by_zh(entries, hint))
             .map(|e| e.icon_url.clone())
@@ -1039,6 +1076,7 @@ fn resolve_bgi_item_label(
         let display = match short {
             "vi" => vi.to_owned(),
             "ja" => ja.to_owned(),
+            "ru" => ru.to_owned(),
             _ => en.to_owned(),
         };
         return ResolvedBgiItemLabel {
@@ -1077,7 +1115,7 @@ fn resolve_bgi_target_label_ids(raw_zh: &str, entries: &[LabelIndexEntry]) -> Ha
         if token.is_empty() {
             continue;
         }
-        if let Some((_, _, _, Some(hint))) = bgi_shorthand_override(token)
+        if let Some((_, _, _, _, Some(hint))) = bgi_shorthand_override(token)
             && let Some(entry) = find_label_entry_by_zh(entries, hint)
             && entry.label_id > 0
         {
@@ -1093,7 +1131,7 @@ fn resolve_bgi_target_label_ids(raw_zh: &str, entries: &[LabelIndexEntry]) -> Ha
 }
 
 fn read_cached_bgi_label_index_any_lang(cache_dir: &Path) -> Vec<LabelIndexEntry> {
-    for short in ["vi", "en", "ja"] {
+    for short in ["vi", "en", "ja", "ru"] {
         let fname = label_index_cache_file(short);
         if let Some(val) = read_disk_cache(cache_dir, &fname, u64::MAX)
             && let Ok(entries) = serde_json::from_value::<Vec<LabelIndexEntry>>(val)
@@ -1105,43 +1143,43 @@ fn read_cached_bgi_label_index_any_lang(cache_dir: &Path) -> Vec<LabelIndexEntry
     Vec::new()
 }
 
-/// Extra popular Japanese yomigana & English community nicknames for common BetterGI items/mobs/ores.
+/// Extra popular Japanese yomigana, Russian & English community nicknames for common BetterGI items/mobs/ores.
 fn bgi_item_extra_search_aliases(raw_zh: &str) -> &'static str {
     let base = strip_item_suffix(raw_zh);
     match base {
-        "蒲公英籽" => "たんぽぽ タンポポ",
-        "鸣草" => "なきくさ",
-        "绯樱绣球" => "さくら ひおうきゅう sakura",
-        "琉璃百合" => "るりゆり",
-        "琉璃袋" => "るりぶくろ",
-        "霓裳花" => "げいしょうか",
-        "清心" => "せいしん",
-        "绝云椒椒" => "ぜつうんのとうがらし",
-        "石珀" => "せきはく",
-        "夜泊石" => "やはくせき",
-        "塞西莉亚花" => "せしりあ",
-        "慕风蘑菇" => "むふうきのこ",
-        "风车菊" => "ふうしゃあずま",
-        "小灯草" => "こひかりそう",
-        "落落莓" => "ばるべりー",
-        "晶化骨髓" => "しょうかこつずい",
-        "天云草实" => "てんうんそう",
-        "血斛" => "ちくさ",
-        "幽灯蕈" => "ゆうとうだけ",
-        "苍晶螺" => "そうしょうら",
-        "水晶块" => "すいしょうのかたまり crystal chunk",
-        "紫晶块" => "ししょうのかたまり amethyst",
-        "萃凝晶" => "すいぎょうしょう condessence",
-        "星银矿石" => "せいぎん starsilver",
-        "铁块" | "白铁块" => "てつ しろてつ iron",
-        "丘丘人" | "丘丘人射手" | "奇怪的丘丘人" => "hili hilichurl ひるちゃーる",
-        "蕈兽" | "雷火大蕈" => "fungi fungus shroom きのこん",
-        "骗骗花" => "whopper whopperflower とりっくふらわー",
-        "野伏众" | "海乱鬼" => "nobushi kairagi handguard のぶし かいらぎ",
-        "遗迹守卫" | "遗迹机兵" | "遗迹重机" => "ruin guard automaton いせき",
-        "飘浮灵" => "specter ふらいむ",
+        "蒲公英籽" => "たんぽぽ タンポポ одуванчик",
+        "鸣草" => "なきくさ трава наку",
+        "绯樱绣球" => "さくら ひおうきゅう sakura сакура",
+        "琉璃百合" => "るりゆり глазурная лилия",
+        "琉璃袋" => "るりぶくろ стеклянный колокольчик",
+        "霓裳花" => "げいしょうか шелковица",
+        "清心" => "せいしん цинсинь",
+        "绝云椒椒" => "ぜつうんのとうがらし заоблачный перчик",
+        "石珀" => "せきはく кор ляпис",
+        "夜泊石" => "やはくせき полуночный нефрит",
+        "塞西莉亚花" => "せしりあ сесилия",
+        "慕风蘑菇" => "むふうきのこ гриб филанемо",
+        "风车菊" => "ふうしゃあずま ветряная астра",
+        "小灯草" => "こひかりそう ламповая трава",
+        "落落莓" => "ばるべりー валяшка",
+        "晶化骨髓" => "しょうかこつずい кристальный костный мозг",
+        "天云草实" => "てんうんそう плод облачной травы",
+        "血斛" => "ちくさ кровоцвет",
+        "幽灯蕈" => "ゆうとうだけ светящийся гриб",
+        "苍晶螺" => "そうしょうら берилловая ракушка",
+        "水晶块" => "すいしょうのかたまり crystal chunk обломок кристалла",
+        "紫晶块" => "ししょうのかたまり amethyst кусок аметиста",
+        "萃凝晶" => "すいぎょうしょう condessence кристалл конденсации",
+        "星银矿石" => "せいぎん starsilver звездное серебро",
+        "铁块" | "白铁块" => "てつ しろてつ iron железо белое железо",
+        "丘丘人" | "丘丘人射手" | "奇怪的丘丘人" => "hili hilichurl ひるちゃーる хиличурл",
+        "蕈兽" | "雷火大蕈" => "fungi fungus shroom きのこん плесенник",
+        "骗骗花" => "whopper whopperflower とりっくふらわー попрыгунья",
+        "野伏众" | "海乱鬼" => "nobushi kairagi handguard のぶし かいらぎ нобуси кайраги гарда",
+        "遗迹守卫" | "遗迹机兵" | "遗迹重机" => "ruin guard automaton いせき страж руин",
+        "飘浮灵" => "specter ふらいむ призрак",
         "愚人众" | "债务处理人" | "冬国仕女" | "萤术士" | "愚人众特辖队" | "愚人众风役人" => {
-            "fatui ふぁでゅい"
+            "fatui ふぁでゅい фатуи"
         }
         _ => "",
     }
@@ -1168,8 +1206,11 @@ pub fn normalize_search_text(input: &str) -> String {
     let mut out = String::with_capacity(folded.len());
     let mut prev_space = true;
     for ch in folded.chars() {
-        let mut c = if ch.is_ascii_alphabetic() {
-            ch.to_ascii_lowercase()
+        let mut c = if ch.is_alphabetic() {
+            match ch {
+                'ё' | 'Ё' => 'е',
+                _ => ch.to_lowercase().next().unwrap_or(ch),
+            }
         } else {
             ch
         };
@@ -1190,21 +1231,21 @@ pub fn normalize_search_text(input: &str) -> String {
 fn category_search_aliases(cat: &str) -> &'static str {
     match cat {
         "artifacts" => {
-            "tdv tdb di vat thanh di vat artifact artifacts arti artis af investigation invest sparkle shiny 12h 24h exp fodder 聖遺物 聖遺物回収 せいいぶつ せいぶつ キラキラ きらきら 調査 ちょうさ 餌 えさ 狗粮"
+            "tdv tdb di vat thanh di vat artifact artifacts arti artis af investigation invest sparkle shiny 12h 24h exp fodder 聖遺物 聖遺物回収 せいいぶつ せいぶつ キラキラ きらきら 調査 ちょうさ 餌 えさ 狗粮 арт арты артефакт артефакты осмотр"
         }
         "mora" => {
-            "mora tinh anh elite elites farm 400 2000 quai thuong モラ もら 精鋭 せいえい 精鋭狩り モラ狩り 雑魚 ざこ 狩り かり 锄地 精英 小怪"
+            "mora tinh anh elite elites farm 400 2000 quai thuong モラ もら 精鋭 せいえい 精鋭狩り モラ狩り 雑魚 ざこ 狩り かり 锄地 精英 小怪 мора элитка элитные мобы фарм"
         }
         "monsters" => {
-            "quai quai vat nguyen lieu monster monsters enemy enemies mob mobs mat mats material materials drop drops モンスター 敵 てき 魔物 まもの 素材 そざい ドロップ どろっぷ 怪物 敌人"
+            "quai quai vat nguyen lieu monster monsters enemy enemies mob mobs mat mats material materials drop drops モンスター 敵 てき 魔物 まもの 素材 そざい ドロップ どろっぷ 怪物 敌人 монстры враги мобы материалы дроп лут"
         }
         "specialties" => {
-            "dac san specialty specialties local spec 特産 特産品 とくさん とくさんひん 地方特产 特产"
+            "dac san specialty specialties local spec 特産 特産品 とくさん とくさんひん 地方特产 特产 диковинки диковинка местные"
         }
         "minerals" => {
-            "khoang khoang thach quang pha le ore ores mineral minerals chunk chunks crystal mining 鉱石 鉱石掘り こうせき 水晶 すいしょう 掘り ほり 魔晶 ましょう 矿物 矿石"
+            "khoang khoang thach quang pha le ore ores mineral minerals chunk chunks crystal mining 鉱石 鉱石掘り こうせき 水晶 すいしょう 掘り ほり 魔晶 ましょう 矿物 矿石 руда руды кристаллы кристалл обломки добыча"
         }
-        "hoyolab" => "hoyolab recommend official de xuat 公式 おすすめ",
+        "hoyolab" => "hoyolab recommend official de xuat 公式 おすすめ рекомендуемые официалка",
         _ => "",
     }
 }
@@ -1215,28 +1256,32 @@ fn expand_query_category_hints(norm_query: &str) -> Vec<&'static str> {
     let has_word = |words: &[&str]| words.iter().any(|w| padded.contains(&format!(" {w} ")));
     let has_substr = |needles: &[&str]| needles.iter().any(|n| norm_query.contains(n));
 
-    if has_word(&["tdv", "tdb", "af", "art", "arti", "artis", "exp", "12h", "24h", "shiny"])
-        || has_substr(&[
-            "di vat",
-            "thanh di vat",
-            "artifact",
-            "fodder",
-            "invest",
-            "sparkle",
-            "聖遺物",
-            "せいいぶつ",
-            "せいぶつ",
-            "きらきら",
-            "調査",
-            "ちょうさ",
-            "餌",
-            "えさ",
-            "狗粮",
-        ])
-    {
+    if has_word(&[
+        "tdv", "tdb", "af", "art", "arti", "artis", "exp", "12h", "24h", "shiny",
+        "арт", "арта", "арты",
+    ]) || has_substr(&[
+        "di vat",
+        "thanh di vat",
+        "artifact",
+        "fodder",
+        "invest",
+        "sparkle",
+        "聖遺物",
+        "せいいぶつ",
+        "せいぶつ",
+        "きらきら",
+        "調査",
+        "ちょうさ",
+        "餌",
+        "えさ",
+        "狗粮",
+        "артефакт",
+        "осмотр",
+        "блеск",
+    ]) {
         cats.push("artifacts");
     }
-    if has_word(&["farm", "elites"])
+    if has_word(&["farm", "elites", "фарм", "мора", "мору", "моры", "элитка", "элитки"])
         || has_substr(&[
             "mora",
             "tinh anh",
@@ -1253,37 +1298,46 @@ fn expand_query_category_hints(norm_query: &str) -> Vec<&'static str> {
             "精英",
             "小怪",
             "锄地",
+            "элитн",
+            "зачистк",
         ])
     {
         cats.push("mora");
     }
-    if has_word(&["quai", "mat", "mats", "mob", "mobs", "drop", "drops"])
-        || has_substr(&[
-            "quai vat",
-            "monster",
-            "enemy",
-            "enemies",
-            "material",
-            "もんすたー",
-            "敵",
-            "てき",
-            "魔物",
-            "まもの",
-            "素材",
-            "そざい",
-            "どろっぷ",
-            "怪物",
-            "敌人",
-        ])
-    {
+    if has_word(&[
+        "quai", "mat", "mats", "mob", "mobs", "drop", "drops",
+        "моб", "моба", "мобы", "лут", "дроп",
+    ]) || has_substr(&[
+        "quai vat",
+        "monster",
+        "enemy",
+        "enemies",
+        "material",
+        "もんすたー",
+        "敵",
+        "てき",
+        "魔物",
+        "まもの",
+        "素材",
+        "そざい",
+        "どろっぷ",
+        "怪物",
+        "敌人",
+        "монстр",
+        "враг",
+        "материал",
+    ]) {
         cats.push("monsters");
     }
     if has_word(&["spec", "local"])
-        || has_substr(&["dac san", "specialty", "specialties", "特産", "とくさん", "特产"])
+        || has_substr(&[
+            "dac san", "specialty", "specialties", "特産", "とくさん", "特产",
+            "диковинк", "местн",
+        ])
     {
         cats.push("specialties");
     }
-    if has_word(&["ore", "ores"])
+    if has_word(&["ore", "ores", "руд"])
         || has_substr(&[
             "khoang",
             "quang",
@@ -1301,6 +1355,13 @@ fn expand_query_category_hints(norm_query: &str) -> Vec<&'static str> {
             "掘り",
             "ほり",
             "矿物",
+            "руда",
+            "руду",
+            "руды",
+            "кристалл",
+            "обломк",
+            "рудокоп",
+            "добыч",
         ])
     {
         cats.push("minerals");
@@ -1513,6 +1574,12 @@ fn bgi_subtitle_text(category: &str, count: usize, region_opt: Option<&str>, sho
             ("monsters", _) => format!("魔物・素材ルート · {count}ルート"),
             ("minerals", _) => format!("鉱石採取ルート · {count}ルート"),
             _ => format!("BetterGI ルート · {count}ルート"),
+        },
+        "ru" => match (category, reg_str) {
+            ("specialties", Some(reg)) => format!("Диковинки: {reg} · {count} сегм."),
+            ("monsters", _) => format!("Маршрут на врагов · {count} сегм."),
+            ("minerals", _) => format!("Маршрут добычи руды · {count} сегм."),
+            _ => format!("Маршрут BetterGI · {count} сегм."),
         },
         _ => match (category, reg_str) {
             ("specialties", Some(reg)) => format!("{reg} Local Specialty · {count} segments"),
@@ -2191,6 +2258,7 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
         return match short {
             "vi" => "Huyền thoại (600 Mora)".to_owned(),
             "ja" => "伝説精鋭 (600モラ)".to_owned(),
+            "ru" => "Легендарные элитки (600 моры)".to_owned(),
             _ => "Legend Elites (600 Mora)".to_owned(),
         };
     }
@@ -2198,6 +2266,7 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
         return match short {
             "vi" => "Tinh anh nhanh".to_owned(),
             "ja" => "高速精鋭".to_owned(),
+            "ru" => "Быстрые элитки".to_owned(),
             _ => "Fast Elites".to_owned(),
         };
     }
@@ -2205,6 +2274,7 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
         return match short {
             "vi" => "Dọn nốt".to_owned(),
             "ja" => "仕上げルート".to_owned(),
+            "ru" => "Добор точек".to_owned(),
             _ => "Finisher Spots".to_owned(),
         };
     }
@@ -2212,6 +2282,7 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
         return match short {
             "vi" => "Hiệu suất thấp (Tùy chọn)".to_owned(),
             "ja" => "低効率ルート (任意)".to_owned(),
+            "ru" => "Низкая отдача (опц.)".to_owned(),
             _ => "Low Efficiency (Optional)".to_owned(),
         };
     }
@@ -2219,6 +2290,7 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
         return match short {
             "vi" => "Đom Đóm (Cicin)".to_owned(),
             "ja" => "飛蛍".to_owned(),
+            "ru" => "Цицин".to_owned(),
             _ => "Cicin".to_owned(),
         };
     }
@@ -2227,35 +2299,43 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
             "大剑" => match short {
                 "vi" => "Trọng Kiếm",
                 "ja" => "両手剣",
+                "ru" => "Двуручное",
                 _ => "Claymore",
             },
             "单手剑" => match short {
                 "vi" => "Kiếm Đơn",
                 "ja" => "片手剣",
+                "ru" => "Одноручное",
                 _ => "Sword",
             },
             "钟离" => match short {
                 "ja" => "鍾離",
+                "ru" => "Чжун Ли",
                 _ => "Zhongli",
             },
             "迪希雅" => match short {
                 "ja" => "ディシア",
+                "ru" => "Дэхья",
                 _ => "Dehya",
             },
             "纳西妲" => match short {
                 "ja" => "ナヒーダ",
+                "ru" => "Нахида",
                 _ => "Nahida",
             },
             "坎蒂丝" => match short {
                 "ja" => "キャンディス",
+                "ru" => "Кандакия",
                 _ => "Candace",
             },
             "雷泽" => match short {
                 "ja" => "レザー",
+                "ru" => "Рэйзор",
                 _ => "Razor",
             },
             "凝光" => match short {
                 "ja" => "凝光",
+                "ru" => "Нин Гуан",
                 _ => "Ningguang",
             },
             _ => "",
@@ -2277,6 +2357,7 @@ fn localize_bgi_branch_name(subdir: &str, short: &str) -> String {
         match short {
             "vi" => "Nhánh phụ".to_owned(),
             "ja" => "サブルート".to_owned(),
+            "ru" => "Ветка маршрута".to_owned(),
             _ => "Route Variant".to_owned(),
         }
     }
@@ -2300,6 +2381,7 @@ fn localize_segment_label(
         .unwrap_or_else(|| match short {
             "vi" => "Chặng".to_owned(),
             "ja" => "区間".to_owned(),
+            "ru" => "Участок".to_owned(),
             _ => "Segment".to_owned(),
         });
 
@@ -2308,6 +2390,7 @@ fn localize_segment_label(
         tag_parts.push(match short {
             "vi" => "Hồi máu",
             "ja" => "回復",
+            "ru" => "Лечение",
             _ => "Heal",
         });
     }
@@ -2315,6 +2398,7 @@ fn localize_segment_label(
         tag_parts.push(match short {
             "vi" => "Dọn nốt",
             "ja" => "仕上げ",
+            "ru" => "Добор",
             _ => "Finisher",
         });
     }
@@ -2322,6 +2406,7 @@ fn localize_segment_label(
         tag_parts.push(match short {
             "vi" => "Bổ sung",
             "ja" => "追加",
+            "ru" => "Доп.",
             _ => "Extra",
         });
     }
@@ -2330,6 +2415,7 @@ fn localize_segment_label(
         match short {
             "vi" => format!(" · {count} điểm"),
             "ja" => format!(" · {count}ヶ所"),
+            "ru" => format!(" · {count} т."),
             _ => format!(" · {count} spots"),
         }
     } else {
@@ -2458,6 +2544,7 @@ fn build_bgi_branches(
             let lbl = match short {
                 "vi" => "Chặng chính",
                 "ja" => "メイン区間",
+                "ru" => "Основные участки",
                 _ => "Main Segments",
             }
             .to_owned();
@@ -2504,6 +2591,7 @@ fn build_bgi_branches(
                 match short {
                     "vi" => "Hồi máu (Thất Thiên Thần Tượng)".to_owned(),
                     "ja" => "七天神像回復 (任意)".to_owned(),
+                    "ru" => "Исцеление у Статуи (опц.)".to_owned(),
                     _ => "Statue Healing (Optional)".to_owned(),
                 },
                 false,
@@ -2513,6 +2601,7 @@ fn build_bgi_branches(
                 match short {
                     "vi" => "Chặng chung".to_owned(),
                     "ja" => "一般ルート".to_owned(),
+                    "ru" => "Общие участки".to_owned(),
                     _ => "General Segments".to_owned(),
                 },
                 true,
@@ -2625,57 +2714,68 @@ fn translate_bgi_action_token(tok: &str, short: &str) -> Option<&'static str> {
         "walk" => Some(match short {
             "vi" => "Đi bộ",
             "ja" => "徒歩",
+            "ru" => "Пешком",
             _ => "Walk",
         }),
         "run" => Some(match short {
             "vi" => "Chạy",
             "ja" => "走る",
+            "ru" => "Бег",
             _ => "Run",
         }),
         "dash" => Some(match short {
             "vi" => "Lướt",
             "ja" => "ダッシュ",
+            "ru" => "Рывок",
             _ => "Dash",
         }),
         "fly" => Some(match short {
             "vi" => "Lượn",
             "ja" => "滑翔",
+            "ru" => "Планёр",
             _ => "Glide",
         }),
         "climb" => Some(match short {
             "vi" => "Leo trèo",
             "ja" => "登攀",
+            "ru" => "Скалолазание",
             _ => "Climb",
         }),
         "swim" => Some(match short {
             "vi" => "Bơi",
             "ja" => "泳ぐ",
+            "ru" => "Плавание",
             _ => "Swim",
         }),
         "fight" | "combat_script" => Some(match short {
             "vi" => "Đánh quái",
             "ja" => "戦闘",
+            "ru" => "Бой",
             _ => "Combat",
         }),
         "mining" => Some(match short {
             "vi" => "Đào quặng",
             "ja" => "採掘",
+            "ru" => "Добыча руды",
             _ => "Mine",
         }),
         "investigate" | "pick_around" => Some(match short {
             "vi" => "Điều tra / Nhặt",
             "ja" => "調査・回収",
+            "ru" => "Осмотр / Сбор",
             _ => "Investigate",
         }),
         "nahida_collect" | "hydro_collect" | "anemo_collect" | "electro_collect"
         | "pyro_collect" => Some(match short {
             "vi" => "Nhặt nguyên liệu",
             "ja" => "採取",
+            "ru" => "Сбор",
             _ => "Collect",
         }),
         "up_down_grab_leaf" => Some(match short {
             "vi" => "Dùng Ấn Tứ Diệp",
             "ja" => "クローバーマーク",
+            "ru" => "Четырёхлистный символ",
             _ => "Four-Leaf Sigil",
         }),
         "exit_and_relogin" | "stop_flying" => None,
@@ -2688,17 +2788,20 @@ fn localized_stop_item_noun(category: &str, pack_title: &str, short: &str) -> St
         "artifacts" => match short {
             "vi" => "Điểm Di Vật".to_owned(),
             "ja" => "聖遺物ポイント".to_owned(),
+            "ru" => "Точка артефактов".to_owned(),
             _ => "Artifact Spot".to_owned(),
         },
         "mora" => match short {
             "vi" => "Điểm Farm Mora".to_owned(),
             "ja" => "モラ討伐".to_owned(),
+            "ru" => "Точка моры".to_owned(),
             _ => "Mora Spot".to_owned(),
         },
         _ if !pack_title.trim().is_empty() => pack_title.trim().to_owned(),
         _ => match short {
             "vi" => "Mục tiêu".to_owned(),
             "ja" => "目標".to_owned(),
+            "ru" => "Цель".to_owned(),
             _ => "Target".to_owned(),
         },
     }
@@ -2715,11 +2818,13 @@ fn localize_bettergi_route_doc(
     let tp_label = match short {
         "vi" => "Điểm Dịch Chuyển",
         "ja" => "ワープポイント",
+        "ru" => "Точка телепортации",
         _ => "Teleport Waypoint",
     };
     let wp_label = match short {
         "vi" => "Điểm dẫn hướng",
         "ja" => "経路ポイント",
+        "ru" => "Путевая точка",
         _ => "Path Waypoint",
     };
     let item_noun = localized_stop_item_noun(category, pack_title, short);
@@ -2760,6 +2865,7 @@ fn localize_bettergi_route_doc(
                 match short {
                     "vi" => format!("Chặng {} · {area} · {c_count} điểm", sec_idx + 1),
                     "ja" => format!("区間 {} · {area} · {c_count}ヶ所", sec_idx + 1),
+                    "ru" => format!("Участок {} · {area} · {c_count} т.", sec_idx + 1),
                     _ => format!("Section {} · {area} · {c_count} spots", sec_idx + 1),
                 }
             });
@@ -4701,9 +4807,11 @@ mod tests {
         // 3. Multilingual search: VI, EN shorthands, JA IME/yomigana/no-dot & negative word-boundary guards
         assert_eq!(normalize_search_text("ＭＯＲＡ　４００"), "mora 400");
         assert_eq!(normalize_search_text("ナド・クライ"), "など くらい");
+        assert_eq!(normalize_search_text("Нод-Край · Звёздное"), "нод край звездное");
         assert!(expand_query_category_hints(&normalize_search_text("before")).is_empty());
         assert!(expand_query_category_hints(&normalize_search_text("heart")).is_empty());
         assert!(expand_query_category_hints(&normalize_search_text("craft")).is_empty());
+        assert!(expand_query_category_hints(&normalize_search_text("море")).is_empty());
 
         for (lang, q, expected_cat) in [
             ("vi", "tdv", "artifacts"),
@@ -4736,6 +4844,13 @@ mod tests {
             ("ja", "そざい", "monsters"),
             ("ja", "ほり", "minerals"),
             ("ja", "たんぽぽ", "specialties"),
+            ("ru", "артефакты", "artifacts"),
+            ("ru", "арты", "artifacts"),
+            ("ru", "мора", "mora"),
+            ("ru", "элитка", "mora"),
+            ("ru", "враги", "monsters"),
+            ("ru", "руда", "minerals"),
+            ("ru", "одуванчик", "specialties"),
             ("vi", "mora", "mora"),
         ] {
             let res = fetch_community_catalog_with_endpoints(

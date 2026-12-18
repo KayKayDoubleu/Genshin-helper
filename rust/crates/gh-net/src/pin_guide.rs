@@ -35,8 +35,17 @@ pub fn short_lang(lang: Option<&str>) -> &'static str {
     let normalized = lang.unwrap_or("vi").trim().to_ascii_lowercase();
     if normalized.starts_with("vi") {
         "vi"
-    } else if normalized == "ja" || normalized.starts_with("ja-") || normalized == "jp" || normalized.starts_with("japanese") {
+    } else if normalized == "ja"
+        || normalized.starts_with("ja-")
+        || normalized == "jp"
+        || normalized.starts_with("japanese")
+    {
         "ja"
+    } else if normalized == "ru"
+        || normalized.starts_with("ru-")
+        || normalized.starts_with("russian")
+    {
+        "ru"
     } else {
         "en"
     }
@@ -46,6 +55,7 @@ pub fn hoyolab_lang_tag(lang: Option<&str>) -> &'static str {
     match short_lang(lang) {
         "vi" => "vi-vn",
         "ja" => "ja-jp",
+        "ru" => "ru-ru",
         _ => "en-us",
     }
 }
@@ -1708,30 +1718,37 @@ impl HoYoLABLabelCatalog {
 
     pub fn known_area_name(area_id: i32, lang: Option<&str>) -> Option<&'static str> {
         let short = short_lang(lang);
-        let (en, vi, ja) = match area_id {
-            1 => ("Mondstadt", "Mondstadt", "モンド"),
-            2 => ("Liyue", "Liyue", "璃月"),
-            3 => ("Inazuma", "Inazuma", "稲妻"),
-            4 => ("Sumeru", "Sumeru", "スメール"),
-            5 => ("Enkanomiya", "Enkanomiya", "淵下宮"),
+        let (en, vi, ja, ru) = match area_id {
+            1 => ("Mondstadt", "Mondstadt", "モンド", "Мондштадт"),
+            2 => ("Liyue", "Liyue", "璃月", "Ли Юэ"),
+            3 => ("Inazuma", "Inazuma", "稲妻", "Инадзума"),
+            4 => ("Sumeru", "Sumeru", "スメール", "Сумеру"),
+            5 => ("Enkanomiya", "Enkanomiya", "淵下宮", "Энканомия"),
             6 => (
                 "The Chasm: Underground Mines",
                 "Vực Đá Sâu - Khu Mỏ Ngầm",
                 "層岩巨淵・地下鉱区",
+                "Разлом: Подземные шахты",
             ),
-            8 => ("Fontaine", "Fontaine", "フォンテーヌ"),
-            9 => ("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ", "往日の海"),
-            11 => ("Natlan", "Natlan", "ナタ"),
-            12 => ("Ancient Sacred Mountain", "Núi Thánh Viễn Cổ", "古の聖山"),
-            13 => ("Nod-Krai", "Nod-Krai", "ナド・クライ"),
-            14 => ("Temple of Space", "Thần Điện Không Gian", "空の神殿"),
-            15 => ("Frost Moon", "Sương Nguyệt", "霜月"),
-            16 => ("Snezhnaya", "Snezhnaya", "スネージナヤ"),
+            8 => ("Fontaine", "Fontaine", "フォンテーヌ", "Фонтейн"),
+            9 => ("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ", "往日の海", "Море древности"),
+            11 => ("Natlan", "Natlan", "ナタ", "Натлан"),
+            12 => (
+                "Ancient Sacred Mountain",
+                "Núi Thánh Viễn Cổ",
+                "古の聖山",
+                "Древняя Священная гора",
+            ),
+            13 => ("Nod-Krai", "Nod-Krai", "ナド・クライ", "Нод-Край"),
+            14 => ("Temple of Space", "Thần Điện Không Gian", "空の神殿", "Храм пространства"),
+            15 => ("Frost Moon", "Sương Nguyệt", "霜月", "Морозная Луна"),
+            16 => ("Snezhnaya", "Snezhnaya", "スネージナヤ", "Снежная"),
             _ => return None,
         };
         Some(match short {
             "vi" => vi,
             "ja" => ja,
+            "ru" => ru,
             _ => en,
         })
     }
@@ -1750,29 +1767,47 @@ impl HoYoLABLabelCatalog {
 
     pub fn get_map_name(map_id: i32, lang: Option<&str>, fallback: &str) -> String {
         let short = short_lang(lang);
-        let triple: Option<(&str, &str, &str)> = match map_id {
+        let quad: Option<(&str, &str, &str, &str)> = match map_id {
             2 => Some((
                 "Teyvat Interactive Map",
                 "Bản Đồ Tương Tác Teyvat",
                 "テイワットマップ",
+                "Интерактивная карта Тейвата",
             )),
-            7 => Some(("Enkanomiya", "Enkanomiya", "淵下宮")),
+            7 => Some(("Enkanomiya", "Enkanomiya", "淵下宮", "Энканомия")),
             9 => Some((
                 "The Chasm: Underground Mines",
                 "Vực Đá Sâu - Khu Mỏ Ngầm",
                 "層岩巨淵・地下鉱区",
+                "Разлом: Подземные шахты",
             )),
-            34 => Some(("Sea of Bygone Eras", "Biển Kỷ Nguyên Cũ", "往日の海")),
-            36 => Some(("Ancient Sacred Mountain", "Núi Thánh Cổ Đại", "古の聖山")),
-            37 => Some(("Temple of Space", "Đền Thờ Không Gian", "空の神殿")),
-            40 => Some(("Nod-Krai", "Nod-Krai", "霜月")),
+            34 => Some((
+                "Sea of Bygone Eras",
+                "Biển Kỷ Nguyên Cũ",
+                "往日の海",
+                "Море древности",
+            )),
+            36 => Some((
+                "Ancient Sacred Mountain",
+                "Núi Thánh Cổ Đại",
+                "古の聖山",
+                "Древняя Священная гора",
+            )),
+            37 => Some((
+                "Temple of Space",
+                "Đền Thờ Không Gian",
+                "空の神殿",
+                "Храм пространства",
+            )),
+            40 => Some(("Nod-Krai", "Nod-Krai", "霜月", "Нод-Край")),
             _ => None,
         };
 
-        if let Some((en, vi, ja)) = triple {
+        if let Some((en, vi, ja, ru)) = quad {
             let localized = match short {
                 "vi" => vi,
                 "ja" => ja,
+                "ru" => ru,
                 _ => en,
             };
             if !localized.is_empty() {
@@ -4740,6 +4775,23 @@ mod tests {
             "テイワットマップ"
         );
         assert_eq!(hoyolab_lang_tag(Some("ja")), "ja-jp");
+        assert_eq!(
+            HoYoLABLabelCatalog::known_area_name(6, Some("ru")),
+            Some("Разлом: Подземные шахты")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::known_area_name(8, Some("ru-RU")),
+            Some("Фонтейн")
+        );
+        assert_eq!(
+            HoYoLABLabelCatalog::get_map_name(2, Some("ru"), ""),
+            "Интерактивная карта Тейвата"
+        );
+        assert_eq!(hoyolab_lang_tag(Some("ru")), "ru-ru");
+        assert_eq!(
+            text_for_hud_lang("Сундук за скалой.", "ru-ru"),
+            "Сундук за скалой."
+        );
         assert_eq!(
             text_for_hud_lang("岩の裏にある宝箱です。", "ja-jp"),
             "岩の裏にある宝箱です。"

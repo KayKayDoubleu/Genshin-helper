@@ -603,7 +603,7 @@ async fn main() {
         state_for_lan.handle_lan_client_message(msg);
     })));
 
-    // Register all 9 hotkeys
+    // Register all global hotkeys
     let active_init = !args.standby;
     for act in HOTKEY_ACTIONS {
         let st = Arc::clone(&state);

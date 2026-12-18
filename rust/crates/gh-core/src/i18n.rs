@@ -1,4 +1,4 @@
-//! Multilingual VI/EN/JA localization translator with embedded `locales/{vi,en,ja}.json`.
+//! Multilingual VI/EN/JA/RU localization translator with embedded `locales/{vi,en,ja,ru}.json`.
 //! Ported from `src/i18n.py`.
 
 use crate::traits::LocaleProvider;
@@ -8,13 +8,14 @@ use std::sync::{OnceLock, RwLock};
 const VI_JSON: &str = include_str!("../../../../assets/locales/vi.json");
 const EN_JSON: &str = include_str!("../../../../assets/locales/en.json");
 const JA_JSON: &str = include_str!("../../../../assets/locales/ja.json");
+const RU_JSON: &str = include_str!("../../../../assets/locales/ru.json");
 
-pub const SUPPORTED_LANGUAGES: [&str; 3] = ["vi", "en", "ja"];
+pub const SUPPORTED_LANGUAGES: [&str; 4] = ["vi", "en", "ja", "ru"];
 pub const DEFAULT_LANGUAGE: &str = "en";
 
 static GLOBAL_TRANSLATOR: OnceLock<Translator> = OnceLock::new();
 
-/// Normalizes explicit tags (`"vi"`, `"VI-VN"`, `"vietnamese"`, `"en_US"`, `"english"`, `"ja"`, `"ja-JP"`, `"japanese"`) -> `Some("vi"|"en"|"ja")`.
+/// Normalizes explicit tags (`"vi"`, `"VI-VN"`, `"vietnamese"`, `"en_US"`, `"english"`, `"ja"`, `"ja-JP"`, `"japanese"`, `"ru"`, `"ru-RU"`, `"russian"`) -> `Some("vi"|"en"|"ja"|"ru")`.
 /// Returns `None` for `None`, `""`, `"auto"`, `"system"`, `"default"`, or unknown tags.
 pub fn normalize_lang_code(raw: Option<&str>) -> Option<&'static str> {
     let raw = raw?.trim();
@@ -43,6 +44,9 @@ pub fn normalize_lang_code(raw: Option<&str>) -> Option<&'static str> {
     }
     if base == "ja" || base.starts_with("ja-") || base == "jp" || base.starts_with("japanese") {
         return Some("ja");
+    }
+    if base == "ru" || base.starts_with("ru-") || base.starts_with("russian") {
+        return Some("ru");
     }
     None
 }
@@ -89,7 +93,7 @@ pub struct Translator {
 impl Translator {
     pub fn embedded(setting: Option<&str>, provider: Option<&dyn LocaleProvider>) -> Self {
         let mut bundles = HashMap::new();
-        for (lang, raw_json) in [("vi", VI_JSON), ("en", EN_JSON), ("ja", JA_JSON)] {
+        for (lang, raw_json) in [("vi", VI_JSON), ("en", EN_JSON), ("ja", JA_JSON), ("ru", RU_JSON)] {
             let parsed: HashMap<String, String> = serde_json::from_str(raw_json)
                 .unwrap_or_else(|e| panic!("embedded {lang}.json must be valid JSON: {e}"));
             bundles.insert(lang.to_owned(), parsed);
@@ -338,17 +342,22 @@ mod tests {
         let vi_prov = MockLocale("vi-VN");
         let en_prov = MockLocale("en_US.UTF-8");
         let ja_prov = MockLocale("ja-JP");
+        let ru_prov = MockLocale("ru-RU");
         let fr_prov = MockLocale("fr-FR");
 
         assert_eq!(resolve_language(Some("vi"), Some(&en_prov)), "vi");
         assert_eq!(resolve_language(Some("ENGLISH"), Some(&vi_prov)), "en");
         assert_eq!(resolve_language(Some("ja-JP"), Some(&en_prov)), "ja");
         assert_eq!(resolve_language(Some("japanese"), Some(&vi_prov)), "ja");
+        assert_eq!(resolve_language(Some("ru-RU"), Some(&en_prov)), "ru");
+        assert_eq!(resolve_language(Some("russian"), Some(&vi_prov)), "ru");
         assert_eq!(resolve_language(Some("auto"), Some(&vi_prov)), "vi");
         assert_eq!(resolve_language(Some("auto"), Some(&ja_prov)), "ja");
+        assert_eq!(resolve_language(Some("auto"), Some(&ru_prov)), "ru");
         assert_eq!(resolve_language(Some("system"), Some(&en_prov)), "en");
         assert_eq!(resolve_language(None, Some(&vi_prov)), "vi");
         assert_eq!(resolve_language(None, Some(&ja_prov)), "ja");
+        assert_eq!(resolve_language(None, Some(&ru_prov)), "ru");
         assert_eq!(resolve_language(Some("auto"), Some(&fr_prov)), "en");
     }
 
@@ -419,5 +428,6 @@ mod tests {
         assert_eq!(tr.get_locale_dict(""), en);
         assert_eq!(tr.get_locale_dict("VI-VN"), tr.get_locale_dict("vi"));
         assert_eq!(tr.get_locale_dict("ja-JP"), tr.get_locale_dict("ja"));
+        assert_eq!(tr.get_locale_dict("ru-RU"), tr.get_locale_dict("ru"));
     }
 }

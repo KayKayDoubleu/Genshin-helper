@@ -309,6 +309,11 @@ async function run() {
         sel.value = 'hoyolab'; sel.dispatchEvent(new Event('change'));
         const enHoyo = measureTab1();
 
+        await setLang('ru');
+        sel.value = 'hoyolab'; sel.dispatchEvent(new Event('change'));
+        const ruHoyo = measureTab1();
+        await setLang('en');
+
         // Tab 2: Tools card UX & 0-scroll bounds
         document.getElementById('tab-btn-tools').click();
         await sleep(150);
@@ -330,12 +335,14 @@ async function run() {
         const tab2En = measureTab2();
         await setLang('vi');
         const tab2Vi = measureTab2();
+        await setLang('ru');
+        const tab2Ru = measureTab2();
 
         return {
           errors,
           hasI18n: Boolean(window.GHI18n),
-          viHoyo, viApp, viKy, enApp, enHoyo,
-          tab2En, tab2Vi
+          viHoyo, viApp, viKy, enApp, enHoyo, ruHoyo,
+          tab2En, tab2Vi, tab2Ru
         };
       })();
     `);
@@ -347,12 +354,14 @@ async function run() {
     assert.strictEqual(popCheck.viKy.label, 'Mở Kongying Map');
     assert.strictEqual(popCheck.enApp.label, 'Open AppSample Map');
     assert.strictEqual(popCheck.enHoyo.label, 'Open HoYoLAB Map');
+    assert.strictEqual(popCheck.ruHoyo.label, 'Карта HoYoLAB');
     for (const [k, m] of Object.entries({
       viHoyo: popCheck.viHoyo,
       viApp: popCheck.viApp,
       viKy: popCheck.viKy,
       enApp: popCheck.enApp,
-      enHoyo: popCheck.enHoyo
+      enHoyo: popCheck.enHoyo,
+      ruHoyo: popCheck.ruHoyo
     })) {
       assert.ok(m.sessionOverflow <= 0, `Firefox Tab1 .session-main overflow on ${k}: ${JSON.stringify(m)}`);
       assert.ok(m.shellScrollW <= 520 && m.shellScrollH <= 580, `Firefox Tab1 shell overflow on ${k}: ${JSON.stringify(m)}`);
@@ -363,10 +372,13 @@ async function run() {
     assert.ok(popCheck.tab2Vi.hasCrossmapCard && popCheck.tab2Vi.impAboveSelect, `Firefox Tab2 UX layout mismatch: ${JSON.stringify(popCheck.tab2Vi)}`);
     assert.strictEqual(popCheck.tab2Vi.impLabel, 'Mở Đồng bộ đa chiều');
     assert.strictEqual(popCheck.tab2En.impLabel, 'Open Multi-Way Sync');
+    assert.strictEqual(popCheck.tab2Ru.impLabel, 'Межкарточная синхр.');
     assert.strictEqual(popCheck.tab2Vi.expLabel, 'Xuất JSON');
     assert.strictEqual(popCheck.tab2En.expLabel, 'Export JSON');
+    assert.strictEqual(popCheck.tab2Ru.expLabel, 'Экспорт JSON');
     assert.ok(popCheck.tab2Vi.shellScrollW <= 520 && popCheck.tab2Vi.shellScrollH <= 580, `Firefox Tab2 shell overflow VI: ${JSON.stringify(popCheck.tab2Vi)}`);
     assert.ok(popCheck.tab2En.shellScrollW <= 520 && popCheck.tab2En.shellScrollH <= 580, `Firefox Tab2 shell overflow EN: ${JSON.stringify(popCheck.tab2En)}`);
+    assert.ok(popCheck.tab2Ru.shellScrollW <= 520 && popCheck.tab2Ru.shellScrollH <= 580, `Firefox Tab2 shell overflow RU: ${JSON.stringify(popCheck.tab2Ru)}`);
     console.log('  [OK] Firefox popup.html Tab 1 & Tab 2 UX, labels, and 0-scroll geometry passed');
 
     // 2. Inspect importer.html (6-direction UI + swap + live i18n)

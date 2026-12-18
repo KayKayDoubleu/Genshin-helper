@@ -44,6 +44,7 @@ ShowLanguageDialog=yes
 Name: "vietnamese"; MessagesFile: "compiler:Default.isl,Vietnamese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
 vietnamese.TaskGroup=Tùy chọn bổ sung:
@@ -69,6 +70,14 @@ japanese.IconGuide=ブラウザ拡張機能セットアップガイド
 japanese.IconUninstall={#MyAppName} をアンインストール
 japanese.RunLaunchTray=今すぐタスクトレイで {#MyAppName} を起動する
 japanese.RunOpenGuide=ブラウザ拡張機能セットアップガイドを開く (Chrome / Edge / Brave / Firefox)
+
+russian.TaskGroup=Дополнительные параметры:
+russian.TaskDesktopIcon=Создать значок на рабочем столе
+russian.TaskAutoStart=Тихий автозапуск в системном трее при входе в Windows
+russian.IconGuide=Руководство по настройке расширения
+russian.IconUninstall=Удалить {#MyAppName}
+russian.RunLaunchTray=Запустить {#MyAppName} в трее сейчас
+russian.RunOpenGuide=Открыть руководство по расширению браузера (Chrome / Edge / Brave / Firefox)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; GroupDescription: "{cm:TaskGroup}"
@@ -190,6 +199,8 @@ begin
     Result := 'vi'
   else if Lang = 'japanese' then
     Result := 'ja'
+  else if Lang = 'russian' then
+    Result := 'ru'
   else if Lang <> '' then
     Result := 'en'
   else
@@ -199,6 +210,8 @@ begin
       Result := 'vi'
     else if LangId = $11 then
       Result := 'ja'
+    else if LangId = $19 then
+      Result := 'ru'
     else
       Result := 'en';
   end;
@@ -262,6 +275,11 @@ begin
       'インストール先フォルダが安全でないか、シンボリックリンク / ジャンクションが含まれています:' + #13#10 +
       Dir + #13#10 + #13#10 +
       '標準のローカルフォルダ (例: C:\Program Files\Genshin Helper) を選択してください。'
+  else if GetUILang() = 'ru' then
+    Result :=
+      'Папка установки небезопасна или содержит символическую ссылку / точку соединения (junction):' + #13#10 +
+      Dir + #13#10 + #13#10 +
+      'Выберите стандартную локальную папку (например: C:\Program Files\Genshin Helper).'
   else
     Result :=
       'The destination folder is unsafe or contains a symlink / junction (reparse point):' + #13#10 +
@@ -445,6 +463,23 @@ begin
     PageDesc := '「更新」を選ぶとホットキー・HUD配置・マップデータを維持したままアップグレードできます。完了後はブラウザ拡張機能で「再読み込み (↻)」を押すだけです。';
     OptCustom := 'カスタムインストール (インストール先フォルダや起動タスクを再選択)';
   end
+  else if GetUILang() = 'ru' then
+  begin
+    WizardForm.WelcomeLabel1.Caption := 'Обновление {#MyAppName} {#MyAppVersion}';
+    PageTitle := 'Обнаружена установленная версия {#MyAppName}';
+    if (GPrevVersion <> '') and (GPrevVersion <> '{#MyAppVersion}') then
+    begin
+      PageSub := 'Установлено: v' + GPrevVersion + ' → Новая версия: v{#MyAppVersion}';
+      OptUpdate := 'Обновить {#MyAppName} (v' + GPrevVersion + ' → v{#MyAppVersion}) — сохранить папку и настройки';
+    end
+    else
+    begin
+      PageSub := 'Версия v{#MyAppVersion} уже установлена на этом ПК';
+      OptUpdate := 'Обновить / Переустановить {#MyAppName} v{#MyAppVersion} — сохранить папку и настройки';
+    end;
+    PageDesc := 'Выберите «Обновить» для быстрого обновления с сохранением клавиш, расположения HUD и базы карт. После завершения нажмите Обновить (↻) в расширении браузера.';
+    OptCustom := 'Выборочная установка (выбрать папку установки и задачи запуска)';
+  end
   else
   begin
     WizardForm.WelcomeLabel1.Caption := 'Update {#MyAppName} {#MyAppVersion}';
@@ -489,6 +524,8 @@ begin
       WizardForm.NextButton.Caption := '&Cập nhật'
     else if GetUILang() = 'ja' then
       WizardForm.NextButton.Caption := '更新(&U)'
+    else if GetUILang() = 'ru' then
+      WizardForm.NextButton.Caption := '&Обновить'
     else
       WizardForm.NextButton.Caption := '&Update';
   end
@@ -502,6 +539,10 @@ begin
       WizardForm.FinishedLabel.Caption :=
         '{#MyAppName} をバージョン {#MyAppVersion} へ正常に更新しました！' + #13#10 + #13#10 +
         '下の「ブラウザ拡張機能セットアップガイドを開く」にチェックを入れたままにすると、拡張機能の再読み込み (↻) 手順を確認できます (約5秒、フォルダ再指定は不要)。'
+    else if GetUILang() = 'ru' then
+      WizardForm.FinishedLabel.Caption :=
+        '{#MyAppName} успешно обновлён до версии {#MyAppVersion}!' + #13#10 + #13#10 +
+        'Оставьте отметку «Открыть руководство по расширению браузера» ниже для шага обновления расширения (↻) в 1 клик (~5 секунд, заново выбирать папку не нужно).'
     else
       WizardForm.FinishedLabel.Caption :=
         '{#MyAppName} has been updated to version {#MyAppVersion}!' + #13#10 + #13#10 +
@@ -519,6 +560,11 @@ begin
         '{#MyAppName} {#MyAppVersion} をPCにインストールしました！' + #13#10 + #13#10 +
         '残り1ステップです (約20秒): 下の「ブラウザ拡張機能セットアップガイドを開く」にチェックを入れたまま完了し、"extension" フォルダを Chrome / Edge / Brave / Firefox に読み込んでください。' + #13#10 +
         '(このガイドは スタートメニュー → Genshin Helper → ブラウザ拡張機能セットアップガイド からいつでも再表示できます。)'
+    else if GetUILang() = 'ru' then
+      WizardForm.FinishedLabel.Caption :=
+        '{#MyAppName} {#MyAppVersion} установлен на ваш ПК!' + #13#10 + #13#10 +
+        'Остался последний шаг (~20 секунд): оставьте галочку «Открыть руководство по расширению браузера» ниже, чтобы загрузить папку «extension» в Chrome / Edge / Brave / Firefox.' + #13#10 +
+        '(Руководство всегда можно открыть через Пуск → Genshin Helper → Руководство по настройке расширения.)'
     else
       WizardForm.FinishedLabel.Caption :=
         '{#MyAppName} {#MyAppVersion} has been installed on your PC!' + #13#10 + #13#10 +
@@ -671,6 +717,15 @@ begin
     AbortMsg := '{#MyAppName} が起動中のためインストールを中止しました。アプリを終了してから再実行してください。';
     RetryMsg := '{#MyAppName} を自動終了できませんでした。タスクトレイから手動で終了し「再試行」を押してください。';
     SilentFailMsg := 'サイレントインストール中に実行中の {#MyAppName} プロセスを終了できませんでした。';
+  end
+  else if GetUILang() = 'ru' then
+  begin
+    PromptMsg :=
+      '{#MyAppName} сейчас запущен в фоне (или в системном трее).' + #13#10 + #13#10 +
+      'Закрыть приложение автоматически для продолжения установки v{#MyAppVersion}?';
+    AbortMsg := 'Установка отменена, так как {#MyAppName} всё ещё запущен. Закройте приложение и запустите установщик снова.';
+    RetryMsg := 'Не удалось автоматически закрыть {#MyAppName}. Закройте его вручную через системный трей и нажмите «Повтор».';
+    SilentFailMsg := 'Не удалось закрыть запущенный процесс {#MyAppName} при тихой установке.';
   end
   else
   begin
@@ -869,6 +924,15 @@ begin
           '• ブラウザ拡張機能の削除確認 (ブラウザ起動時)' + #13#10 + #13#10 +
           '再インストールして設定を残したい場合は「いいえ (No)」を選択してください。';
       end
+      else if GetUILang() = 'ru' then
+      begin
+        PurgeMsg :=
+          'Удалить также все пользовательские данные?' + #13#10 + #13#10 +
+          '• Клавиши, язык, расположение HUD и библиотека маршрутов (%APPDATA%\GenshinHelper)' + #13#10 +
+          '• Кэш карт HoYoLAB (~15 МБ) и кэш обновлений (%LOCALAPPDATA%\GenshinHelper)' + #13#10 +
+          '• Запрос на удаление расширения браузера (если браузер открыт)' + #13#10 + #13#10 +
+          'Выберите «Нет», если планируете переустановку и хотите сохранить настройки.';
+      end
       else
       begin
         PurgeMsg :=
@@ -914,6 +978,17 @@ begin
           DoneMsg :=
             '{#MyAppName} とすべてのユーザーデータを完全に削除しました！' + #13#10 + #13#10 +
             '最終手順 (拡張機能を導入していた場合): chrome://extensions (または Edge/Brave、Firefox は about:addons) を開いて Genshin Helper を削除 (またはポップアップ内の「拡張機能を削除」をクリック) してください。';
+      end
+      else if GetUILang() = 'ru' then
+      begin
+        if GExtUninstallSignaled then
+          DoneMsg :=
+            '{#MyAppName} и все пользовательские данные полностью удалены!' + #13#10 + #13#10 +
+            'Если диалог удаления в браузере не появился, откройте chrome://extensions (или Edge/Brave, либо about:addons в Firefox) и нажмите «Удалить» для Genshin Helper.'
+        else
+          DoneMsg :=
+            '{#MyAppName} и все пользовательские данные полностью удалены!' + #13#10 + #13#10 +
+            'Последний шаг (если расширение было установлено): откройте chrome://extensions (или Edge/Brave, либо about:addons в Firefox) и удалите Genshin Helper (или нажмите «Удалить расширение» в окне расширения).';
       end
       else
       begin

@@ -230,8 +230,6 @@ def default_sandbox_config(
     audio_volume: int = 0,
 ) -> Dict[str, Any]:
     return {
-        "hotkey": "alt+f11",
-        "hotkey_sync": "alt+f11",
         "hotkey_debug": "alt+f12",
         "hotkey_switch": "alt+q",
         "hotkey_nav_mark": "alt+k",
@@ -455,7 +453,7 @@ class BackendSandbox:
         if alias_src is not None:
             shutil.copy2(alias_src, bundle_data / "category_aliases.json")
 
-        for lang in ("en", "vi", "ja"):
+        for lang in ("en", "vi", "ja", "ru"):
             loc_src = next(
                 (
                     p

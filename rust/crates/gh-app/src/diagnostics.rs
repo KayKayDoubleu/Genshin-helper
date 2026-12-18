@@ -1939,7 +1939,6 @@ impl DiagnosticManager {
         });
 
         let mut config_report = json!({
-            "hotkey_sync": cfg_snap.hotkey_sync,
             "hotkey_switch": cfg_snap.hotkey_switch,
             "hotkey_debug": cfg_snap.hotkey_debug,
             "hotkey_nav_mark": cfg_snap.hotkey_nav_mark,

@@ -203,7 +203,7 @@ class TestTier2SyncBoundaries(unittest.TestCase):
             r_ext = self.client.get("/status", headers=hdrs)
             self.assertEqual(r_ext.status, 200)
             assert_cors_pna_headers(self, r_ext, expected_origin=ext_origin)
-            self.assertIn("hotkey_sync", r_ext.json())
+            self.assertIn("hotkey_nav_mark", r_ext.json())
         self.assertEqual(
             self.client.get("/internal/firefox_token", headers={"Origin": PINNED_EXTENSION_ORIGIN}).status,
             403,

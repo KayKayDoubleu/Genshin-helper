@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const VALID_LANGUAGES: [&str; 4] = ["auto", "vi", "en", "ja"];
+pub const VALID_LANGUAGES: [&str; 5] = ["auto", "vi", "en", "ja", "ru"];
 pub const VALID_GUIDE_ZOOM_MODES: [&str; 3] = ["cycle", "compact", "large"];
 pub const VALID_MMAP_OVERLAY_MODES: [&str; 3] = ["full", "minimal", "off"];
 pub const VALID_AUTO_UPDATE_MODES: [&str; 3] = ["auto_download", "notify_only", "off"];
@@ -139,7 +139,7 @@ pub fn is_trusted_hoyolab_url(raw: &str, allow_loopback: bool) -> bool {
     is_https && port_opt.is_none() && host_matches_trusted_domain(&host_lower)
 }
 
-pub const DEFAULT_INSTRUCTIONS_VI: &str = "Cấu hình phím tắt cho Genshin Helper. Hỗ trợ: mouse4, mouse5, middle, alt+f11, alt+f12, alt+q, f10, alt+mouse4, ctrl+q, v.v. Bạn có thể sửa trực tiếp tại đây hoặc click vào biểu tượng bánh răng trên Web Map.";
+pub const DEFAULT_INSTRUCTIONS_VI: &str = "Cấu hình phím tắt cho Genshin Helper. Hỗ trợ: mouse4, mouse5, middle, alt+f, alt+f12, alt+q, f10, alt+mouse4, ctrl+q, v.v. Bạn có thể sửa trực tiếp tại đây hoặc click vào biểu tượng bánh răng trên Web Map.";
 
 /// Overridable HoYoLAB map dataset sync & startup version-check settings (`src/hoyolab_sync.py`).
 ///
@@ -298,7 +298,7 @@ fn default_true() -> bool {
 pub enum AudioCue {
     /// Opening M-Map auto-sync / manual anchor confirmation chimes.
     MapSync,
-    /// Marking pins done (`Alt+F` / `Alt+F11`), route stop advance, and undo (`Alt+T`).
+    /// Marking pins done (`Alt+F`), route stop advance, and undo (`Alt+T`).
     PinMark,
     /// Navigation/route state changes, target lock/unlock, HUD & Radar toggles.
     Nav,
@@ -374,8 +374,6 @@ impl AudioCuesConfig {
 /// Persisted user configuration (`config.json`, 26 preserved legacy fields + `hoyolab_sync`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppConfig {
-    pub hotkey: String,
-    pub hotkey_sync: String,
     pub hotkey_debug: String,
     pub hotkey_switch: String,
     pub hotkey_nav_mark: String,
@@ -440,8 +438,6 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            hotkey: "alt+f11".to_owned(),
-            hotkey_sync: "alt+f11".to_owned(),
             hotkey_debug: "alt+f12".to_owned(),
             hotkey_switch: "alt+q".to_owned(),
             hotkey_nav_mark: DEFAULT_HOTKEY_NAV_MARK.to_owned(),
@@ -510,10 +506,6 @@ impl AppConfig {
     /// Parses a JSON object map with per-field tolerance matching `src/config.py`.
     pub fn from_json_map(map: &Map<String, Value>) -> Self {
         let mut cfg = Self::default();
-
-        let resolved_sync = parse_hotkey_sync(map);
-        cfg.hotkey = resolved_sync.clone();
-        cfg.hotkey_sync = resolved_sync;
 
         cfg.hotkey_debug = parse_string_or(map.get("hotkey_debug"), &cfg.hotkey_debug);
         cfg.hotkey_switch = parse_string_or(map.get("hotkey_switch"), &cfg.hotkey_switch);
@@ -670,18 +662,6 @@ impl AppConfig {
 
     /// Normalizes, clamps, and validates fields identically to `src/config.py`.
     pub fn normalize(&mut self) {
-        let primary = normalize_hotkey(&self.hotkey);
-        let sync = normalize_hotkey(&self.hotkey_sync);
-        let resolved_sync = if !primary.is_empty() {
-            primary
-        } else if !sync.is_empty() {
-            sync
-        } else {
-            "alt+f11".to_owned()
-        };
-        self.hotkey = resolved_sync.clone();
-        self.hotkey_sync = resolved_sync;
-
         self.hotkey_debug = non_empty_or(&self.hotkey_debug, "alt+f12");
         self.hotkey_switch = non_empty_or(&self.hotkey_switch, "alt+q");
         self.hotkey_nav_mark = non_empty_or(&self.hotkey_nav_mark, DEFAULT_HOTKEY_NAV_MARK);
@@ -867,10 +847,8 @@ impl AppConfig {
 }
 
 /// Every hotkey binding in `cfg`, for duplicate checks.
-fn all_hotkeys(cfg: &AppConfig) -> [&str; 17] {
+fn all_hotkeys(cfg: &AppConfig) -> [&str; 15] {
     [
-        &cfg.hotkey,
-        &cfg.hotkey_sync,
         &cfg.hotkey_debug,
         &cfg.hotkey_switch,
         &cfg.hotkey_nav_mark,
@@ -918,22 +896,6 @@ fn non_empty_or(raw: &str, fallback: &str) -> String {
     } else {
         cleaned
     }
-}
-
-fn parse_hotkey_sync(map: &Map<String, Value>) -> String {
-    if let Some(s) = map.get("hotkey").and_then(Value::as_str) {
-        let cleaned = normalize_hotkey(s);
-        if !cleaned.is_empty() {
-            return cleaned;
-        }
-    }
-    if let Some(s) = map.get("hotkey_sync").and_then(Value::as_str) {
-        let cleaned = normalize_hotkey(s);
-        if !cleaned.is_empty() {
-            return cleaned;
-        }
-    }
-    "alt+f11".to_owned()
 }
 
 fn parse_string_or(val: Option<&Value>, default: &str) -> String {
@@ -1113,8 +1075,8 @@ mod tests {
     #[test]
     fn defaults_match_python_invariants() {
         let cfg = AppConfig::default();
-        assert_eq!(cfg.hotkey, "alt+f11");
-        assert_eq!(cfg.hotkey_sync, "alt+f11");
+        assert_eq!(cfg.hotkey_debug, "alt+f12");
+        assert_eq!(cfg.hotkey_switch, "alt+q");
         assert_eq!(cfg.hotkey_nav_mark, "alt+f");
         assert_eq!(cfg.hotkey_nav_undo, "alt+t");
         assert_eq!(cfg.hotkey_nav_next, "alt+e");
@@ -1230,15 +1192,14 @@ mod tests {
     #[test]
     fn json_roundtrip_and_normalization() {
         let raw = r#"{
-            "hotkey": "ALT+F10",
+            "hotkey_debug": "ALT+F10",
             "audio_volume": 150,
             "language": "INVALID",
             "nav_hud_custom_pos": [0.123456, 0.5],
             "nav_hud_guide_zoom_mode": "LARGE"
         }"#;
         let cfg = AppConfig::from_json_str(raw).expect("valid config json");
-        assert_eq!(cfg.hotkey, "alt+f10");
-        assert_eq!(cfg.hotkey_sync, "alt+f10");
+        assert_eq!(cfg.hotkey_debug, "alt+f10");
         assert_eq!(cfg.audio_volume, 100);
         assert_eq!(cfg.language, "auto");
         assert_eq!(cfg.nav_hud_custom_pos, Some([0.1235, 0.5]));
@@ -1247,7 +1208,7 @@ mod tests {
         assert_eq!(cfg.hoyolab_sync, HoyolabSyncConfig::default());
 
         let serialized = cfg.to_json_pretty().expect("serialize config");
-        assert!(serialized.contains("\n    \"hotkey\": \"alt+f10\""));
+        assert!(serialized.contains("\n    \"hotkey_debug\": \"alt+f10\""));
         assert!(!serialized.contains("\\u"));
         let reparsed = AppConfig::from_json_str(&serialized).expect("reparse config");
         assert_eq!(cfg, reparsed);
@@ -1303,7 +1264,7 @@ mod tests {
         }
 
         let raw = r#"{
-            "hotkey_sync": "ALT+F9",
+            "hotkey_nav_mark": "ALT+F9",
             "audio_volume": 75.6,
             "chest_search_radius": -10,
             "nav_hud_custom_pos": ["x", 0.5],
@@ -1311,8 +1272,7 @@ mod tests {
             "minimap_tracking": null
         }"#;
         let cfg = AppConfig::from_json_str(raw).expect("tolerant parse");
-        assert_eq!(cfg.hotkey, "alt+f9");
-        assert_eq!(cfg.hotkey_sync, "alt+f9");
+        assert_eq!(cfg.hotkey_nav_mark, "alt+f9");
         assert_eq!(cfg.audio_volume, 76);
         assert_eq!(cfg.chest_search_radius, 30.0);
         assert_eq!(cfg.nav_hud_custom_pos, None);
@@ -1340,7 +1300,7 @@ mod tests {
         assert_eq!(created, AppConfig::default());
         assert!(cfg_path.is_file());
         let saved_text = std::fs::read_to_string(&cfg_path).expect("read saved config");
-        assert!(saved_text.contains("\n    \"hotkey\": \"alt+f11\""));
+        assert!(saved_text.contains("\n    \"hotkey_debug\": \"alt+f12\""));
         assert!(saved_text.contains("Cấu hình phím tắt"));
 
         // Corrupt user file must NOT be overwritten
@@ -1357,7 +1317,10 @@ mod tests {
 
     #[test]
     fn legacy_config_without_gamepad_defaults_cleanly_and_with_gamepad_roundtrips() {
-        let legacy = AppConfig::from_json_str(r#"{"hotkey": "alt+f11"}"#).expect("legacy json");
+        // Legacy configs with retired `hotkey` / `hotkey_sync` fields still load cleanly.
+        let legacy = AppConfig::from_json_str(r#"{"hotkey": "alt+f11", "hotkey_sync": "alt+f11"}"#)
+            .expect("legacy json");
+        assert_eq!(legacy.hotkey_nav_mark, DEFAULT_HOTKEY_NAV_MARK);
         assert!(!legacy.gamepad.enabled);
         assert_eq!(legacy.gamepad.glyph_style, "auto");
         assert!(!legacy.gamepad.hud_safe_area);

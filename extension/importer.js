@@ -1367,7 +1367,7 @@
     btnLangToggle.addEventListener('click', async (evt) => {
       if (!window.GHI18n) return;
       const clickedOpt = evt && evt.target && evt.target.closest ? evt.target.closest('.lang-opt') : null;
-      const order = ['vi', 'en', 'ja'];
+      const order = ['vi', 'en', 'ja', 'ru'];
       const cur = window.GHI18n.getLang();
       const candidate = clickedOpt ? clickedOpt.getAttribute('data-lang-opt') : null;
       const next = order.includes(candidate) ? candidate : order[(order.indexOf(cur) + 1) % order.length];
@@ -1375,6 +1375,7 @@
       window.GHI18n.applyDom(document);
       updateLangToggleUi();
       applyDirectionUi();
+      await apiRequest('/set_language', 'POST', { language: next }).catch(() => null);
       if (currentPreview) renderPreview(currentPreview);
       await loadAndRenderHistory();
       await refreshReadiness();

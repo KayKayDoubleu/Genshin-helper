@@ -80,8 +80,7 @@ const MAP_TAB_FORWARDED_EVENTS = new Set([
   'LAN_FOCUS_PIN',
   'LAN_SET_FLOOR',
   'MANUAL_FLOOR_LOCK_UPDATED',
-  'SYNC_POSITION_ONLY',
-  'SYNC_AND_MARK'
+  'SYNC_POSITION_ONLY'
 ]);
 
 const IS_FIREFOX_EXT = (() => {
@@ -547,7 +546,7 @@ function focusMapTabForPort(preferredProvider = null) {
 async function loadI18nBundlesInSw() {
   if (
     cachedI18nBundles &&
-    ['vi', 'en', 'ja'].some((l) => Object.keys(cachedI18nBundles[l] || {}).length > 0)
+    ['vi', 'en', 'ja', 'ru'].some((l) => Object.keys(cachedI18nBundles[l] || {}).length > 0)
   ) {
     return cachedI18nBundles;
   }
@@ -561,13 +560,14 @@ async function loadI18nBundlesInSw() {
       return {};
     }
   };
-  const [vi, en, ja] = await Promise.all([
+  const [vi, en, ja, ru] = await Promise.all([
     fetchOne('locales/vi.json'),
     fetchOne('locales/en.json'),
-    fetchOne('locales/ja.json')
+    fetchOne('locales/ja.json'),
+    fetchOne('locales/ru.json')
   ]);
-  const loaded = { vi, en, ja };
-  if (['vi', 'en', 'ja'].some((l) => Object.keys(loaded[l] || {}).length > 0)) {
+  const loaded = { vi, en, ja, ru };
+  if (['vi', 'en', 'ja', 'ru'].some((l) => Object.keys(loaded[l] || {}).length > 0)) {
     cachedI18nBundles = loaded;
   }
   return loaded;
@@ -791,16 +791,18 @@ function syncStatusCacheFromEvent(data) {
   } else if (data.type === 'APP_UPDATE_UPDATED') {
     applyAppUpdateSnapshot(data);
   } else if (data.type === 'HOTKEY_UPDATED') {
-    const act = data.action || 'sync';
-    const next = { ...lastStatus };
-    if (data.hotkey) next[`hotkey_${act}`] = data.hotkey;
-    if (data.display_name) next[`display_name_${act}`] = data.display_name;
-    lastStatus = next;
+    const act = String(data.action || '').trim().toLowerCase();
+    if (act) {
+      const next = { ...lastStatus };
+      if (data.hotkey) next[`hotkey_${act}`] = data.hotkey;
+      if (data.display_name) next[`display_name_${act}`] = data.display_name;
+      lastStatus = next;
+    }
   } else if (data.type === 'GAMEPAD_UPDATED') {
     if (data.gamepad && typeof data.gamepad === 'object') {
       lastStatus = { ...lastStatus, gamepad: data.gamepad };
     }
-  } else if ((data.type === 'SYNC_POSITION_ONLY' || data.type === 'SYNC_AND_MARK') && data.has_world_coords === true) {
+  } else if (data.type === 'SYNC_POSITION_ONLY' && data.has_world_coords === true) {
     lastSync = {
       map_id: data.map_id ?? 2,
       map_name: data.map_name || '',
@@ -1036,7 +1038,7 @@ function syncStatusCacheFromApi(path, ok, data) {
     lastStatus = next;
   } else if (path.startsWith('/set_hotkey') && data.results && typeof data.results === 'object') {
     const next = { ...(lastStatus || {}) };
-    for (const act of ['sync', 'debug', 'switch', 'nav_mark', 'nav_undo', 'nav_guide', 'nav_guide_next', 'nav_next', 'nav_layout', 'nav_toggle', 'nav_unlock', 'nav_detour', 'radar_toggle', 'route_prev', 'route_next']) {
+    for (const act of ['debug', 'switch', 'nav_mark', 'nav_undo', 'nav_guide', 'nav_guide_next', 'nav_next', 'nav_layout', 'nav_toggle', 'nav_unlock', 'nav_detour', 'radar_toggle', 'route_prev', 'route_next']) {
       const r = data.results[act];
       if (r && r.ok) {
         if (r.hotkey) next[`hotkey_${act}`] = r.hotkey;

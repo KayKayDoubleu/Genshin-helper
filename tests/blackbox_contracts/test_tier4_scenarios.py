@@ -18,9 +18,7 @@ from .clients import HttpClient, NativeHostClient, WsClient
 from .config import get_config
 from .sandbox import BackendSandbox, allocate_free_port
 
-CONFIG_26_KEYS = (
-    "hotkey",
-    "hotkey_sync",
+CONFIG_24_KEYS = (
     "hotkey_debug",
     "hotkey_switch",
     "hotkey_nav_mark",
@@ -325,7 +323,7 @@ class TestTier4Scenarios(unittest.TestCase):
             self.assertEqual(len(gm_obj["completed"]["features"]), len(gm_targets))
 
     def test_s4_diagnostic_capture_vietnamese_utf8_note_and_config_persistence(self) -> None:
-        """S4: /report_state -> /trigger_diagnostic -> UTF-8 note -> verify bundle & 26-key config.json."""
+        """S4: /report_state -> /trigger_diagnostic -> UTF-8 note -> verify bundle & 24-key config.json."""
         with BackendSandbox(prefix="gh_s4_diag_") as sb:
             srv = sb.start_server(standby=True, lan_enabled=False, language="en")
             cli = HttpClient("127.0.0.1", srv.ws_port, timeout=20.0)
@@ -358,11 +356,11 @@ class TestTier4Scenarios(unittest.TestCase):
             report_json = json.loads(report_file.read_text(encoding="utf-8"))
             self.assertEqual(report_json["user_note"], vi_note)
 
-            # Mutate settings and verify all 26 config keys persist on disk in sandbox APPDATA.
+            # Mutate settings and verify all 24 config keys persist on disk in sandbox APPDATA.
             cli.post_json("/set_language", {"language": "vi"})
             cli.post_json("/set_nav_hud", {"enabled": False, "position": "right_of_minimap"})
             disk_cfg = sb.read_config()
-            for key in CONFIG_26_KEYS:
+            for key in CONFIG_24_KEYS:
                 self.assertIn(key, disk_cfg, f"Missing persisted config key: {key}")
             self.assertEqual(disk_cfg["language"], "vi")
             self.assertFalse(disk_cfg["nav_hud_enabled"])
@@ -385,7 +383,7 @@ class TestTier4Scenarios(unittest.TestCase):
             seq0 = int(cli_a.get("/poll?since=-1").json()["_seq"])
 
             cli_a.post_json("/set_language", {"language": "vi"})
-            cli_a.post_json("/set_hotkeys", {"hotkey_sync": "alt+f7"})
+            cli_a.post_json("/set_hotkeys", {"hotkey_nav_mark": "alt+f8"})
 
             def _drain_tab(start_seq: int) -> list[tuple[int, str]]:
                 c = HttpClient("127.0.0.1", shared_ws_port, timeout=5.0)

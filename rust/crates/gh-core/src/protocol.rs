@@ -93,7 +93,7 @@ pub fn format_hotkey_display_name_lang(hotkey_str: &str, lang: Option<&str>) -> 
 }
 
 /// Formats a normalized hotkey string into a human-friendly display label
-/// (e.g. `"alt+f11"` -> `"Alt + F11"`, `"alt+mouse4"` -> localized `"Alt + Mouse 4 ..."`).
+/// (e.g. `"alt+f"` -> `"Alt + F"`, `"alt+mouse4"` -> localized `"Alt + Mouse 4 ..."`).
 pub fn format_hotkey_display_name(hotkey_str: &str) -> String {
     format_hotkey_display_name_lang(hotkey_str, None)
 }
@@ -106,10 +106,6 @@ pub struct StatusResponse {
     pub script_version: String,
     pub queue_len: usize,
     pub latest_seq: u64,
-    pub hotkey: String,
-    pub display_name: String,
-    pub hotkey_sync: String,
-    pub display_name_sync: String,
     pub hotkey_debug: String,
     pub display_name_debug: String,
     pub hotkey_switch: String,
@@ -173,17 +169,12 @@ impl StatusResponse {
     pub fn from_config(cfg: &AppConfig) -> Self {
         let lang_hint = crate::i18n::normalize_lang_code(Some(&cfg.language));
         let resolved_lang = lang_hint.unwrap_or("en");
-        let sync_display = format_hotkey_display_name_lang(&cfg.hotkey_sync, lang_hint);
         Self {
             status: "connected".to_owned(),
             version: crate::APP_VERSION.to_owned(),
             script_version: crate::SCRIPT_VERSION.to_owned(),
             queue_len: 0,
             latest_seq: 0,
-            hotkey: cfg.hotkey.clone(),
-            display_name: sync_display.clone(),
-            hotkey_sync: cfg.hotkey_sync.clone(),
-            display_name_sync: sync_display,
             hotkey_debug: cfg.hotkey_debug.clone(),
             display_name_debug: format_hotkey_display_name_lang(&cfg.hotkey_debug, lang_hint),
             hotkey_switch: cfg.hotkey_switch.clone(),
@@ -396,11 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn status_response_default_and_from_config_expose_all_60_keys() {
+    fn status_response_default_and_from_config_expose_all_56_keys() {
         let status = StatusResponse::default();
         let val = serde_json::to_value(&status).expect("serialize StatusResponse");
         let obj = val.as_object().expect("json object");
-        assert_eq!(obj.len(), 60);
+        assert_eq!(obj.len(), 56);
         assert_eq!(obj["hotkey_nav_guide_next"], "alt+n");
         assert_eq!(obj["display_name_nav_guide_next"], "Alt + N");
         assert_eq!(obj["radar_enabled"], false);
@@ -425,14 +416,13 @@ mod tests {
 
         let cfg = AppConfig {
             language: "vi".to_owned(),
-            hotkey: "alt+mouse4".to_owned(),
-            hotkey_sync: "alt+mouse4".to_owned(),
+            hotkey_nav_mark: "alt+mouse4".to_owned(),
             ..Default::default()
         };
         let custom = StatusResponse::from_config(&cfg);
         assert_eq!(custom.language, "vi");
         assert_eq!(custom.language_setting, "vi");
-        assert_eq!(custom.display_name_sync, "Alt + Mouse 4 (Chuột hông)");
+        assert_eq!(custom.display_name_nav_mark, "Alt + Mouse 4 (Chuột hông)");
     }
 
     #[test]
@@ -474,6 +464,11 @@ mod tests {
                 "マウス4 (サイドボタン)",
                 "ja alias={alias}"
             );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ru")),
+                "Mouse 4 (боковая)",
+                "ru alias={alias}"
+            );
         }
 
         for alias in [
@@ -493,6 +488,11 @@ mod tests {
                 format_hotkey_display_name_lang(alias, Some("ja")),
                 "マウス5 (サイドボタン)",
                 "ja alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ru")),
+                "Mouse 5 (боковая)",
+                "ru alias={alias}"
             );
         }
 
@@ -519,6 +519,11 @@ mod tests {
                 "中クリック (ホイール)",
                 "ja alias={alias}"
             );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ru")),
+                "Средняя кнопка (колёсико)",
+                "ru alias={alias}"
+            );
         }
 
         for alias in ["right", "mouse_right", "rbutton"] {
@@ -536,6 +541,11 @@ mod tests {
                 format_hotkey_display_name_lang(alias, Some("ja")),
                 "右クリック",
                 "ja alias={alias}"
+            );
+            assert_eq!(
+                format_hotkey_display_name_lang(alias, Some("ru")),
+                "Правая кнопка",
+                "ru alias={alias}"
             );
         }
 

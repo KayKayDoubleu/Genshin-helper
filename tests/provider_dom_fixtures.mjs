@@ -2569,11 +2569,9 @@ async function main() {
     })()`);
     record('appsample_native_farming_route_sync', asNativeRouteRes.ok, JSON.stringify(asNativeRouteRes));
 
-    // (h8) AppSample unmarkable-pin guard (canMarkFound / progressMinLevel) + SYNC_AND_MARK feedback/toast
+    // (h8) AppSample unmarkable-pin guard (canMarkFound / progressMinLevel) + NAV_MARK_PIN feedback
     const asUnmarkableRes = await page.eval(`(async () => {
       const h = window.__ghFixtureHandles;
-      const CT = window.GHCoordTransform;
-      const tf = CT.getTransform('appsample', 2);
       const tid = window.__GH_BRIDGE__.tabId;
       const st0 = h.store.getState();
       const origUser = st0.user;
@@ -2582,8 +2580,7 @@ async function main() {
       const origCanMark = h.progress.canMarkFound;
 
       let pinsOk = false;
-      let syncMerchantOk = false;
-      let syncMarkableOk = false;
+      let navMarkableOk = false;
       let navMarkUnmarkableOk = false;
       let navUnmarkStuckOk = false;
       let fallbackOk = false;
@@ -2603,55 +2600,30 @@ async function main() {
           pAnemoculus && pAnemoculus.markable === true
         );
 
-        // 2. Signed-in SYNC_AND_MARK centered on Merchant 17733 -> skips cloud write & emits no_nearby
-        h.store.setState({ types: ['o171'] });
-        const canon17733 = CT.leafletToCanonical(tf, -0.22025, 0.58435);
-        window.__ghSendServerEvent({
-          type: 'SYNC_AND_MARK',
-          map_id: 2,
-          lat: canon17733.lat,
-          lng: canon17733.lng,
-          target_provider: 'appsample',
-          owner_tab_id: tid,
-          _seq: 420
-        });
-        await waitUntil(
-          () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 420) &&
-            Boolean(document.getElementById('gh-mini-toast')?.classList.contains('is-visible')),
-          { label: 'AppSample SYNC_AND_MARK skips unmarkable Merchant seq=420' }
-        );
-        const fb420 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 420)?.body || null;
-        syncMerchantOk = Boolean(
-          !h.store.getState().found.has('17733') &&
-          fb420 && fb420.event_type === 'SYNC_AND_MARK' && fb420.status === 'no_nearby' &&
-          document.getElementById('gh-mini-toast')?.classList.contains('is-visible')
-        );
-
-        // 3. Signed-in SYNC_AND_MARK near Anemoculus 301 -> marks 301, emits SYNC_AND_MARK marked, shows pin name toast
+        // 2. Signed-in NAV_MARK_PIN (action=mark) on markable Anemoculus 301 -> marks 301 & emits ok
         h.store.setState({ types: ['o5'] });
-        const canon301 = CT.leafletToCanonical(tf, 0.24676, 0.43245);
         window.__ghSendServerEvent({
-          type: 'SYNC_AND_MARK',
-          map_id: 2,
-          lat: canon301.lat,
-          lng: canon301.lng,
+          type: 'NAV_MARK_PIN',
+          pin_id: 'appsample:301',
+          action: 'mark',
+          is_route_stop: false,
+          name: 'Anemoculus',
           target_provider: 'appsample',
           owner_tab_id: tid,
           _seq: 421
         });
         await waitUntil(
           () => window.__ghRequests.some((r) => r.path === '/action_feedback' && r.body?.seq === 421),
-          { label: 'AppSample SYNC_AND_MARK marks Anemoculus seq=421' }
+          { label: 'AppSample NAV_MARK_PIN marks Anemoculus seq=421' }
         );
         const fb421 = window.__ghRequests.filter((r) => r.path === '/action_feedback').find((r) => r.body?.seq === 421)?.body || null;
-        const toast421 = document.getElementById('gh-mini-toast')?.textContent || '';
-        syncMarkableOk = Boolean(
+        navMarkableOk = Boolean(
           h.store.getState().found.has('301') &&
-          fb421 && fb421.event_type === 'SYNC_AND_MARK' && fb421.status === 'marked' && fb421.pin_id === 'appsample:301' &&
-          toast421.includes('Anemoculus')
+          fb421 && fb421.event_type === 'NAV_MARK' && fb421.status === 'ok' && fb421.pin_id === 'appsample:301'
         );
 
-        // 4. Signed-in NAV_MARK_PIN (action=mark) on Merchant 17733 -> refuses cloud write & emits local_only unmarkable
+        // 3. Signed-in NAV_MARK_PIN (action=mark) on Merchant 17733 -> refuses cloud write & emits local_only unmarkable
+        h.store.setState({ types: ['o171'] });
         window.__ghSendServerEvent({
           type: 'NAV_MARK_PIN',
           pin_id: 'appsample:17733',
@@ -2673,7 +2645,7 @@ async function main() {
           fb422.reason === 'unmarkable' && fb422.pin_id === 'appsample:17733'
         );
 
-        // 5. Signed-in NAV_MARK_PIN (action=unmark) on already-stuck Merchant 17733 -> still allows unmark
+        // 4. Signed-in NAV_MARK_PIN (action=unmark) on already-stuck Merchant 17733 -> still allows unmark
         const stuckSet = new Set(h.store.getState().found);
         stuckSet.add('17733');
         h.store.setState({ found: stuckSet });
@@ -2697,7 +2669,7 @@ async function main() {
           fb423 && fb423.event_type === 'NAV_MARK' && fb423.status === 'ok' && fb423.action === 'unmark'
         );
 
-        // 6. Fallback when progress.canMarkFound is absent -> rules.progressMinLevel still guards level 0/3 vs 5/6
+        // 5. Fallback when progress.canMarkFound is absent -> rules.progressMinLevel still guards level 0/3 vs 5/6
         delete h.progress.canMarkFound;
         h.store.setState({ found: new Set(), types: ['o171', 'o185', 'o111', 'o5'] });
         const fbPins = window.__GH_BRIDGE__.queryNearbyUncollectedPins();
@@ -2730,10 +2702,9 @@ async function main() {
         );
 
         return {
-          ok: pinsOk && syncMerchantOk && syncMarkableOk && navMarkUnmarkableOk && navUnmarkStuckOk && fallbackOk,
+          ok: pinsOk && navMarkableOk && navMarkUnmarkableOk && navUnmarkStuckOk && fallbackOk,
           pinsOk,
-          syncMerchantOk,
-          syncMarkableOk,
+          navMarkableOk,
           navMarkUnmarkableOk,
           navUnmarkStuckOk,
           fallbackOk
@@ -2743,7 +2714,7 @@ async function main() {
         h.store.setState({ user: origUser, types: origTypes, found: origFound });
       }
     })()`);
-    record('appsample_unmarkable_guard_and_sync_and_mark_feedback', asUnmarkableRes.ok, JSON.stringify(asUnmarkableRes));
+    record('appsample_unmarkable_guard_and_nav_mark_feedback', asUnmarkableRes.ok, JSON.stringify(asUnmarkableRes));
 
     // =========================================================================
     // 2. Kongying v3 Offline Fixture Suite (b, c, e, f, g)

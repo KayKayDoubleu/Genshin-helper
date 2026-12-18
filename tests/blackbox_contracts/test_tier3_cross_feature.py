@@ -92,7 +92,7 @@ class TestTier3CrossFeature(unittest.TestCase):
             },
         )
         self.assertEqual(resp.status, 200)
-        ev = self._drain_until_type(seq0, "SYNC_AND_MARK")
+        ev = self._drain_until_type(seq0, "SYNC_POSITION_ONLY")
         self.assertEqual(ev["lat"], 111.25)
 
         st = self.client.get("/status").json()
@@ -212,23 +212,23 @@ class TestTier3CrossFeature(unittest.TestCase):
         seq1 = int(ev_lang["_seq"])
         r_hk = self.client.post_json(
             "/set_hotkeys",
-            {"hotkey_sync": "alt+f8", "hotkey_nav_toggle": "alt+y"},
+            {"hotkey_nav_mark": "alt+f8", "hotkey_nav_toggle": "alt+y"},
         ).json()
         self.assertTrue(r_hk["ok"])
-        self.assertTrue(r_hk["results"]["sync"]["ok"])
+        self.assertTrue(r_hk["results"]["nav_mark"]["ok"])
         self.assertTrue(r_hk["results"]["nav_toggle"]["ok"])
 
         ev_hk = self._drain_until_type(seq1, "HOTKEY_UPDATED")
-        self.assertIn(ev_hk["action"], ("sync", "nav_toggle"))
+        self.assertIn(ev_hk["action"], ("nav_mark", "nav_toggle"))
 
         st = self.client.get("/status").json()
         self.assertEqual(st["language"], "vi")
-        self.assertEqual(st["hotkey_sync"], "alt+f8")
+        self.assertEqual(st["hotkey_nav_mark"], "alt+f8")
         self.assertEqual(st["hotkey_nav_toggle"], "alt+y")
 
         disk_cfg = self.sandbox.read_config()
         self.assertEqual(disk_cfg["language"], "vi")
-        self.assertEqual(disk_cfg["hotkey_sync"], "alt+f8")
+        self.assertEqual(disk_cfg["hotkey_nav_mark"], "alt+f8")
         self.assertEqual(disk_cfg["hotkey_nav_toggle"], "alt+y")
 
     def test_lan_companion_rotate_and_toggle_backend_contract(self) -> None:

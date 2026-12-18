@@ -3,7 +3,7 @@
   <h1>Genshin-Helper</h1>
   <p><strong>100% Passive Computer Vision Map Sync, 60 fps Live Radar &amp; 360° Navigation Overlay for HoYoLAB, AppSample &amp; Kongying Tavern</strong></p>
   <p>
-    <strong>English</strong> | <a href="README.vi.md">Tiếng Việt</a> | <a href="README.ja.md">日本語</a>
+    <strong>English</strong> | <a href="README.vi.md">Tiếng Việt</a> | <a href="README.ja.md">日本語</a> | <a href="README.ru.md">Русский</a>
   </p>
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases"><img src="https://img.shields.io/badge/release-v5.10.3-38bdf8?style=flat-square" alt="Release v5.10.3"></a>
@@ -55,11 +55,11 @@
 
 **Genshin-Helper** is a local-only, **100% passive Computer Vision** companion for **Genshin Impact (Windows 10/11 x64)** — pure Rust (`0` external DLLs, `~2%` CPU, `0%` in Standby) that tracks your real-time position & 360° camera without reading game memory, injecting DLLs, or sending fake inputs.
 
-- **Multi-Map Live Sync, Full `VI / EN / JA` Localization & Manual Floor Lock:** Instant 60 Hz sync across HoYoLAB, AppSample & Kongying Tavern with full Vietnamese/English/Japanese UI and pin localization (even when the web map uses another language), a crisp 4-corner target reticle, and **`Shift + Right-Click`** to snap position / lock underground floors.
+- **Multi-Map Live Sync, Full `VI / EN / JA / RU` Localization & Manual Floor Lock:** Instant 60 Hz sync across HoYoLAB, AppSample & Kongying Tavern with full Vietnamese/English/Japanese/Russian UI and pin localization (even when the web map uses another language), a crisp 4-corner target reticle, and **`Shift + Right-Click`** to snap position / lock underground floors.
 - **Floating Live Radar (60 fps, ``Alt + ` ``) & M-Map Route Overlay:** Radar is default OFF (`0%` CPU/RAM) with official pin icons, high-contrast floor badges (`▲`/`▼`/`↕`), 360° camera cone, filter sync, and colored route polylines; M-Map projects active farming routes directly onto fullscreen in-game Map (`M`).
 - **Route Center, Web Map Drawer, Detour (`Alt + V` / `Alt + F7`) & 1-Tap Paimon.moe:** Smart EN/JA/IME/yomigana route search & community packs, Web Map All-Sections Overview + persistent Route Side Drawer (`Pick on Web Map`, section toggle/export, per-section vs. full reset), manual-first collectible progress (waypoint/teleport breadcrumbs skipped locally on `Alt + F`, numbered badges & `Alt + E` wrap on collectibles only), off-route detour (`Alt + V`), `Alt + F7` stop, and 1-tap Paimon.moe wish import.
 - **Capture-Ready Mini-HUD & Auto-Matched Guide Cards (`Alt + H` / `Alt + N`):** 360° click-through Mini-HUD and proximity Guide Card — downloaded BetterGI & custom routes auto-match 2-tier HoYoLAB + live AppSample guides (and preview the upcoming collectible on waypoints, with `Alt + N` tip cycling) plus OBS / Screenshot / NVIDIA `Alt + F9` visibility toggle.
-- **Controller / Gamepad Support (Xbox, PlayStation & Switch):** Read-only `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`) with auto-detected shrunk controller HUD (`~0.835×`), M-Map controller parity, and live combo recording in **Popup → Tab 3 → Controller**.
+- **Controller / Gamepad Support (Xbox, PlayStation & Switch):** Read-only `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`) with auto-detected shrunk controller HUD (`~0.835×`), M-Map controller parity, and live combo recording in **Popup → Tab 4 → Controller**.
 - **Automatic Windows HDR Capture & 60 Hz Multi-Floor Tracking:** Auto-detects HDR displays (`IDXGIOutput6` + 16-bit WGC tonemapping, GDI `SRCCOPY` fallback on SDR), hybrid SIFT + Wiener phase correlation + 0.5× structural Surface ↔ Underground detection, post-teleport underground relocation, and offline RootSIFT full-Teyvat relocation.
 - **Mobile LAN Companion (`:8766`), Signed Firefox `.xpi` & Verified Updater:** Scan Wi-Fi QR for 1:1 mobile map + quick mark; Mozilla-signed `.xpi` for Firefox 140+; FIPS 180-4 `SHA256SUMS.txt` + GitHub build-provenance attestation and zero-UAC Scheduled Task (`GenshinHelper_Elevated`).
 
@@ -128,7 +128,7 @@ Launch `GenshinHelper.exe` directly (auto-prompts UAC; pass `--no-elevate` or `G
 
 ## Default Hotkeys (`v5.10.3`)
 
-Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller / Gamepad** combos) in **Extension Popup → Tab 3 (Hotkeys)**:
+Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller / Gamepad** combos) in **Extension Popup → Tab 4 (Hotkeys)**:
 
 | Action | Default | Purpose |
 | --- | --- | --- |
@@ -139,9 +139,9 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable (plus **Controller
 | **Detour Nearby Pin / Stop Route** | `Alt + V` / `Alt + F7` | Temporarily locks/cycles nearby off-route chests or oculi without losing route progress / clears active route immediately. |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Toggles 60 fps Floating Live Radar (default OFF) / shows or hides Mini-HUD. |
 | **Edit Layout / Switch Window** | `Alt + F3` / `Alt + Q` | Drag/resize Mini-HUD & Radar layout (works even before first sync) / switches focus Game ↔ Map tab. |
-| **Sync & Mark (`M`) / Bug Report** | `Alt + F11` / `Alt + F12` | Manual Map (`M`) sync & mark nearest (<60 m); open `M` alone to sync without marking / creates UID-blurred diagnostic `.zip`. |
+| **Bug Report (`.zip`)** | `Alt + F12` | Creates a UID-blurred diagnostic `.zip` bundle for Discord `#report-a-bug`. (Map `M` auto-syncs position & cave floor.) |
 
-- **Game keys stay safe:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` share F2 (Co-op), F3 (Wish), F5 (Events), and F6 (Battle Pass) with Genshin, but while the game is in front the app swallows the key, so no menu opens, even while you hold `Shift` to sprint. If another program (NVIDIA / AMD overlay, Discord, Steam, or any app with a global shortcut) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one. Updating keeps the hotkeys you set yourself.
+- **Game keys stay safe:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` share F2 (Co-op), F3 (Wish), F5 (Events), and F6 (Miliastra Wonderland) with Genshin, but while the game is in front the app swallows the key, so no menu opens, even while you hold `Shift` to sprint. If another program (NVIDIA / AMD overlay, Discord, Steam, or any app with a global shortcut) uses one of your hotkeys, the Hotkeys tab warns you and suggests a free one. Updating keeps the hotkeys you set yourself.
 - **Manual Position & Floor Lock:** **`Shift + Right-Click`** anywhere on the web map (or use the **Set location** toolbar button) to manually snap your character position and optionally lock an underground floor.
 - **Recording Tip:** Enable **Show HUD in screenshots & video** in Popup Control tab for OBS / `Win+Shift+S` / Share Screen. For NVIDIA `Alt + F9`, also enable **Desktop Capture** in NVIDIA Overlay (`Alt + Z`) → Settings → Privacy Control.
 

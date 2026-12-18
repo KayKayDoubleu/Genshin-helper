@@ -79,10 +79,8 @@
     let isConnected = false;
     let engineActive = true;
     let miniToastTimer = null;
-    let currentHotkeySyncDisplay = 'Alt+F11';
     let currentHotkeyDebugDisplay = 'Alt+F12';
     let currentHotkeySwitchDisplay = 'Alt + Q';
-    let currentHotkeySyncRaw = 'alt+f11';
     let currentHotkeyDebugRaw = 'alt+f12';
     let currentHotkeySwitchRaw = 'alt+q';
     let playerMarkerLayer = null;
@@ -244,14 +242,10 @@
     let routeOverlayRedrawTimers = [];
     let filterRefreshTimer = null;
     try {
-        const savedSync = localStorage.getItem('gh_hotkey_sync_display') || localStorage.getItem('gh_hotkey_display');
-        if (savedSync) currentHotkeySyncDisplay = savedSync;
         const savedDebug = localStorage.getItem('gh_hotkey_debug_display');
         if (savedDebug) currentHotkeyDebugDisplay = savedDebug;
         const savedSwitch = localStorage.getItem('gh_hotkey_switch_display');
         if (savedSwitch) currentHotkeySwitchDisplay = savedSwitch;
-        const savedSyncRaw = localStorage.getItem('gh_hotkey_sync_raw');
-        if (savedSyncRaw) currentHotkeySyncRaw = savedSyncRaw;
         const savedDebugRaw = localStorage.getItem('gh_hotkey_debug_raw');
         if (savedDebugRaw) currentHotkeyDebugRaw = savedDebugRaw;
         const savedSwitchRaw = localStorage.getItem('gh_hotkey_switch_raw');
@@ -699,9 +693,9 @@
         showMiniToast(msg, color);
     }
 
-    function updateHotkeyDisplay(displayName, action = 'sync', rawKey = null) {
+    function updateHotkeyDisplay(displayName, action = 'switch', rawKey = null) {
         if (!displayName) return;
-        const act = (action || 'sync').toLowerCase();
+        const act = String(action || '').trim().toLowerCase();
         if (act === 'debug') {
             currentHotkeyDebugDisplay = displayName;
             if (rawKey) currentHotkeyDebugRaw = rawKey;
@@ -715,14 +709,6 @@
             try {
                 localStorage.setItem('gh_hotkey_switch_display', displayName);
                 if (rawKey) localStorage.setItem('gh_hotkey_switch_raw', rawKey);
-            } catch(e) {}
-        } else {
-            currentHotkeySyncDisplay = displayName;
-            if (rawKey) currentHotkeySyncRaw = rawKey;
-            try {
-                localStorage.setItem('gh_hotkey_sync_display', displayName);
-                localStorage.setItem('gh_hotkey_display', displayName);
-                if (rawKey) localStorage.setItem('gh_hotkey_sync_raw', rawKey);
             } catch(e) {}
         }
     }
@@ -3647,8 +3633,6 @@
                     if (typeof data.latest_seq === 'number' && (lastEventSeq < 0 || data.latest_seq < lastEventSeq)) {
                         lastEventSeq = data.latest_seq;
                     }
-                    if (data.display_name_sync) updateHotkeyDisplay(data.display_name_sync, 'sync', data.hotkey_sync || null);
-                    else if (data.display_name) updateHotkeyDisplay(data.display_name, 'sync', data.hotkey || null);
                     if (data.display_name_debug) updateHotkeyDisplay(data.display_name_debug, 'debug', data.hotkey_debug || null);
                     if (data.display_name_switch) updateHotkeyDisplay(data.display_name_switch, 'switch', data.hotkey_switch || null);
                     if (typeof data.auto_sync_m === 'boolean') setAutoSyncUI(data.auto_sync_m);
@@ -4053,8 +4037,8 @@
 
     function handleServerMessage(data) {
         if (data.type === 'HOTKEY_UPDATED') {
-            const act = data.action || 'sync';
-            if (data.display_name) {
+            const act = String(data.action || '').trim().toLowerCase();
+            if (act && data.display_name) {
                 updateHotkeyDisplay(data.display_name, act, data.hotkey || null);
                 setLog(tr('page.hotkey.updated', { action: act.toUpperCase(), name: data.display_name }), '#38bdf8');
             }
@@ -4207,9 +4191,9 @@
             return;
         }
 
-        if (data.type === 'SYNC_POSITION_ONLY' || data.type === 'SYNC_AND_MARK') {
+        if (data.type === 'SYNC_POSITION_ONLY') {
             nativeFeedbackActive = data.native_feedback === true;
-            if (data.type === 'SYNC_POSITION_ONLY' && data.detected !== false) {
+            if (data.detected !== false) {
                 if (data.source === 'manual') {
                     manualFloorLockState = {
                         locked: Boolean(data.manual_floor_locked),
@@ -4222,26 +4206,15 @@
                 }
                 if (typeof renderManualLocDock === 'function') renderManualLocDock();
             }
-            const markAfterSync = (data.type === 'SYNC_AND_MARK') && isEventForThisHoyolabTab(data);
             const eventSeq = typeof data._seq === 'number' ? data._seq : 0;
             if (data.detected === false) {
-                if (markAfterSync) {
-                    setLog(tr('page.sync.not_detected'), '#f59e0b');
-                    sendActionFeedback(
-                        'SYNC_AND_MARK',
-                        'error',
-                        tr('page.sync.not_detected_title'),
-                        tr('page.sync.not_detected_detail'),
-                        eventSeq
-                    );
-                }
                 return;
             }
-            if (!markAfterSync && (data.source === 'minimap' || data.continuous === true || data.silent === true)) {
+            if (data.source === 'minimap' || data.continuous === true || data.silent === true) {
                 handleContinuousMinimapUpdate(data);
                 return;
             }
-            if (!markAfterSync && routeInspecting && !maybeSmartReattach(data)) {
+            if (routeInspecting && !maybeSmartReattach(data)) {
                 const curCtx = findMapContext();
                 if (curCtx && curCtx.map && typeof data.lat === 'number' && typeof data.lng === 'number' && Number(data.map_id || 2) === getCurrentWebMapId()) {
                     updatePlayerMarker(curCtx, data);
@@ -4252,9 +4225,9 @@
                 routeInspecting = false;
                 if (activeWebRoute) renderRouteBar(activeWebRoute);
             }
-            // Explicit Map (M) sync or Sync & Mark always auto-re-pins autoPanEnabled
+            // Explicit Map (M) sync always auto-re-pins autoPanEnabled
             setAutoPanPinned(true, { silent: true });
-            performAutoSyncAndMark(data, markAfterSync, eventSeq);
+            performAutoSyncAndMark(data, eventSeq);
         }
     }
 
@@ -4457,29 +4430,12 @@
     }
 
     // =========================================================================
-    // 5. Core Auto-Sync & Mark (Multi-Map & World Navigation)
+    // 5. Core Map Position Sync (Multi-Map & World Navigation)
     // =========================================================================
     function getCurrentWebMapId() {
         const m = window.location.hash.match(/#\/map\/(\d+)/);
         if (m) return parseInt(m[1]);
         return 2; // Default to Teyvat
-    }
-
-    function waitForNewMapReady(timeoutMs = 4000) {
-        return new Promise((resolve) => {
-            const start = Date.now();
-            const check = () => {
-                const ctx = findMapContext();
-                if (ctx && ctx.map) {
-                    resolve(ctx);
-                } else if (Date.now() - start < timeoutMs) {
-                    setTimeout(check, 100);
-                } else {
-                    resolve(findMapContext());
-                }
-            };
-            setTimeout(check, 250);
-        });
     }
 
     // Cheap lookup of the live Leaflet map (no full-DOM scan), used to spot a freshly mounted map.
@@ -4534,7 +4490,7 @@
         });
     }
 
-    function performAutoSyncAndMark(data, markAfterSync = false, eventSeq = 0) {
+    function performAutoSyncAndMark(data, eventSeq = 0) {
         try {
             const targetMapId = data.map_id ? parseInt(data.map_id) : 2;
             const currentMapId = getCurrentWebMapId();
@@ -4542,7 +4498,6 @@
             if (data.has_world_coords && targetMapId !== currentMapId) {
                 const mapName = data.map_name || `Map ${targetMapId}`;
                 setLog(tr('page.sync.switching_map', { name: mapName }), '#38bdf8');
-                if (markAfterSync && !nativeFeedbackActive) playBeep('pin_mark');
                 const oldMap = quickLeafletMap();
 
                 // Switch route via Vue Router or Hash
@@ -4570,38 +4525,24 @@
                     }
                 }, 700);
 
-                // Position-only M-Map sync uses the event-driven wait; SYNC_AND_MARK keeps the old
-                // timer wait because marking also needs the new map's pins to be loaded.
-                const mapReady = markAfterSync
-                    ? waitForNewMapReady(4000)
-                    : waitForSwitchedMapReady(oldMap, 4000);
-                mapReady.then((newCtx) => {
+                waitForSwitchedMapReady(oldMap, 4000).then((newCtx) => {
                     setLog(tr('page.sync.map_opened', { name: mapName }), '#22c55e');
-                    executeSyncAndMarkOnContext(newCtx, data, markAfterSync, eventSeq);
+                    executeSyncAndMarkOnContext(newCtx, data, eventSeq);
                 });
                 return;
             }
 
             const ctx = findMapContext();
-            executeSyncAndMarkOnContext(ctx, data, markAfterSync, eventSeq);
+            executeSyncAndMarkOnContext(ctx, data, eventSeq);
         } catch (e) {
             console.error('[Genshin Helper] Error in performAutoSyncAndMark:', e);
         }
     }
 
-    function executeSyncAndMarkOnContext(ctx, data, markAfterSync = false, eventSeq = 0) {
+    function executeSyncAndMarkOnContext(ctx, data, eventSeq = 0) {
         try {
             if (!ctx || !ctx.map) {
                 setLog(tr('page.sync.map_not_found'), '#ef4444');
-                if (markAfterSync) {
-                    sendActionFeedback(
-                        'SYNC_AND_MARK',
-                        'error',
-                        tr('page.sync.map_not_ready_title'),
-                        tr('page.sync.map_not_ready_detail'),
-                        eventSeq
-                    );
-                }
                 return;
             }
 
@@ -4617,18 +4558,6 @@
                 : computeTargetLeafletZoom(ctx.map, data);
 
             if (hasWorld) {
-                const mapName = data.map_name ? ` (${data.map_name})` : '';
-                if (markAfterSync) {
-                    setLog(
-                        tr('page.sync.panning_to', {
-                            map: mapName,
-                            lat: targetLat.toFixed(1),
-                            lng: targetLng.toFixed(1)
-                        }),
-                        '#38bdf8'
-                    );
-                }
-
                 // Auto switch region/area on Map 2 (commits areaInfo for both Surface & Caves so sidebar & markers match)
                 const areaSwitchRes = (!data.map_id || parseInt(data.map_id) === 2)
                     ? ensureAreaSwitch(ctx, data.area_id, data.area_name, Boolean(data.is_underground && autoSwitchLayerEnabled))
@@ -4705,230 +4634,22 @@
                 }
             }
 
-            // Auto-sync on Map (M) only updates position/marker/layer — never opens popups or clicks "Ghim"
-            if (!markAfterSync) {
-                closeOpenPopup();
-                if (hasWorld && data.source !== 'manual') {
-                    const floorDesc = data.is_underground
-                        ? ` [${data.hoyolab_floor_name || data.floor_short || data.floor_name || tr('page.layer.layered_label')}]`
-                        : ` [${tr('page.layer.surface_label')}]`;
-                    setLog(tr('page.sync.synced_pos', { floor: floorDesc }), '#22c55e');
-                    const floorLabel = data.is_underground
-                        ? (data.hoyolab_floor_name || data.floor_short || data.floor_name || tr('page.layer.layered_label'))
-                        : (data.map_name || tr('page.layer.surface_label'));
-                    const coordsDetail = (data.area_name ? `${data.area_name} • ` : '') + `(${targetLat.toFixed(0)}, ${targetLng.toFixed(0)})`;
-                    sendActionFeedback('SYNC_POSITION_ONLY', 'synced', floorLabel, coordsDetail, eventSeq);
-                }
-                return;
+            // Map (M) sync updates position/marker/layer only — never opens popups or auto-clicks "Mark"
+            closeOpenPopup();
+            if (hasWorld && data.source !== 'manual') {
+                const floorDesc = data.is_underground
+                    ? ` [${data.hoyolab_floor_name || data.floor_short || data.floor_name || tr('page.layer.layered_label')}]`
+                    : ` [${tr('page.layer.surface_label')}]`;
+                setLog(tr('page.sync.synced_pos', { floor: floorDesc }), '#22c55e');
+                const floorLabel = data.is_underground
+                    ? (data.hoyolab_floor_name || data.floor_short || data.floor_name || tr('page.layer.layered_label'))
+                    : (data.map_name || tr('page.layer.surface_label'));
+                const coordsDetail = (data.area_name ? `${data.area_name} • ` : '') + `(${targetLat.toFixed(0)}, ${targetLng.toFixed(0)})`;
+                sendActionFeedback('SYNC_POSITION_ONLY', 'synced', floorLabel, coordsDetail, eventSeq);
             }
-
-            // Step 2 (manual hotkey SYNC_AND_MARK): Wait for map animation to settle before querying collectibles
-            const waitTime = hasWorld ? ((document.hidden) ? 140 : 650) : 50;
-            setTimeout(() => {
-                let closest = null;
-                let minDistance = Infinity;
-
-                if (hasWorld) {
-                    const radius = 60;
-                    const indivMarkers = _collectIndividualMarkers(ctx);
-                    for (let i = 0; i < indivMarkers.length; i++) {
-                        const m = indivMarkers[i];
-                        if (!m || _isNavLandmarkPin(null, m)) continue;
-                        const latlng = (typeof m.getLatLng === 'function') ? m.getLatLng() : null;
-                        if (!latlng || typeof latlng.lat !== 'number' || typeof latlng.lng !== 'number') continue;
-                        const d = Math.hypot(latlng.lat - targetLat, latlng.lng - targetLng);
-                        if (d < minDistance && d <= radius) {
-                            minDistance = d;
-                            const pt = (ctx.map && typeof ctx.map.latLngToContainerPoint === 'function') ? ctx.map.latLngToContainerPoint(latlng) : null;
-                            closest = { marker: m, latlng, point: pt, rawItem: null };
-                        }
-                    }
-
-                    const tree = ctx.ciLayer && ctx.ciLayer._latlngMarkers;
-                    if (!closest && tree && typeof tree.search === 'function') {
-                        // Leaflet RBush tree stores minX/maxX as Lng, minY/maxY as Lat
-                        const treeHits = tree.search({
-                            minX: targetLng - radius,
-                            minY: targetLat - radius,
-                            maxX: targetLng + radius,
-                            maxY: targetLat + radius
-                        });
-                        function isNavLandmark(it, markerObj) {
-                            if (!it && !markerObj) return false;
-                            const name = ((it && it.name) || (it && it.rawItem && it.rawItem.name) || (markerObj && markerObj.options && markerObj.options.title) || '').toLowerCase();
-                            if (name.includes('dịch chuyển') || name.includes('dich chuyen') || name.includes('teleport') || name.includes('thần tượng') || name.includes('than tuong') || name.includes('statue')) return true;
-                            const lid = (it && (it.label_id || (it.rawItem && it.rawItem.label_id))) || (markerObj && markerObj.label_id);
-                            if (lid === 2 || lid === 3 || lid === 154) return true;
-                            return false;
-                        }
-
-                        for (const item of treeHits) {
-                            const m = item.data || item;
-                            if (isNavLandmark(item, m)) continue;
-                            const latlng = (m && typeof m.getLatLng === 'function') ? m.getLatLng() : { lat: (item.minY + item.maxY) / 2, lng: (item.minX + item.maxX) / 2 };
-                            const d = Math.hypot(latlng.lat - targetLat, latlng.lng - targetLng);
-                            if (d < minDistance) {
-                                minDistance = d;
-                                const pt = (ctx.map && typeof ctx.map.latLngToContainerPoint === 'function') ? ctx.map.latLngToContainerPoint(latlng) : { x: (item.minX + item.maxX) / 2, y: (item.minY + item.maxY) / 2 };
-                                closest = { marker: m, latlng, point: pt, rawItem: item };
-                            }
-                        }
-                    }
-
-                    // Direct fast bounding-box fallback on markerList
-                    if (!closest && Array.isArray(ctx.markerList) && ctx.markerList.length > 0) {
-                        for (let i = 0; i < ctx.markerList.length; i++) {
-                            const item = ctx.markerList[i];
-                            const m = item.marker;
-                            const name = (item.name || (m && m.options && m.options.title) || '').toLowerCase();
-                            const lid = item.label_id || item.labelId;
-                            if (lid === 2 || lid === 3 || lid === 154 || name.includes('dịch chuyển') || name.includes('teleport') || name.includes('thần tượng')) continue;
-
-                            const y = (item.y_pos !== undefined) ? item.y_pos : (item.marker && item.marker.getLatLng ? item.marker.getLatLng().lat : null);
-                            const x = (item.x_pos !== undefined) ? item.x_pos : (item.marker && item.marker.getLatLng ? item.marker.getLatLng().lng : null);
-                            if (y === null || x === null) continue;
-                            const dy = y - targetLat;
-                            if (dy > radius || dy < -radius) continue;
-                            const dx = x - targetLng;
-                            if (dx > radius || dx < -radius) continue;
-                            const d = Math.hypot(dx, dy);
-                            if (d < minDistance) {
-                                minDistance = d;
-                                const latlng = { lat: y, lng: x };
-                                const pt = (ctx.map && typeof ctx.map.latLngToContainerPoint === 'function') ? ctx.map.latLngToContainerPoint(latlng) : null;
-                                closest = { marker: item.marker, latlng, point: pt, rawItem: item };
-                            }
-                        }
-                    }
-
-                    // Proximity check: Only open popup if player is close (< 60m)
-                    if (!closest || minDistance > radius) {
-                        closeOpenPopup();
-                        setLog(tr('page.sync.no_nearby_toast'), '#22c55e');
-                        sendActionFeedback('SYNC_AND_MARK', 'no_nearby', tr('page.sync.no_nearby_title'), '', eventSeq);
-                        return;
-                    }
-
-                    setLog(tr('page.sync.nearest_opening', { dist: minDistance.toFixed(1) }), '#10b981');
-                } else {
-                    // Screen center fallback
-                    const markers = getAllMarkers(ctx);
-                    if (markers.length === 0) {
-                        setLog(tr('page.sync.no_markers'), '#ef4444');
-                        sendActionFeedback(
-                            'SYNC_AND_MARK',
-                            'no_nearby',
-                            tr('page.sync.low_landmarks_title'),
-                            tr('page.sync.low_landmarks_detail'),
-                            eventSeq
-                        );
-                        return;
-                    }
-                    const mapEl = document.querySelector('.leaflet-container') || document.body;
-                    const rect = mapEl.getBoundingClientRect();
-                    const centerX = rect.left + rect.width / 2;
-                    const centerY = rect.top + rect.height / 2;
-                    for (const m of markers) {
-                        const dist = Math.hypot(m.point.x - centerX, m.point.y - centerY);
-                        if (dist < minDistance) {
-                            minDistance = dist;
-                            closest = m;
-                        }
-                    }
-                }
-
-                if (!closest) {
-                    setLog(tr('page.sync.no_match'), '#ef4444');
-                    sendActionFeedback(
-                        'SYNC_AND_MARK',
-                        'no_nearby',
-                        tr('page.sync.low_landmarks_title'),
-                        tr('page.sync.low_landmarks_detail'),
-                        eventSeq
-                    );
-                    return;
-                }
-
-                // Open Marker Popup
-                if (closest.marker) {
-                    if (typeof closest.marker.openPopup === 'function') closest.marker.openPopup();
-                    if (typeof closest.marker.fire === 'function') closest.marker.fire('click');
-                }
-                if (ctx.ciLayer && typeof ctx.ciLayer._executeListeners === 'function') {
-                    ctx.ciLayer._executeListeners({ type: 'click', containerPoint: closest.point });
-                }
-                if (closest.domElement) {
-                    closest.domElement.click();
-                }
-
-                // Wait for popup and click "Ghim" (wall-clock deadline immune to hidden-tab timer throttling)
-                let layerActivated = false;
-                let resolved = false;
-                const deadline = Date.now() + 2400;
-                let checkInterval = null;
-
-                const pollPopupTick = () => {
-                    if (resolved) {
-                        if (checkInterval) clearInterval(checkInterval);
-                        return;
-                    }
-
-                    // If underground exploration button is inside popup, only click if elevator is not already open
-                    if (autoSwitchLayerEnabled && data.is_underground && !layerActivated) {
-                        const elevator = document.querySelector('#underground-elevator, .underground-elevator');
-                        const isElevatorOpen = !!elevator && elevator.offsetWidth > 0;
-                        if (!isElevatorOpen) {
-                            const layerBtn = findLayerButton();
-                            if (layerBtn) {
-                                layerActivated = true;
-                                setLog(tr('page.layer.activating'), '#38bdf8');
-                                layerBtn.click();
-                                ensureFloorSwitch(data.active_floor_idx, data.total_floors, data.floor_name);
-                            }
-                        } else {
-                            layerActivated = true;
-                            ensureFloorSwitch(data.active_floor_idx, data.total_floors, data.floor_name);
-                        }
-                    }
-
-                    const ghimBtn = findGhimButton();
-                    if (ghimBtn) {
-                        resolved = true;
-                        if (checkInterval) clearInterval(checkInterval);
-                        clickGhimAndNotify(ghimBtn, eventSeq, hasWorld ? minDistance : null, ctx, closest && closest.marker);
-                        return;
-                    }
-
-                    const alreadyMarked = findAlreadyMarkedButton();
-                    if (alreadyMarked) {
-                        resolved = true;
-                        if (checkInterval) clearInterval(checkInterval);
-                        const itemTitle = getPopupTitle();
-                        if (!nativeFeedbackActive) playBeep('pin_mark');
-                        setLog(tr('page.sync.already_marked_toast'), '#fbbf24');
-                        sendActionFeedback('SYNC_AND_MARK', 'already_marked', tr('page.sync.already_marked_title'), itemTitle, eventSeq);
-                        return;
-                    }
-
-                    if (Date.now() >= deadline) {
-                        resolved = true;
-                        if (checkInterval) clearInterval(checkInterval);
-                        setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
-                        sendActionFeedback('SYNC_AND_MARK', 'no_nearby', tr('page.sync.no_mark_btn'), '', eventSeq);
-                    }
-                };
-
-                checkInterval = setInterval(pollPopupTick, 100);
-                setTimeout(pollPopupTick, 30);
-
-            }, waitTime);
-
         } catch (err) {
             console.error('[Genshin Helper Fatal Error]', err);
             setLog(tr('page.sync.error_toast', { error: err.message }), '#ef4444');
-            if (markAfterSync) {
-                sendActionFeedback('SYNC_AND_MARK', 'error', tr('page.sync.error_title'), err.message || '', eventSeq);
-            }
         }
     }
 
@@ -6080,6 +5801,7 @@
         const lang = window.GHI18n && typeof window.GHI18n.getLang === 'function' ? window.GHI18n.getLang() : 'en';
         if (lang === 'vi') return 'vi-vn';
         if (lang === 'ja') return 'ja-jp';
+        if (lang === 'ru') return 'ru-ru';
         return 'en-us';
     }
 
@@ -6549,49 +6271,6 @@
             }
         }
         return itemTitle;
-    }
-
-    function clickGhimAndNotify(btn, seq = 0, distM = null, ctx = null, marker = null) {
-        const itemTitle = getPopupTitle();
-        btn.click();
-        if (!nativeFeedbackActive) playBeep('pin_mark');
-        setLog(tr('page.sync.marked_toast', { title: itemTitle }), '#22c55e');
-        const distStr = (typeof distM === 'number' && isFinite(distM))
-            ? tr('page.sync.marked_dist', { dist: distM.toFixed(1) })
-            : '';
-        sendActionFeedback('SYNC_AND_MARK', 'marked', tr('page.sync.marked_title', { title: itemTitle }), distStr, seq);
-        _waitUntil(() => Boolean(findAlreadyMarkedButton()) || Boolean(marker && marker.marked), 3000)
-            .then((ok) => {
-                const curCtx = ctx || findMapContext();
-                const targetMarker = marker || (curCtx && curCtx.ciLayer && curCtx.ciLayer.contextMenuMarker) || null;
-                if (ok && targetMarker) {
-                    _syncMarkerVisualState(curCtx, targetMarker, true, targetMarker.marked || true, true);
-                }
-                _reconcileMarkedVisuals(curCtx, { skipSelectedPopup: false, forceRedraw: true });
-                for (const delayMs of [150, 700]) {
-                    setTimeout(() => {
-                        const latestCtx = findMapContext();
-                        if (targetMarker) {
-                            _syncMarkerVisualState(latestCtx, targetMarker, true, targetMarker.marked || true, true);
-                        }
-                        _reconcileMarkedVisuals(latestCtx, { skipSelectedPopup: false, forceRedraw: delayMs === 150 });
-                    }, delayMs);
-                }
-                const mid = (playerLastState && playerLastState.map_id) || getCurrentWebMapId();
-                return _refreshMarkedPinIds(mid, true).finally(() => {
-                    pushLanPinsSnapshot(findMapContext() || ctx, mid, true);
-                    if (playerLastState && typeof playerLastState.lat === 'number' && typeof playerLastState.lng === 'number') {
-                        pushNearbyPinsToServer(
-                            playerLastState.lat,
-                            playerLastState.lng,
-                            mid,
-                            playerLastState.floor_id !== undefined ? playerLastState.floor_id : (playerLastState.floor_short || null),
-                            { force: true }
-                        );
-                    }
-                });
-            })
-            .catch(() => {});
     }
 
     function playBeep(cueKey = null) {

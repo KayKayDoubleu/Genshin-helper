@@ -35,7 +35,9 @@
         "statue of the seven",
         "statue of seven",
         "thất thiên thần tượng",
-        "七天神像"
+        "七天神像",
+        "статуя семи архонтов",
+        "статуи семи архонтов"
       ]
     },
     "teleport_waypoint": {
@@ -61,7 +63,9 @@
         "waypoint",
         "điểm dịch chuyển",
         "传送锚点",
-        "ワープポイント"
+        "ワープポイント",
+        "точка телепортации",
+        "телепорт"
       ]
     },
     "domain": {
@@ -83,7 +87,8 @@
       "name_aliases": [
         "domain",
         "bí cảnh",
-        "秘境"
+        "秘境",
+        "подземелье"
       ]
     },
     "shrine_of_depths": {
@@ -135,7 +140,16 @@
         "フォンテーヌの地霊壇",
         "ナタ地霊壇",
         "辺境の地霊壇",
-        "スネージナヤの地霊壇"
+        "スネージナヤの地霊壇",
+        "усыпальница глубин",
+        "усыпальница глубин мондштадта",
+        "усыпальница глубин ли юэ",
+        "усыпальница глубин инадзумы",
+        "усыпальница глубин сумеру",
+        "усыпальница глубин фонтейна",
+        "усыпальница глубин натлана",
+        "усыпальница глубин нод-края",
+        "усыпальница глубин снежной"
       ]
     },
     "seelie": {
@@ -164,7 +178,9 @@
         "仙灵",
         "温暖仙灵",
         "仙霊",
-        "温暖仙霊"
+        "温暖仙霊",
+        "фея",
+        "тепловая фея"
       ]
     },
     "electro_seelie": {
@@ -179,7 +195,9 @@
         "electro seelie",
         "lôi linh",
         "雷灵",
-        "雷霊"
+        "雷霊",
+        "электро фея",
+        "электро-фея"
       ]
     },
     "time_trial_challenge": {
@@ -205,7 +223,8 @@
         "khiêu chiến hạn giờ",
         "限时挑战",
         "時間制限挑戦",
-        "戦士の挑戦"
+        "戦士の挑戦",
+        "испытание на время"
       ]
     },
     "common_chest": {
@@ -230,7 +249,8 @@
         "rương thường",
         "普通的宝箱",
         "普通宝箱",
-        "普通の宝箱"
+        "普通の宝箱",
+        "обычный сундук"
       ]
     },
     "exquisite_chest": {
@@ -255,7 +275,8 @@
         "rương tinh xảo",
         "精致的宝箱",
         "精致宝箱",
-        "精巧な宝箱"
+        "精巧な宝箱",
+        "богатый сундук"
       ]
     },
     "precious_chest": {
@@ -281,7 +302,8 @@
         "rương quý hiếm",
         "珍贵的宝箱",
         "珍贵宝箱",
-        "貴重な宝箱"
+        "貴重な宝箱",
+        "драгоценный сундук"
       ]
     },
     "luxurious_chest": {
@@ -307,7 +329,8 @@
         "rương hoa lệ",
         "华丽的宝箱",
         "华丽宝箱",
-        "豪華な宝箱"
+        "豪華な宝箱",
+        "роскошный сундук"
       ]
     },
     "remarkable_chest": {
@@ -329,7 +352,8 @@
         "remarkable chest",
         "rương kỳ dị",
         "奇馈宝箱",
-        "珍奇な宝箱"
+        "珍奇な宝箱",
+        "удивительный сундук"
       ]
     },
     "anemoculus": {
@@ -340,7 +364,7 @@
       "appsample_code": "o5",
       "kongying_names": ["散失的风神瞳", "风神瞳", "Anemoculus", "Phong Thần Đồng"],
       "genshinmap_keys": ["Anemoculus", "MondstadtAnemoculus"],
-      "name_aliases": ["anemoculus", "phong thần đồng", "散失的风神瞳", "风神瞳", "風神の瞳", "失われた風神の瞳"]
+      "name_aliases": ["anemoculus", "phong thần đồng", "散失的风神瞳", "风神瞳", "風神の瞳", "失われた風神の瞳", "анемокул", "потерянный анемокул"]
     },
     "geoculus": {
       "group": "oculus",
@@ -350,7 +374,7 @@
       "appsample_code": "o6",
       "kongying_names": ["散失的岩神瞳", "岩神瞳", "Geoculus", "Nham Thần Đồng"],
       "genshinmap_keys": ["Geoculus", "LiyueGeoculus"],
-      "name_aliases": ["geoculus", "nham thần đồng", "散失的岩神瞳", "岩神瞳", "岩神の瞳", "失われた岩神の瞳"]
+      "name_aliases": ["geoculus", "nham thần đồng", "散失的岩神瞳", "岩神瞳", "岩神の瞳", "失われた岩神の瞳", "геокул", "потерянный геокул"]
     },
     "crimson_agate": {
       "group": "oculus",
@@ -360,7 +384,7 @@
       "appsample_code": "o141",
       "kongying_names": ["绯红玉髓", "Crimson Agate", "Mã Não Đỏ Thẫm"],
       "genshinmap_keys": ["CrimsonAgate", "DragonspineCrimsonAgate"],
-      "name_aliases": ["crimson agate", "mã não đỏ thẫm", "绯红玉髓", "緋紅玉髄"]
+      "name_aliases": ["crimson agate", "mã não đỏ thẫm", "绯红玉髓", "緋紅玉髄", "багровый агат"]
     },
     "electroculus": {
       "group": "oculus",
@@ -370,7 +394,7 @@
       "appsample_code": "o194",
       "kongying_names": ["散失的雷神瞳", "雷神瞳", "Electroculus", "Lôi Thần Đồng"],
       "genshinmap_keys": ["Electroculus", "InazumaElectroculus"],
-      "name_aliases": ["electroculus", "lôi thần đồng", "散失的雷神瞳", "雷神瞳", "雷神の瞳", "失われた雷神の瞳"]
+      "name_aliases": ["electroculus", "lôi thần đồng", "散失的雷神瞳", "雷神瞳", "雷神の瞳", "失われた雷神の瞳", "электрокул", "потерянный электрокул"]
     },
     "lumenspar": {
       "group": "oculus",
@@ -380,7 +404,7 @@
       "appsample_code": "o357",
       "kongying_names": ["流明晶石", "Lumenspar", "Lưu Minh Tinh Thạch"],
       "genshinmap_keys": ["Lumenspar", "ChasmLumenspar"],
-      "name_aliases": ["lumenspar", "lumenstone", "lưu minh tinh thạch", "流明晶石"]
+      "name_aliases": ["lumenspar", "lumenstone", "lưu minh tinh thạch", "流明晶石", "светоносный кристалл"]
     },
     "dendroculus": {
       "group": "oculus",
@@ -390,7 +414,7 @@
       "appsample_code": "o403",
       "kongying_names": ["散失的草神瞳", "草神瞳", "Dendroculus", "Thảo Thần Đồng"],
       "genshinmap_keys": ["Dendroculus", "SumeruDendroculus"],
-      "name_aliases": ["dendroculus", "thảo thần đồng", "散失的草神瞳", "草神瞳", "草神の瞳", "失われた草神の瞳"]
+      "name_aliases": ["dendroculus", "thảo thần đồng", "散失的草神瞳", "草神瞳", "草神の瞳", "失われた草神の瞳", "дендрокул", "потерянный дендрокул"]
     },
     "hydroculus": {
       "group": "oculus",
@@ -400,7 +424,7 @@
       "appsample_code": "o508",
       "kongying_names": ["散失的水神瞳", "水神瞳", "Hydroculus", "Thủy Thần Đồng"],
       "genshinmap_keys": ["Hydroculus", "FontaineHydroculus"],
-      "name_aliases": ["hydroculus", "thủy thần đồng", "散失的水神瞳", "水神瞳", "水神の瞳", "失われた水神の瞳"]
+      "name_aliases": ["hydroculus", "thủy thần đồng", "散失的水神瞳", "水神瞳", "水神の瞳", "失われた水神の瞳", "гидрокул", "потерянный гидрокул"]
     },
     "spirit_carp": {
       "group": "oculus",
@@ -410,7 +434,7 @@
       "appsample_code": "o554",
       "kongying_names": ["苍灵鲤", "Spirit Carp", "Thương Linh Lý"],
       "genshinmap_keys": ["SpiritCarp", "ChenyuSpiritCarp"],
-      "name_aliases": ["spirit carp", "thương linh lý", "苍灵鲤", "蒼霊の鯉"]
+      "name_aliases": ["spirit carp", "thương linh lý", "苍灵鲤", "蒼霊の鯉", "духовный карп"]
     },
     "pyroculus": {
       "group": "oculus",
@@ -420,7 +444,7 @@
       "appsample_code": "o626",
       "kongying_names": ["散失的火神瞳", "火神瞳", "Pyroculus", "Hỏa Thần Đồng"],
       "genshinmap_keys": ["Pyroculus", "NatlanPyroculus"],
-      "name_aliases": ["pyroculus", "hỏa thần đồng", "散失的火神瞳", "火神瞳", "炎神の瞳", "失われた炎神の瞳"]
+      "name_aliases": ["pyroculus", "hỏa thần đồng", "散失的火神瞳", "火神瞳", "炎神の瞳", "失われた炎神の瞳", "пирокул", "потерянный пирокул"]
     },
     "lunoculus": {
       "group": "oculus",
@@ -430,7 +454,7 @@
       "appsample_code": "o694",
       "kongying_names": ["散失的月神瞳", "月神瞳", "Lunoculus", "Nguyệt Thần Đồng"],
       "genshinmap_keys": ["Lunoculus", "NodKraiLunoculus"],
-      "name_aliases": ["lunoculus", "nguyệt thần đồng", "散失的月神瞳", "月神瞳", "月神の瞳", "失われた月神の瞳"]
+      "name_aliases": ["lunoculus", "nguyệt thần đồng", "散失的月神瞳", "月神瞳", "月神の瞳", "失われた月神の瞳", "лунокул", "потерянный лунокул"]
     },
     "cryoculus": {
       "group": "oculus",
@@ -440,7 +464,7 @@
       "appsample_code": "o833",
       "kongying_names": ["散失的冰神瞳", "冰神瞳", "Cryoculus", "Băng Thần Đồng"],
       "genshinmap_keys": ["Cryoculus", "SnezhnayaCryoculus"],
-      "name_aliases": ["cryoculus", "băng thần đồng", "散失的冰神瞳", "冰神瞳", "氷神の瞳", "失われた氷神の瞳"]
+      "name_aliases": ["cryoculus", "băng thần đồng", "散失的冰神瞳", "冰神瞳", "氷神の瞳", "失われた氷神の瞳", "криокул", "потерянный криокул"]
     },
     "viewpoint": {
       "group": "collectible",
@@ -450,7 +474,7 @@
       "appsample_code": "o85",
       "kongying_names": ["观景点", "Viewpoint", "Điểm Ngắm Cảnh"],
       "genshinmap_keys": ["Viewpoint"],
-      "name_aliases": ["viewpoint", "điểm ngắm cảnh", "观景点", "展望ポイント"]
+      "name_aliases": ["viewpoint", "điểm ngắm cảnh", "观景点", "展望ポイント", "точка обзора"]
     },
     "radiant_spincrystal": {
       "group": "collectible",
@@ -460,7 +484,7 @@
       "appsample_code": "o356",
       "kongying_names": ["旋曜玉帛", "Radiant Spincrystal", "Ngọc Thạch Rực Rỡ"],
       "genshinmap_keys": ["RadiantSpincrystal"],
-      "name_aliases": ["radiant spincrystal", "spincrystal", "ngọc thạch rực rỡ", "旋曜玉帛"]
+      "name_aliases": ["radiant spincrystal", "spincrystal", "ngọc thạch rực rỡ", "旋曜玉帛", "лучистый кристалл"]
     },
     "monetoo": {
       "group": "puzzle",
@@ -470,7 +494,7 @@
       "appsample_code": "o597",
       "kongying_names": ["幻写灵", "Monetoo", "Huyễn Tả Linh"],
       "genshinmap_keys": ["Monetoo", "NatlanMonetoo"],
-      "name_aliases": ["monetoo", "huyễn tả linh", "幻写灵", "幻写霊"]
+      "name_aliases": ["monetoo", "huyễn tả linh", "幻写灵", "幻写霊", "маниту"]
     }
   }
 }

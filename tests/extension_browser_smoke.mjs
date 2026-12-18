@@ -972,7 +972,7 @@ async function main() {
       });
       const r1 = await sendViaBridge({ kind: 'API_REQUEST', path: '/launch_borderless', method: 'POST', body: { exe_path: 'C:\\\\Windows\\\\System32\\\\notepad.exe', force: true } });
       const r2 = await sendViaBridge({ kind: 'API_REQUEST', path: '/shutdown', method: 'POST', body: {} });
-      const r3 = await sendViaBridge({ kind: 'API_REQUEST', path: '/set_hotkeys', method: 'POST', body: { action: 'sync', hotkey: 'alt+p' } });
+      const r3 = await sendViaBridge({ kind: 'API_REQUEST', path: '/set_hotkeys', method: 'POST', body: { action: 'nav_mark', hotkey: 'alt+p' } });
       const r4 = await sendViaBridge({ kind: 'API_REQUEST', path: '/status?admin=1', method: 'GET' });
       return { r1, r2, r3, r4 };
     })()`);

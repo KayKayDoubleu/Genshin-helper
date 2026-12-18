@@ -183,13 +183,13 @@ def _build_targets() -> tuple[TargetRule, ...]:
         TargetRule(
             "installer/install_extension.html",
             re.compile(
-                r"(Browser Extension Setup \(v|Cài đặt Browser Extension \(v|ブラウザ拡張機能セットアップ \(v|"
-                r"Update Extension \(v|Cập nhật Extension \(v|拡張機能を更新 \(v|"
-                r"Updated to v|Đã cập nhật lên v|更新完了: v|"
-                r"Updated v\{prev\} → v|Đã cập nhật v\{prev\} → v|更新完了: v\{prev\} → v|"
-                r"GenshinHelper-Firefox-v|switch to v|sẽ lên ngay v|すぐに v)(?P<ver>\d+\.\d+\.\d+)()"
+                r"(Browser Extension Setup \(v|Cài đặt Browser Extension \(v|ブラウザ拡張機能セットアップ \(v|Настройка расширения \(v|"
+                r"Update Extension \(v|Cập nhật Extension \(v|拡張機能を更新 \(v|Обновить расширение \(v|"
+                r"Updated to v|Đã cập nhật lên v|更新完了: v|Обновлено до v|"
+                r"Updated v\{prev\} → v|Đã cập nhật v\{prev\} → v|更新完了: v\{prev\} → v|Обновлено v\{prev\} → v|"
+                r"GenshinHelper-Firefox-v|switch to v|sẽ lên ngay v|すぐに v|переключится на v)(?P<ver>\d+\.\d+\.\d+)()"
             ),
-            22,
+            28,
             label="install_extension.html labels",
         ),
         TargetRule(
@@ -233,6 +233,16 @@ def _build_targets() -> tuple[TargetRule, ...]:
             ),
             9,
             label="README.ja.md release references",
+        ),
+        TargetRule(
+            "README.ru.md",
+            re.compile(
+                r'(badge/release-v|alt="Релиз v|alt="Демо Genshin-Helper v|Скачать установщик v|'
+                r"Ключевые возможности \(`v|GenshinHelper-Setup-v|GenshinHelper-Firefox-v|Горячие клавиши по умолчанию \(`v)"
+                r"(?P<ver>\d+\.\d+\.\d+)()"
+            ),
+            9,
+            label="README.ru.md release references",
         ),
         TargetRule(
             ".github/ISSUE_TEMPLATE/01_bug_report_en.yml",

@@ -228,12 +228,22 @@
       markBtn:'✓ 標記する', unmarkBtn:'✕ 標記解除', targetBtn:'🧭 ナビ開始', unlockBtn:'✕ ナビ解除', unlockShort:'✕ 解除', unlockedToast:'ターゲット固定を解除しました',
       guideLoading:'HoYoLAB攻略を読み込み中...', guideEmpty:'このピンの攻略画像やメモがありません。',
       floorAll:'自動', ackOk:'操作を同期しました', ackFail:'操作を完了できませんでした'
+    },
+    ru: {
+      connecting:'Подключение...', live:'LAN Live', offline:'Переподключение...',
+      modeHd:'HD-карта', follow:'Следовать',
+      floor:'Уровень', surface:'Поверхность', target:'Цель', none:'Нет',
+      filter:'Фильтр', allCats:'Все', undo:'Отмена', route:'Маршрут',
+      routeEmpty:'Нет активного маршрута', routeSelected:'Участок выбран', routeReset:'↺ Сброс', routeResetOk:'Маршрут сброшен к участку 1',
+      markBtn:'✓ Метка', unmarkBtn:'✕ Снять', targetBtn:'🧭 Вести', unlockBtn:'✕ Сбросить цель', unlockShort:'✕ Снять', unlockedToast:'Закрепление цели снято',
+      guideLoading:'Загрузка гайда HoYoLAB...', guideEmpty:'Нет фото или заметок сообщества.',
+      floorAll:'Авто', ackOk:'Синхронизировано', ackFail:'Действие не выполнено'
     }
   };
 
-  const LANG_ORDER = ['vi', 'en', 'ja'];
+  const LANG_ORDER = ['vi', 'en', 'ja', 'ru'];
   const navLang = (navigator.language || '').toLowerCase();
-  let lang = navLang.startsWith('vi') ? 'vi' : (navLang.startsWith('ja') ? 'ja' : 'en');
+  let lang = navLang.startsWith('vi') ? 'vi' : (navLang.startsWith('ja') ? 'ja' : (navLang.startsWith('ru') ? 'ru' : 'en'));
   let follow = true;
   let wsStatus = 'connecting';
   let ws = null;

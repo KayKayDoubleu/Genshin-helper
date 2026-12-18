@@ -713,6 +713,7 @@
             <button id="lang-btn-vi" class="lang-pill" type="button">Tiếng Việt</button>
             <button id="lang-btn-en" class="lang-pill" type="button">English</button>
             <button id="lang-btn-ja" class="lang-pill" type="button">日本語</button>
+            <button id="lang-btn-ru" class="lang-pill" type="button">Русский</button>
           </div>
         </div>
         <button id="server-chip" class="status-chip" type="button" title="Click to re-check Desktop Server">
@@ -1022,8 +1023,8 @@
           n2: 'First launch data download: The desktop app automatically downloads public HoYoLAB map metadata (~15 MB) into %LOCALAPPDATA%\\GenshinHelper\\data once (~10–20s).',
           n3: 'Do not move or delete the extension folder — its fixed ID keeps Native Messaging linked so the Power button works anytime.',
           n4: 'Overlay not showing? Verify Borderless Windowed mode, check Alt + X (Mini-HUD toggle) and Alt + ` (Live Radar, default OFF), and ensure the app launched as Administrator.',
-          n5: 'Controller / Gamepad: Xbox (XInput) & PlayStation / Switch (HID) automatically detect controller HUD scaling. Customize button combos in Extension Popup → Tab 3 → Controller.',
-          hotkeyBox: 'Summary: 14 left-hand Alt hotkeys cover marking (Alt+F / Alt+T), targeting & routes (Alt+E / Alt+[ / Alt+]), guides (Alt+H / Alt+N), overlays (Alt+X / Alt+` / Alt+F2 / Alt+F3), window toggle (Alt+Q), M-Map sync (Alt+F11), and Bug Report .zip (Alt+F12).',
+          n5: 'Controller / Gamepad: Xbox (XInput) & PlayStation / Switch (HID) automatically detect controller HUD scaling. Customize button combos in Extension Popup → Tab 4 (Hotkeys) → Controller.',
+          hotkeyBox: 'Summary: 13 left-hand Alt hotkeys cover marking (Alt+F / Alt+T), targeting & routes (Alt+E / Alt+[ / Alt+]), guides (Alt+H / Alt+N), overlays (Alt+X / Alt+` / Alt+F2 / Alt+F3), window toggle (Alt+Q), and Bug Report .zip (Alt+F12). Map position syncs automatically on M.',
           discordBtn: 'Need Help? Join Discord Support',
           supportHead: 'Enjoying Genshin-Helper? Buy the author a coffee!',
           supportBody: '100% free, open-source, and ad-free. Any voluntary support helps keep this project going.',
@@ -1036,7 +1037,7 @@
           encyBody: 'Browse detailed visual chapters with screenshots of the Control Deck, Mini-HUD, Live Radar, M-Map Route Overlay, Underground Layers, Cross-Map 6-Way Sync, Controller Combos, and LAN Companion.',
           btnEncy: 'Open Illustrated Encyclopedia',
           btnRepo: 'View GitHub Repository',
-          guideHotkeysHead: 'Default Left-Hand Alt Hotkeys (14 Shortcuts)',
+          guideHotkeysHead: 'Default Left-Hand Alt Hotkeys (13 Shortcuts)',
           crossmapHead: 'Key Capabilities Beyond Basic Tracking',
           cm1t: 'Cross-Map 6-Way Progress Sync',
           cm1b: 'Open Popup → Tools → Cross-Map Progress Sync to transfer collected pins across HoYoLAB ↔ AppSample ↔ Kongying v3 with live preview, confidence tiers, and 1-click Undo Rollback.',
@@ -1060,7 +1061,6 @@
             ['Alt + F2', 'Cancel active target lock'],
             ['Alt + F3', 'Edit HUD / Radar layout'],
             ['Alt + Q', 'Switch Game ↔ Web Map'],
-            ['Alt + F11', 'Sync M-Map & mark at cursor'],
             ['Alt + F12', '1-click Bug Report .zip']
           ]
         },
@@ -1125,8 +1125,8 @@
           n2: 'Lần chạy đầu tiên: Desktop App tự tải dữ liệu bản đồ công khai của HoYoLAB (~15 MB) về %LOCALAPPDATA%\\GenshinHelper\\data trong khoảng 10–20 giây.',
           n3: 'Không xóa hay di chuyển thư mục extension — ID cố định giúp Native Messaging giữ kết nối cho nút Bật/Tắt Server trong Popup.',
           n4: 'Không thấy HUD / Radar? Kiểm tra game đang ở chế độ Borderless Windowed, thử Alt + X (bật/tắt Mini-HUD) và Alt + ` (bật/tắt Live Radar, mặc định TẮT), và đảm bảo app chạy quyền Administrator.',
-          n5: 'Tay cầm (Controller / Gamepad): Xbox (XInput) & PlayStation / Switch (HID) tự động nhận diện HUD thu gọn của tay cầm. Tùy chỉnh tổ hợp phím tại Extension Popup → Tab 3 → Tay cầm.',
-          hotkeyBox: 'Tóm tắt: 14 phím tắt Alt tay trái mặc định gồm ghim/hoàn tác (Alt+F / Alt+T), mục tiêu & tuyến đường (Alt+E / Alt+[ / Alt+]), hướng dẫn (Alt+H / Alt+N), lớp phủ (Alt+X / Alt+` / Alt+F2 / Alt+F3), đảo cửa sổ (Alt+Q), Sync Map M (Alt+F11) và Báo lỗi .zip (Alt+F12).',
+          n5: 'Tay cầm (Controller / Gamepad): Xbox (XInput) & PlayStation / Switch (HID) tự động nhận diện HUD thu gọn của tay cầm. Tùy chỉnh tổ hợp phím tại Extension Popup → Tab 4 (Phím tắt) → Tay cầm.',
+          hotkeyBox: 'Tóm tắt: 13 phím tắt Alt tay trái mặc định gồm ghim/hoàn tác (Alt+F / Alt+T), mục tiêu & tuyến đường (Alt+E / Alt+[ / Alt+]), hướng dẫn (Alt+H / Alt+N), lớp phủ (Alt+X / Alt+` / Alt+F2 / Alt+F3), đảo cửa sổ (Alt+Q) và Báo lỗi .zip (Alt+F12). Mở Map (M) tự đồng bộ vị trí.',
           discordBtn: 'Cần hỗ trợ? Tham gia Discord',
           supportHead: 'Công cụ giúp ích cho bạn? Mời tác giả một ly cà phê!',
           supportBody: 'Hoàn toàn miễn phí, mã nguồn mở và không quảng cáo. Mọi sự ủng hộ tự nguyện đều là động lực để mình tiếp tục duy trì dự án.',
@@ -1139,7 +1139,7 @@
           encyBody: 'Xem hướng dẫn đầy đủ từng bước kèm ảnh chụp giao diện Control Deck, Mini-HUD, Live Radar, M-Map Route Overlay, Tầng Ngầm, Đồng Bộ 6 Chiều, Tay Cầm và LAN Companion.',
           btnEncy: 'Mở Bách Khoa Toàn Thư',
           btnRepo: 'Xem GitHub Repository',
-          guideHotkeysHead: 'Bảng 14 Phím Tắt Alt Tay Trái Mặc Định',
+          guideHotkeysHead: 'Bảng 13 Phím Tắt Alt Tay Trái Mặc Định',
           crossmapHead: 'Tính năng nâng cao ngoài đồng bộ cơ bản',
           cm1t: 'Đồng bộ tiến độ 6 chiều (Cross-Map Sync)',
           cm1b: 'Mở Popup → Công cụ → Đồng bộ tiến độ đa bản đồ để chuyển ghim đã nhặt giữa HoYoLAB ↔ AppSample ↔ Kongying v3 kèm xem trước, phân tầng độ tin cậy và Hoàn tác 1-click.',
@@ -1163,7 +1163,6 @@
             ['Alt + F2', 'Hủy khóa mục tiêu'],
             ['Alt + F3', 'Chỉnh vị trí HUD / Radar'],
             ['Alt + Q', 'Đảo cửa sổ Game ↔ Web Map'],
-            ['Alt + F11', 'Sync Map M & ghim tại tâm'],
             ['Alt + F12', 'Gói Báo lỗi .zip 1-click']
           ]
         },
@@ -1228,8 +1227,8 @@
           n2: '初回起動データ取得: デスクトップアプリが初回起動時に公開 HoYoLAB マップメタデータ (~15 MB) を %LOCALAPPDATA%\\GenshinHelper\\data へ1回だけ自動保存します (10〜20秒)。',
           n3: 'extension フォルダの移動・削除はお控えください — 固定拡張IDで Native Messaging 電源連携が維持されています。',
           n4: 'オーバーレイが出ない場合: 原神がボーダレスか、Alt + X (ミニHUD) や Alt + ` (ライブレーダー、既定OFF) が隠れていないか、アプリが管理者として実行されているかご確認ください。',
-          n5: 'コントローラー / ゲームパッド: Xbox (XInput) と PlayStation / Switch (HID) 接続時は縮小ミニマップUIを自動認識します。ポップアップ → Tab 3 でボタン割当も可能です。',
-          hotkeyBox: 'まとめ: 左手Alt中心の14種ホットキーで標記 (Alt+F / T)、固定＆ルート (Alt+E / [ / ])、ガイド (Alt+H / N)、HUD・レーダー (Alt+X / ` / F2 / F3)、画面切替 (Alt+Q)、M同期 (Alt+F11)、診断.zip (Alt+F12) を操作できます。',
+          n5: 'コントローラー / ゲームパッド: Xbox (XInput) と PlayStation / Switch (HID) 接続時は縮小ミニマップUIを自動認識します。ポップアップ → Tab 4 (ホットキー) でボタン割当も可能です。',
+          hotkeyBox: 'まとめ: 左手Alt中心の13種ホットキーで標記 (Alt+F / T)、固定＆ルート (Alt+E / [ / ])、ガイド (Alt+H / N)、HUD・レーダー (Alt+X / ` / F2 / F3)、画面切替 (Alt+Q)、診断.zip (Alt+F12) を操作できます。マップ(M)を開くと位置を自動同期します。',
           discordBtn: 'お困りですか？ Discord サポートへ',
           supportHead: 'Genshin-Helper が役立ちましたら開発をご支援ください！',
           supportBody: '100%無料・オープンソース・広告なし。任意のコーヒー1杯分のご支援が更新の励みになります。',
@@ -1242,7 +1241,7 @@
           encyBody: 'コントロール画面・ミニHUD・ライブレーダー・Mマップルート重畳・地下階層判定・6方向マップ同期・コントローラー・LANコンパニオンを図解と動画で確認できます。',
           btnEncy: '図解ガイドブックを開く',
           btnRepo: 'GitHub リポジトリを見る',
-          guideHotkeysHead: '既定の左手 Alt ホットキー (14種)',
+          guideHotkeysHead: '既定の左手 Alt ホットキー (13種)',
           crossmapHead: '位置同期以外の便利機能',
           cm1t: '6方向マップ間進捗同期 (Cross-Map Sync)',
           cm1b: 'ポップアップ → ツール →「マップ間進捗同期」で HoYoLAB ↔ AppSample ↔ Kongying v3 間の標記を一括移行できます (事前照合＆1クリック元に戻す対応)。',
@@ -1266,8 +1265,109 @@
             ['Alt + F2', 'ターゲット固定を解除'],
             ['Alt + F3', 'HUD・レーダー配置編集'],
             ['Alt + Q', '原神 ↔ Webマップ切替'],
-            ['Alt + F11', 'Map(M)同期＆最寄り標記'],
             ['Alt + F12', '1クリック診断 .zip 作成']
+          ]
+        },
+        ru: {
+          title: 'Genshin Helper — Настройка расширения (v5.10.3)',
+          sub: 'Разовая настройка • HoYoLAB, AppSample и Kongying Tavern',
+          chipTitle: 'Нажмите для повторной проверки приложения',
+          checking: 'Проверка приложения...',
+          running: 'Приложение: Работает',
+          offline: 'Приложение: Не запущено (или идёт загрузка карт)',
+          topSupport: 'Поддержка',
+          tabSetup: '1. Установка расширения',
+          tabGuide: '2. Краткий гид и Энциклопедия',
+          modeFresh: 'Первая установка',
+          modeUpdate: 'Обновить расширение (v5.10.3)',
+          browserChromium: 'Chrome / Edge / Brave',
+          browserFirefox: 'Firefox (140+)',
+          readyCallout: 'Приложение установлено, и расширение уже лежит в папке ниже — больше ничего скачивать не нужно!',
+          pathHead: 'Путь к папке расширения на этом ПК',
+          pathHeadFf: 'Путь к папке расширения (нужно только для временной dev-загрузки)',
+          copyPath: 'Копировать путь',
+          quickUrlHead: 'Быстрые ссылки — откройте страницу расширений браузера для перезагрузки Genshin Helper:',
+          stepsHead: 'Установка расширения в Chrome / Edge / Brave (~20 секунд)',
+          s1t: '1. Откройте страницу расширений',
+          s1b: 'Нажмите кнопку копирования выше (chrome://extensions, edge://extensions или brave://extensions), вставьте в адресную строку и нажмите Enter.',
+          s2t: '2. Включите режим разработчика',
+          s2b: 'Включите переключатель «Режим разработчика» в правом верхнем углу (Chrome/Brave) или в левой панели (Edge).',
+          s3t: '3. Загрузите распакованное расширение',
+          s3b: 'Нажмите «Загрузить распакованное расширение», вставьте скопированный путь, нажмите Enter и выберите «Выбор папки».',
+          s3warn: 'Важно: выберите саму папку «extension» — НЕ выбирайте отдельный файл (например, manifest.json) и НЕ выбирайте родительскую папку «Genshin Helper».',
+          updateBadge: 'ОБНОВЛЕНИЕ ЗАВЕРШЕНО',
+          updateHead: 'Обновлено до v5.10.3 — Перезагрузите расширение за 5 секунд',
+          updateHeadFrom: 'Обновлено v{prev} → v5.10.3 — Перезагрузите расширение за 5 секунд',
+          updateLead: 'Новые файлы расширения уже обновлены в папке установки. Удалять или переустанавливать вручную НЕ нужно — клавиши и настройки сохранены. (С версии v5.6.0+ расширение перезагружается само; при переустановке нажмите ↻ один раз ниже.)',
+          u1t: '1. Откройте страницу расширений',
+          u1b: 'Нажмите одну из кнопок выше (chrome://extensions, edge://extensions или brave://extensions), вставьте в адресную строку и нажмите Enter.',
+          u2t: '2. Нажмите Обновить (↻) или перезапустите браузер',
+          u2b: 'Найдите карточку Genshin Helper и нажмите круглую стрелку (↻), либо перезапустите браузер — расширение сразу переключится на v5.10.3.',
+          updateFootPrefix: 'Никогда не устанавливали расширение в этот браузер? ',
+          updateFootBtn: 'Перейти к инструкции первой установки',
+          ffHead: 'Настройка Firefox (подписанный .xpi или временная загрузка)',
+          ffLead: 'Native Messaging для Firefox (com.genshinhelper.host) уже зарегистрирован установщиком, поэтому кнопка питания в окне расширения работает сразу.',
+          ffReleasesBtn: 'Скачать подписанный .xpi (Releases)',
+          ff1t: '1. Постоянная установка / обновление (.xpi — Firefox 140+)',
+          ff1b: 'Скачайте GenshinHelper-Firefox-v5.10.3.xpi с GitHub Releases и перетащите в окно Firefox (или about:addons → шестерёнка → Установить дополнение из файла...).',
+          ff2t: '2. Временная dev-загрузка (about:debugging)',
+          ff2b: 'Для загрузки прямо с диска без .xpi откройте about:debugging#/runtime/this-firefox → Этот Firefox → Загрузить временное дополнение... и выберите manifest.json в папке расширения.',
+          mapsHead: 'Откройте любую поддерживаемую интерактивную карту',
+          openMap: 'Интерактивная карта HoYoLAB',
+          openAppsample: 'Карта AppSample',
+          openKongying: 'Kongying Tavern v3',
+          mapsNote: 'Нужно перенести отметки между картами? Откройте окно расширения → Утилиты → Межкарточная синхронизация (6 направлений HoYoLAB ↔ AppSample ↔ Kongying с откатом в 1 клик).',
+          playHead: 'Быстрый старт (30 секунд)',
+          p1t: '1. Закрепите значок и проверьте зелёный статус',
+          p1b: 'Нажмите на значок пазла (🧩) на панели браузера и закрепите Genshin Helper. Откройте любую карту из списка (нажмите F5, если уже открыта) и убедитесь, что индикатор зелёный (ВКЛ).',
+          p2t: '2. Режим «В окне без рамки» в игре',
+          p2b: 'В Genshin Impact → Настройки → Графика → Режим экрана → В окне без рамки (или нажмите «Запуск без рамок» в окне расширения). Эксклюзивный полноэкранный режим блокирует оверлеи Windows.',
+          p3t: '3. Нажмите M один раз для синхронизации',
+          p3b: 'Откройте карту (M) на ~1 секунду до мягкого сигнала и сдвига стрелки на веб-карте. Закройте карту (M) и исследуйте мир! (Совет: Shift + ПКМ на веб-карте задаёт позицию вручную / фиксирует этаж пещеры.)',
+          notesHead: 'Советы, клавиши и решение проблем',
+          n1: 'Нет отдельного окна: GenshinHelper.exe тихо работает в трее Windows (^ возле часов). Управляйте паузой, радаром и мини-HUD через окно расширения или открывайте эту памятку через Пуск → Genshin Helper.',
+          n2: 'Первый запуск: приложение один раз автоматически загрузит публичные метаданные карт HoYoLAB (~15 МБ) в %LOCALAPPDATA%\\GenshinHelper\\data (~10–20с).',
+          n3: 'Не перемещайте и не удаляйте папку extension — её фиксированный ID связывает кнопку питания браузера с приложением.',
+          n4: 'Не видно оверлея? Проверьте режим «Без рамок», нажатия Alt + X (мини-HUD) и Alt + ` (радар, по умолчанию выкл.), а также права администратора, если игра запущена от Admin.',
+          n5: 'Геймпад: Xbox (XInput) и PlayStation / Switch (HID) автоматически определяются с отступами интерфейса. Настройте комбинации во вкладке «Клавиши» → «Геймпад».',
+          hotkeyBox: 'Итог: 13 леворучных комбинаций Alt охватывают отметку (Alt+F / Alt+T), выбор целей и маршруты (Alt+E / Alt+[ / Alt+]), подсказки (Alt+H / Alt+N), оверлеи (Alt+X / Alt+` / Alt+F2 / Alt+F3), смену окон (Alt+Q) и баг-репорт .zip (Alt+F12). Позиция карты синхронизируется по M автоматически.',
+          discordBtn: 'Нужна помощь? Сервер Discord',
+          supportHead: 'Помог Genshin-Helper? Угостите автора кофе!',
+          supportBody: 'Полностью бесплатно, открытый исходный код и без рекламы. Любая добровольная поддержка помогает развитию проекта.',
+          kofiBtn: 'Поддержать на Ko-fi',
+          sponsorNote: 'GitHub Sponsors (@tuanminh26596): На рассмотрении',
+          momoDesc: 'Сканируйте через MoMo или банковское приложение Вьетнама',
+          btnSwitchGuideInline: 'Краткий гид и клавиши →',
+          encyKicker: 'ПОЛНАЯ ИЛЛЮСТРИРОВАННАЯ ИНСТРУКЦИЯ',
+          encyHead: 'Открыть Иллюстрированную Энциклопедию (GitHub Pages)',
+          encyBody: 'Подробные разделы со скриншотами и видео: панель управления, мини-HUD, радар-карта, оверлей карты M, подземные слои, межкарточная синхронизация в 6 направлений, геймпад и LAN-компаньон.',
+          btnEncy: 'Открыть Энциклопедию',
+          btnRepo: 'Открыть репозиторий GitHub',
+          guideHotkeysHead: 'Леворучные горячие клавиши Alt по умолчанию (13 шт.)',
+          crossmapHead: 'Ключевые возможности помимо базового трекинга',
+          cm1t: 'Межкарточная синхронизация в 6 направлений',
+          cm1b: 'Откройте окно расширения → Утилиты → Межкарточная синхронизация для переноса меток между HoYoLAB ↔ AppSample ↔ Kongying v3 с предпросмотром и откатом в 1 клик.',
+          cm2t: 'Радар-карта, маршруты M-Map и LAN-компаньон',
+          cm2b: 'Нажмите Alt + ` для поворотного радара, M для оверлея маршрутов на карте или отсканируйте QR-код в расширении, чтобы превратить телефон/планшет во второй экран.',
+          btnGuideSupport: 'Поддержать проект',
+          modalTitle: 'Поддержать Genshin-Helper',
+          modalBody: 'Genshin-Helper на 100% бесплатен, с открытым кодом и без рекламы. Если он экономит ваше время в Тейвате, чашка кофе очень порадует автора!',
+          copiedPath: 'Путь к папке расширения скопирован!',
+          copiedUrl: 'Ссылка скопирована — вставьте в адресную строку и нажмите Enter!',
+          hotkeys: [
+            ['Alt + F', 'Отметить ближайшую метку'],
+            ['Alt + T', 'Отменить последнюю отметку'],
+            ['Alt + H', 'Открыть / сменить карточку-гид'],
+            ['Alt + N', 'Следующая подсказка / фото'],
+            ['Alt + E', 'Зафиксировать / сменить цель'],
+            ['Alt + `', 'Радар-карта (по умолч. ВЫКЛ)'],
+            ['Alt + X', 'Показать / скрыть Мини-HUD'],
+            ['Alt + [', 'Предыдущий этап маршрута'],
+            ['Alt + ]', 'Следующий этап маршрута'],
+            ['Alt + F2', 'Снять фиксацию цели'],
+            ['Alt + F3', 'Двигать / менять размер HUD и Радара'],
+            ['Alt + Q', 'Переключить Игра ↔ Веб-карта'],
+            ['Alt + F12', 'Отчёт об ошибке .zip в 1 клик']
           ]
         }
       };
@@ -1275,9 +1375,9 @@
       var params = new URLSearchParams(window.location.search);
       var rawLang = String(params.get('lang') || window.__GH_INSTALL_LANG || '').toLowerCase();
       var navLang = (navigator.language || '').toLowerCase();
-      var lang = (rawLang === 'vi' || rawLang === 'en' || rawLang === 'ja')
+      var lang = (rawLang === 'vi' || rawLang === 'en' || rawLang === 'ja' || rawLang === 'ru')
         ? rawLang
-        : (navLang.indexOf('vi') === 0 ? 'vi' : (navLang.indexOf('ja') === 0 ? 'ja' : 'en'));
+        : (navLang.indexOf('vi') === 0 ? 'vi' : (navLang.indexOf('ja') === 0 ? 'ja' : (navLang.indexOf('ru') === 0 ? 'ru' : 'en')));
       var rawMode = (params.get('mode') || window.__GH_INSTALL_MODE || 'fresh').toLowerCase();
       var installMode = rawMode === 'update' ? 'update' : 'fresh';
       var rawBrowser = String(params.get('browser') || '').toLowerCase();
@@ -1478,9 +1578,11 @@
         var btnVi = document.getElementById('lang-btn-vi');
         var btnEn = document.getElementById('lang-btn-en');
         var btnJa = document.getElementById('lang-btn-ja');
+        var btnRu = document.getElementById('lang-btn-ru');
         if (btnVi) btnVi.classList.toggle('is-active', lang === 'vi');
         if (btnEn) btnEn.classList.toggle('is-active', lang === 'en');
         if (btnJa) btnJa.classList.toggle('is-active', lang === 'ja');
+        if (btnRu) btnRu.classList.toggle('is-active', lang === 'ru');
         applyMode();
         applyTab();
       }
@@ -1535,6 +1637,12 @@
       document.getElementById('lang-btn-ja').addEventListener('click', function () {
         if (lang === 'ja') return;
         lang = 'ja';
+        applyLang();
+        checkServer();
+      });
+      document.getElementById('lang-btn-ru').addEventListener('click', function () {
+        if (lang === 'ru') return;
+        lang = 'ru';
         applyLang();
         checkServer();
       });

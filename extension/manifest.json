@@ -108,7 +108,8 @@
       "resources": [
         "locales/vi.json",
         "locales/en.json",
-        "locales/ja.json"
+        "locales/ja.json",
+        "locales/ru.json"
       ],
       "matches": [
         "https://act.hoyolab.com/*",

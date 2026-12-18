@@ -3,7 +3,7 @@
   <h1>Genshin-Helper</h1>
   <p><strong>Trợ lý Định vị Thị giác Máy tính Thụ động 100%, Bản đồ Radar 60 fps &amp; Mini-HUD Điều hướng 360° cho HoYoLAB, AppSample &amp; Kongying Tavern</strong></p>
   <p>
-    <a href="README.md">English</a> | <strong>Tiếng Việt</strong> | <a href="README.ja.md">日本語</a>
+    <a href="README.md">English</a> | <strong>Tiếng Việt</strong> | <a href="README.ja.md">日本語</a> | <a href="README.ru.md">Русский</a>
   </p>
   <p>
     <a href="https://github.com/tuanminh26596/Genshin-helper/releases"><img src="https://img.shields.io/badge/release-v5.10.3-38bdf8?style=flat-square" alt="Phiên bản v5.10.3"></a>
@@ -55,11 +55,11 @@
 
 **Genshin-Helper** là công cụ đồng bộ bản đồ chạy cục bộ hoàn toàn bằng **Thị giác Máy tính (Computer Vision) thụ động 100%** cho **Genshin Impact (Windows 10/11 64-bit)** — viết thuần Rust (`0` DLL ngoài, `~2%` CPU, `0%` khi Standby), không đọc RAM, không inject DLL và không gửi phím giả vào game.
 
-- **Hỗ trợ Đa bản đồ, Đủ `VI / EN / JA` & Khóa tầng thủ công:** Đồng bộ 60 Hz trên HoYoLAB, AppSample & Kongying Tavern với giao diện, khay hệ thống và tên ghim chuẩn Tiếng Việt / Tiếng Anh / Tiếng Nhật (ngay cả khi web HoYoLAB mở ngôn ngữ khác), tâm ngắm 4 góc và **`Shift + Chuột phải`** để đặt vị trí / khóa tầng.
+- **Hỗ trợ Đa bản đồ, Đủ `VI / EN / JA / RU` & Khóa tầng thủ công:** Đồng bộ 60 Hz trên HoYoLAB, AppSample & Kongying Tavern với giao diện, khay hệ thống và tên ghim chuẩn Tiếng Việt / Tiếng Anh / Tiếng Nhật / Tiếng Nga (ngay cả khi web HoYoLAB mở ngôn ngữ khác), tâm ngắm 4 góc và **`Shift + Chuột phải`** để đặt vị trí / khóa tầng.
 - **Bản đồ nổi Live Radar 60 fps (``Alt + ` ``) & Phủ Tuyến lên Map (`M`):** Radar mặc định TẮT (`0%` CPU/RAM) với icon ghim chính chủ, badge tầng `▲`/`▼`/`↕` tương phản cao, nón camera 360°, đồng bộ bộ lọc & đường nối chặng; bản đồ lớn (`M`) vẽ trực tiếp tuyến đường đang farm ngay trong game.
 - **Trung tâm Tuyến, Drawer Chọn chặng Web Map, Rẽ ngang (`Alt + V` / `Alt + F7`) & Paimon.moe:** Tìm tuyến EN/JA/IME/yomigana thông minh, nhìn toàn cảnh các chặng + bảng bên Web Map (`Xem trên Web Map`, bật/tắt chặng, đặt lại từng chặng hoặc cả tuyến), tách riêng điểm dẫn hướng (`Alt + F` đi qua cục bộ, đánh số & `Alt + E` xoay vòng chỉ trên điểm nhặt), rẽ ngang (`Alt + V`), dừng tuyến (`Alt + F7`) và nhập Paimon.moe 1 chạm.
 - **Mini-HUD 360° & Thẻ Hướng Dẫn Tự Khớp (`Alt + H` / `Alt + N`):** Mini-HUD xuyên chuột & Thẻ Hướng Dẫn — tuyến BetterGI/tùy chỉnh tự ghép ảnh 2 tầng HoYoLAB + AppSample (và xem trước điểm nhặt kế tiếp khi đứng ở waypoint, lướt mẹo bằng `Alt + N`), có công tắc hiện/ẩn khi quay OBS / chụp ảnh / NVIDIA `Alt + F9`.
-- **Hỗ trợ Tay Cầm / Gamepad (Xbox, PlayStation & Switch):** Đọc trực tiếp `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`), tự nhận diện HUD tay cầm thu gọn (`~0.835×`), hỗ trợ Map (`M`) trên tay cầm và gán tổ hợp phím ngay tại **Popup → Tab 3 → Tay cầm**.
+- **Hỗ trợ Tay Cầm / Gamepad (Xbox, PlayStation & Switch):** Đọc trực tiếp `XInput 1.4` + Overlapped HID (`DualSense`, `DualShock 4`, `Switch Pro` & `SDL_GameControllerDB`), tự nhận diện HUD tay cầm thu gọn (`~0.835×`), hỗ trợ Map (`M`) trên tay cầm và gán tổ hợp phím ngay tại **Popup → Tab 4 → Tay cầm**.
 - **Tự động hỗ trợ Windows HDR & Theo dõi Hang ngầm 60 Hz:** Tự nhận diện màn HDR (`IDXGIOutput6` + tone-map WGC 16-bit float, tự lùi GDI `SRCCOPY` trên SDR), kết hợp SIFT + tương quan pha Wiener + kiểm tra tầng Mặt Đất ↔ Hang Ngầm 0.5×, bắt lại vị trí sau dịch chuyển hang ngầm và RootSIFT toàn Teyvat offline.
 - **LAN Companion Điện thoại (`:8766`), Firefox `.xpi` đã ký & Tự cập nhật SHA-256:** Quét QR Wi-Fi xem bản đồ 1:1 + đánh dấu trên điện thoại; gói `.xpi` đã được Mozilla ký cho Firefox 140+; xác thực `SHA256SUMS.txt` (FIPS 180-4) + chứng thực build GitHub và tác vụ nâng quyền không hiện UAC.
 
@@ -128,7 +128,7 @@ Chạy thẳng `GenshinHelper.exe` (tự xin quyền Admin; truyền `--no-eleva
 
 ## Bảng phím tắt mặc định (`v5.10.3`)
 
-Tổ hợp `Alt` tay trái không dùng `Shift/Ctrl` — tùy chỉnh trực tiếp (kèm tổ hợp **Tay cầm / Gamepad**) trong **Extension Popup → Tab 3 (Phím tắt)**:
+Tổ hợp `Alt` tay trái không dùng `Shift/Ctrl` — tùy chỉnh trực tiếp (kèm tổ hợp **Tay cầm / Gamepad**) trong **Extension Popup → Tab 4 (Phím tắt)**:
 
 | Chức năng | Mặc định | Công dụng |
 | --- | --- | --- |
@@ -139,9 +139,9 @@ Tổ hợp `Alt` tay trái không dùng `Shift/Ctrl` — tùy chỉnh trực ti�
 | **Rẽ ngang ghim gần / Tắt Route** | `Alt + V` / `Alt + F7` | Khóa/chuyển nhanh rương hoặc Thần Đồng gần ngoài tuyến (không mất tiến độ route) / tắt và xóa gọn tuyến đang chạy. |
 | **Live Radar / Mini-HUD** | ``Alt + ` `` / `Alt + X` | Bật/tắt Bản đồ nổi Live Radar 60 fps (mặc định TẮT) / ẩn hoặc hiện Mini-HUD. |
 | **Chỉnh bố cục / Đảo cửa sổ** | `Alt + F3` / `Alt + Q` | Kéo thả vị trí & đổi cỡ Mini-HUD + Radar (dùng được ngay cả khi chưa có vị trí) / đảo nhanh Game ↔ Web Map. |
-| **Sync Map (`M`) / Báo lỗi** | `Alt + F11` / `Alt + F12` | Chụp Map (`M`) & ghim gần nhất (<60 m) / tạo gói chẩn đoán `.zip` đã che UID. |
+| **Báo lỗi nhanh (`.zip`)** | `Alt + F12` | Tạo gói chẩn đoán `.zip` đã che UID để gửi ticket Discord `#report-a-bug`. (Mở Map `M` tự đồng bộ vị trí & tầng hang.) |
 
-- **Phím game không bị bật nhầm:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` trùng phím F2 (Co-op), F3 (Cầu Nguyện), F5 (Sự kiện) và F6 (Nhật Ký Hành Trình) của Genshin, nhưng khi game đang ở trước app tự chặn phím nên menu không mở, kể cả khi đang giữ `Shift` chạy nhanh. Nếu phần mềm khác (overlay NVIDIA / AMD, Discord, Steam hay bất kỳ ứng dụng có phím tắt toàn cục) dùng trùng phím, tab Phím tắt sẽ cảnh báo và gợi ý phím trống. Khi cập nhật, phím bạn tự đặt được giữ nguyên.
+- **Phím game không bị bật nhầm:** `Alt + F2` / `Alt + F3` / `Alt + F5` / `Alt + F6` trùng phím F2 (Co-op), F3 (Cầu Nguyện), F5 (Sự kiện) và F6 (Thiên Tinh Kỳ Vực) của Genshin, nhưng khi game đang ở trước app tự chặn phím nên menu không mở, kể cả khi đang giữ `Shift` chạy nhanh. Nếu phần mềm khác (overlay NVIDIA / AMD, Discord, Steam hay bất kỳ ứng dụng có phím tắt toàn cục) dùng trùng phím, tab Phím tắt sẽ cảnh báo và gợi ý phím trống. Khi cập nhật, phím bạn tự đặt được giữ nguyên.
 - **Đặt vị trí & Khóa tầng thủ công:** **`Shift + Chuột phải`** bất kỳ chỗ nào trên web map (hoặc bấm nút **Đặt vị trí** trên thanh công cụ) để đặt lại vị trí nhân vật và khóa tầng hang ngầm.
 - **Mẹo quay video:** Bật **Hiện HUD khi chụp ảnh / quay phim** trong Tab Điều khiển cho OBS / `Win+Shift+S` / Share Screen. Với NVIDIA `Alt + F9`, bật thêm **Desktop Capture** trong NVIDIA Overlay (`Alt + Z`) → Cài đặt → Quyền riêng tư.
 

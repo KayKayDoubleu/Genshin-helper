@@ -73,13 +73,15 @@ fn has_route_prefix(title: &str) -> bool {
     if t.starts_with("ルート") {
         return true;
     }
-    let low = t.to_ascii_lowercase();
+    let low = t.to_lowercase();
     low.starts_with("tuyến ")
         || low.starts_with("tuyến:")
         || low.starts_with("route ")
         || low.starts_with("route:")
         || low.starts_with("các tuyến ")
         || low.starts_with("lộ trình ")
+        || low.starts_with("маршрут ")
+        || low.starts_with("маршрут:")
 }
 
 pub fn section_label(doc: &RouteDocument, idx: usize) -> String {
@@ -386,10 +388,10 @@ pub fn section_area_name(db: &MultimapDb, doc: &RouteDocument, active: usize, la
         .map(|a| a.name.trim().to_owned())
         .filter(|n| !n.is_empty());
     let builtin = HoYoLABLabelCatalog::known_area_name(wp.area_id, Some(lang)).map(str::to_owned);
-    if lang.trim().to_ascii_lowercase().starts_with("en") {
-        from_db_loc.or(builtin).or(from_db_raw)
-    } else {
+    if gh_core::i18n::normalize_lang_code(Some(lang)) == Some("vi") {
         from_db_raw.or(from_db_loc).or(builtin)
+    } else {
+        from_db_loc.or(builtin).or(from_db_raw)
     }
 }
 
@@ -972,5 +974,21 @@ mod tests {
         let ja_title = fb_ja.banner.expect("banner ja").0;
         assert!(ja_title.starts_with("ルート 聖遺物回収"));
         assert!(!ja_title.starts_with("ルート ルート"));
+
+        d.title = "Маршрут Артефакты".into();
+        let fb_ru = compute_fallback_scene(&FallbackInput {
+            doc: &d,
+            active: 0,
+            game_rect: RectI32 { x: 0, y: 0, width: W, height: H },
+            mode: MMapOverlayMode::Full,
+            lang: "ru",
+            route_map_name: "Тейват",
+            region_name: None,
+            drawer_open: false,
+        })
+        .expect("fallback ru");
+        let ru_title = fb_ru.banner.expect("banner ru").0;
+        assert!(ru_title.starts_with("Маршрут Артефакты"));
+        assert!(!ru_title.starts_with("Маршрут Маршрут"));
     }
 }

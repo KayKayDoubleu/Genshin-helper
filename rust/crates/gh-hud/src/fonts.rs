@@ -1303,4 +1303,62 @@ mod tests {
             assert!(lw <= 150.5, "wrapped line exceeded max_width 150: {lw} ({line})");
         }
     }
+
+    #[test]
+    fn russian_cyrillic_glyphs_render_and_wrap_cleanly() {
+        let mut fonts = HudFonts::new();
+        let style = TextStyle::new(14.0, FontWeightRole::Semibold, [248, 250, 252, 255])
+            .with_line_height(18.0);
+
+        let ru_text = "Точка телепортации — Обычный сундук (12м)";
+        let ru_metrics = fonts.measure_text(ru_text, style, None, Wrap::None, Ellipsize::None);
+        assert!(ru_metrics.width.is_finite() && ru_metrics.width > 120.0);
+
+        let mut pm = Pixmap::new(480, 48).expect("ru pixmap");
+        let mut pm_mut = pm.as_mut();
+        fonts.draw_text(
+            &mut pm_mut,
+            ru_text,
+            8.0,
+            8.0,
+            None,
+            TextAlign::Left,
+            Wrap::None,
+            Ellipsize::None,
+            style,
+            TextEffect::None,
+        );
+        assert_premultiplied_invariant(&pm);
+        let (ink_full, _) = ink_bounds_and_count(&pm);
+
+        let mut ascii_pm = Pixmap::new(480, 48).expect("ru ascii pixmap");
+        let mut ascii_mut = ascii_pm.as_mut();
+        fonts.draw_text(
+            &mut ascii_mut,
+            "—  (12)",
+            8.0,
+            8.0,
+            None,
+            TextAlign::Left,
+            Wrap::None,
+            Ellipsize::None,
+            style,
+            TextEffect::None,
+        );
+        let (ink_ascii, _) = ink_bounds_and_count(&ascii_pm);
+        assert!(
+            ink_full > ink_ascii + 250,
+            "expected Cyrillic glyphs to render substantial ink pixels: full={ink_full}, ascii={ink_ascii}"
+        );
+
+        let mixed = "Alt+H открыть гайд по ближайшему сундуку и ёжику (Ли Юэ).";
+        let wrapped = fonts.wrap_lines(mixed, style, 150.0, 3);
+        assert!(wrapped.len() >= 2 && wrapped.len() <= 3, "wrapped={wrapped:?}");
+        for line in &wrapped {
+            let lw = fonts
+                .measure_text(line, style, None, Wrap::None, Ellipsize::None)
+                .width;
+            assert!(lw <= 150.5, "wrapped line exceeded max_width 150: {lw} ({line})");
+        }
+    }
 }
