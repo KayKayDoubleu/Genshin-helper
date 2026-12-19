@@ -2074,8 +2074,10 @@ fn classify_origin(origin_raw: Option<&str>) -> OriginPolicy {
     }
 
     let expected_chrome = format!("chrome-extension://{}", gh_core::PINNED_EXTENSION_ID);
-    if trimmed.eq_ignore_ascii_case(&expected_chrome) {
-        return OriginPolicy::ChromeExtension(expected_chrome);
+    if trimmed.eq_ignore_ascii_case(&expected_chrome)
+        || trimmed.eq_ignore_ascii_case("chrome-extension://nfkijdoblmphmdljfogooajhbldkeojh")
+    {
+        return OriginPolicy::ChromeExtension(trimmed.to_ascii_lowercase());
     }
 
     if let Some((scheme, rest)) = trimmed.split_once("://")

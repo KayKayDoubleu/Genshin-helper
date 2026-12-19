@@ -101,27 +101,107 @@ pub mod capture {
 
     impl ScreenCapturer {
         pub fn new(_pool_slots: usize) -> Self { Self }
-        pub fn capture_region(&self, _left: i32, _top: i32, _width: i32, _height: i32) -> Option<FrameBuf> { None }
-        pub fn capture_region_bgra(&self, _left: i32, _top: i32, _width: i32, _height: i32) -> Option<FrameBuf> { None }
+
+        fn parse_ppm_p6(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
+            let mut idx = 0usize;
+            let mut tokens: Vec<&[u8]> = Vec::with_capacity(4);
+            while tokens.len() < 4 && idx < bytes.len() {
+                while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                    idx += 1;
+                }
+                if idx < bytes.len() && bytes[idx] == b'#' {
+                    while idx < bytes.len() && bytes[idx] != b'\n' {
+                        idx += 1;
+                    }
+                    continue;
+                }
+                let start = idx;
+                while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+                    idx += 1;
+                }
+                if idx > start {
+                    tokens.push(&bytes[start..idx]);
+                }
+            }
+            if tokens.len() != 4 || tokens[0] != b"P6" {
+                return None;
+            }
+            let w: u32 = std::str::from_utf8(tokens[1]).ok()?.parse().ok()?;
+            let h: u32 = std::str::from_utf8(tokens[2]).ok()?.parse().ok()?;
+            let maxval: u32 = std::str::from_utf8(tokens[3]).ok()?.parse().ok()?;
+            if w == 0 || h == 0 || maxval != 255 {
+                return None;
+            }
+            if idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                idx += 1;
+            }
+            let expected = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+            if bytes.len() < idx + expected {
+                return None;
+            }
+            Some((w, h, &bytes[idx..idx + expected]))
+        }
+
+        fn capture_grim_bgra(left: i32, top: i32, width: i32, height: i32) -> Option<FrameBuf> {
+            if width <= 0 || height <= 0 {
+                return None;
+            }
+            let geom = format!("{left},{top} {width}x{height}");
+            let out = std::process::Command::new("grim")
+                .args(["-g", &geom, "-t", "ppm", "-"])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let (w, h, rgb) = Self::parse_ppm_p6(&out.stdout)?;
+            let mut bgra = Vec::with_capacity((w as usize) * (h as usize) * 4);
+            for px in rgb.chunks_exact(3) {
+                bgra.push(px[2]);
+                bgra.push(px[1]);
+                bgra.push(px[0]);
+                bgra.push(255);
+            }
+            Some(FrameBuf {
+                width: w,
+                height: h,
+                stride: (w as usize) * 4,
+                format: gh_core::frame::PixelFormat::Bgra8,
+                data: bgra,
+            })
+        }
+
+        pub fn capture_region(&self, left: i32, top: i32, width: i32, height: i32) -> Option<FrameBuf> {
+            Self::capture_grim_bgra(left, top, width, height)
+        }
+
+        pub fn capture_region_bgra(&self, left: i32, top: i32, width: i32, height: i32) -> Option<FrameBuf> {
+            Self::capture_grim_bgra(left, top, width, height)
+        }
+
         pub fn capture_window_client_outcome(
             &self,
             _hwnd: isize,
-            _left: i32,
-            _top: i32,
-            _width: i32,
-            _height: i32,
+            left: i32,
+            top: i32,
+            width: i32,
+            height: i32,
         ) -> WgcWindowCaptureOutcome {
-            WgcWindowCaptureOutcome::Failed
+            match Self::capture_grim_bgra(left, top, width, height) {
+                Some(f) => WgcWindowCaptureOutcome::Frame(f),
+                None => WgcWindowCaptureOutcome::Failed,
+            }
         }
+
         pub fn capture_window_client(
             &self,
             _hwnd: isize,
-            _left: i32,
-            _top: i32,
-            _width: i32,
-            _height: i32,
+            left: i32,
+            top: i32,
+            width: i32,
+            height: i32,
         ) -> Option<FrameBuf> {
-            None
+            Self::capture_grim_bgra(left, top, width, height)
         }
         pub fn window_capture_status(&self) -> String { "unsupported".to_string() }
         pub fn release_window_capture(&self) {}
@@ -141,29 +221,134 @@ pub mod capture {
     pub struct WindowFinder;
 
     impl WindowFinder {
+        fn hyprctl(args: &[&str]) -> Option<String> {
+            let out = std::process::Command::new("hyprctl").args(args).output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            String::from_utf8(out.stdout).ok()
+        }
+
+        fn parse_pair(val: &str) -> Option<(i32, i32)> {
+            let mut it = val.trim().split(',').map(|p| p.trim().parse::<i32>().ok());
+            Some((it.next()??, it.next()??))
+        }
+
+        fn matches_game(title: &str, class: &str, titles: &[&str]) -> bool {
+            let tl = title.trim().to_lowercase();
+            let cl = class.trim().to_lowercase();
+            if cl == "steam_app_3862720043" {
+                return true;
+            }
+            titles.iter().any(|t| !t.is_empty() && tl == t.trim().to_lowercase())
+        }
+
+        fn parse_window_block(block: &str) -> Option<(isize, String, String, i32, i32, i32, i32)> {
+            let mut hwnd: isize = 0;
+            let mut title = String::new();
+            let mut class = String::new();
+            let mut at = (0, 0);
+            let mut size = (0, 0);
+
+            for line in block.lines() {
+                let l = line.trim();
+                if let Some(rest) = l.strip_prefix("Window ") {
+                    if let Some(hex) = rest.split_whitespace().next() {
+                        hwnd = isize::from_str_radix(hex.trim_start_matches("0x"), 16).unwrap_or(0);
+                    }
+                } else if let Some(v) = l.strip_prefix("title:") {
+                    title = v.trim().to_string();
+                } else if let Some(v) = l.strip_prefix("class:") {
+                    class = v.trim().to_string();
+                } else if let Some(v) = l.strip_prefix("at:") {
+                    if let Some(p) = Self::parse_pair(v) { at = p; }
+                } else if let Some(v) = l.strip_prefix("size:") {
+                    if let Some(p) = Self::parse_pair(v) { size = p; }
+                }
+            }
+            if hwnd == 0 || size.0 <= 0 || size.1 <= 0 {
+                return None;
+            }
+            Some((hwnd, title, class, at.0, at.1, size.0, size.1))
+        }
+
         pub fn get_game_window(
-            _titles: &[&str],
-            _allow_screen_fallback: bool,
+            titles: &[&str],
+            allow_screen_fallback: bool,
         ) -> Option<(isize, i32, i32, i32, i32)> {
+            if let Some(text) = Self::hyprctl(&["clients"]) {
+                for block in text.split("\n\n") {
+                    if let Some((hwnd, title, class, l, t, r, b)) = Self::parse_window_block(block) {
+                        if Self::matches_game(&title, &class, titles) {
+                            return Some((hwnd, l, t, r, b));
+                        }
+                    }
+                }
+            }
+            if allow_screen_fallback {
+                let (w, h) = Self::get_screen_dimensions();
+                return Some((0, 0, 0, w, h));
+            }
             None
         }
 
-        pub fn get_screen_dimensions() -> (i32, i32) { (1920, 1080) }
-        pub fn get_monitor_count() -> usize { 1 }
-        pub fn is_window_foreground(_hwnd: isize) -> bool { false }
+        pub fn get_screen_dimensions() -> (i32, i32) {
+            if let Some(text) = Self::hyprctl(&["monitors"]) {
+                for line in text.lines() {
+                    let l = line.trim();
+                    if l.contains('x') && l.contains('@') {
+                        if let Some(res) = l.split('@').next() {
+                            let mut it = res.trim().split('x').map(|p| p.parse::<i32>().ok());
+                            if let (Some(Some(w)), Some(Some(h))) = (it.next(), it.next()) {
+                                return (w, h);
+                            }
+                        }
+                    }
+                }
+            }
+            (1920, 1080)
+        }
+
+        pub fn get_monitor_count() -> usize {
+            Self::hyprctl(&["monitors"])
+                .map(|t| t.lines().filter(|l| l.starts_with("Monitor ")).count().max(1))
+                .unwrap_or(1)
+        }
+
+        pub fn is_window_foreground(hwnd: isize) -> bool {
+            if hwnd == 0 {
+                return false;
+            }
+            Self::hyprctl(&["activewindow"])
+                .and_then(|t| Self::parse_window_block(&t))
+                .map(|(active_hwnd, ..)| active_hwnd == hwnd)
+                .unwrap_or(false)
+        }
+
         pub fn is_game_visible_unfocused(
             _hwnd: isize,
             _game_rect: (i32, i32, i32, i32),
             _own_hwnds: &[isize],
-            _keep_when_unfocused: bool,
+            keep_when_unfocused: bool,
         ) -> bool {
-            false
+            keep_when_unfocused
         }
-        pub fn is_foreground_game_or_own(_titles: &[&str], _own_hwnds: &[isize]) -> bool {
-            false
+
+        pub fn is_foreground_game_or_own(titles: &[&str], own_hwnds: &[isize]) -> bool {
+            Self::hyprctl(&["activewindow"])
+                .and_then(|t| Self::parse_window_block(&t))
+                .map(|(hwnd, title, class, ..)| {
+                    own_hwnds.contains(&hwnd) || Self::matches_game(&title, &class, titles)
+                })
+                .unwrap_or(false)
         }
+
         pub fn is_foreground_map_browser(_provider: Option<&str>) -> bool { false }
-        pub fn cursor_screen_pos() -> Option<(i32, i32)> { None }
+
+        pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+            let text = Self::hyprctl(&["cursorpos"])?;
+            Self::parse_pair(&text)
+        }
     }
 }
 
@@ -294,7 +479,10 @@ pub mod hotkey {
         pub mouse_hook_active: bool,
     }
 
-    pub struct UnifiedHotkeyManager;
+    pub struct UnifiedHotkeyManager {
+        bindings: std::sync::Arc<std::sync::Mutex<Vec<(String, String, std::sync::Arc<dyn Fn() + Send + Sync>, bool)>>>,
+        running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
 
     impl UnifiedHotkeyManager {
         pub fn new<F>(
@@ -304,18 +492,61 @@ pub mod hotkey {
         where
             F: Fn(&str) -> bool + Send + Sync + 'static,
         {
-            Self
+            Self {
+                bindings: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }
         }
-        pub fn start(&self) -> bool { false }
-        pub fn stop(&self) {}
+        pub fn start(&self) -> bool {
+            use std::sync::atomic::Ordering;
+            if self.running.swap(true, Ordering::Relaxed) {
+                return true;
+            }
+            let fifo = "/tmp/gh-hotkeys.fifo";
+            let _ = std::process::Command::new("mkfifo").arg(fifo).status();
+            let bindings = std::sync::Arc::clone(&self.bindings);
+            let running = std::sync::Arc::clone(&self.running);
+            std::thread::Builder::new()
+                .name("GH_LinuxHotkeys".to_string())
+                .spawn(move || {
+                    use std::io::{BufRead, BufReader};
+                    while running.load(Ordering::Relaxed) {
+                        if let Ok(file) = std::fs::File::open(fifo) {
+                            let reader = BufReader::new(file);
+                            for line in reader.lines().map_while(Result::ok) {
+                                let cmd = line.trim().to_lowercase();
+                                if cmd.is_empty() {
+                                    continue;
+                                }
+                                let list = bindings.lock().map(|g| g.clone()).unwrap_or_default();
+                                for (name, key, cb, enabled) in list {
+                                    if enabled && (name.to_lowercase() == cmd || key.to_lowercase() == cmd) {
+                                        cb();
+                                    }
+                                }
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                })
+                .is_ok()
+        }
+        pub fn stop(&self) {
+            self.running.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         pub fn register(
             &self,
-            _name: &str,
-            _hotkey_str: &str,
-            _callback: std::sync::Arc<dyn Fn() + Send + Sync>,
-            _enabled: bool,
+            name: &str,
+            hotkey_str: &str,
+            callback: std::sync::Arc<dyn Fn() + Send + Sync>,
+            enabled: bool,
             _suppress: Option<bool>,
         ) -> bool {
+            if let Ok(mut g) = self.bindings.lock() {
+                g.retain(|(n, ..)| n != name);
+                g.push((name.to_string(), hotkey_str.to_string(), callback, enabled));
+                return true;
+            }
             false
         }
         pub fn rearm_kb_hook_if_stale(&self, _max_idle: Duration) -> bool { false }
@@ -435,15 +666,82 @@ pub mod runtime {
 
 #[cfg(not(windows))]
 pub mod switcher {
+    use serde_json::Value;
+    use std::process::Command;
+
     pub struct WindowSwitcher;
 
     impl WindowSwitcher {
         pub fn toggle_game_and_browser_for_provider(
-            _titles: &[&str],
+            titles: &[&str],
             _provider: Option<&str>,
-            _on_focus: Option<&dyn Fn()>,
+            on_focus: Option<&dyn Fn()>,
         ) -> &'static str {
-            "unavailable"
+            let Ok(clients_out) = Command::new("hyprctl").args(["clients", "-j"]).output() else {
+                return "unavailable";
+            };
+            if !clients_out.status.success() {
+                return "unavailable";
+            }
+            let Ok(clients) = serde_json::from_slice::<Vec<Value>>(&clients_out.stdout) else {
+                return "unavailable";
+            };
+
+            let game_addr = clients.iter().find_map(|c| {
+                let title = c.get("title").and_then(Value::as_str).unwrap_or("");
+                let class = c.get("class").and_then(Value::as_str).unwrap_or("");
+                let matches = titles.iter().any(|t| {
+                    title.eq_ignore_ascii_case(t)
+                        || title.to_ascii_lowercase().contains(&t.to_ascii_lowercase())
+                }) || class.to_ascii_lowercase().contains("genshinimpact");
+                if matches {
+                    c.get("address").and_then(Value::as_str).map(str::to_owned)
+                } else {
+                    None
+                }
+            });
+
+            let Some(game_addr) = game_addr else {
+                return "unavailable";
+            };
+
+            let active_addr = Command::new("hyprctl")
+                .args(["activewindow", "-j"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                .and_then(|v| v.get("address").and_then(Value::as_str).map(str::to_owned));
+
+            if active_addr.as_deref() == Some(game_addr.as_str()) {
+                if let Some(cb) = on_focus {
+                    cb();
+                }
+                let browser_addr = clients.iter().find_map(|c| {
+                    let class = c.get("class").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                    if class.contains("brave") || class.contains("chromium") || class.contains("chrome") || class.contains("firefox") {
+                        c.get("address").and_then(Value::as_str).map(str::to_owned)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(addr) = browser_addr {
+                    let lua = format!("hl.dispatch(hl.dsp.focus({{ window = 'address:{addr}' }}))");
+                    let _ = Command::new("hyprctl")
+                        .args(["eval", &lua])
+                        .status();
+                }
+                return "browser";
+            }
+
+            let lua = format!("hl.dispatch(hl.dsp.focus({{ window = 'address:{game_addr}' }}))");
+            let ok = Command::new("hyprctl")
+                .args(["eval", &lua])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if ok { "game" } else { "unavailable" }
         }
     }
 }

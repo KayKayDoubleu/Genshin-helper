@@ -359,7 +359,7 @@ async fn main() {
         config_path: Some(config_path.clone()),
         diagnostics_dir: Some(paths.diagnostics_dir.clone()),
         lan_companion: Some(Arc::clone(&lan_companion)),
-        peer_inspector: Some(peer_inspector),
+        peer_inspector: if cfg!(windows) { Some(peer_inspector) } else { None },
         ..Default::default()
     });
     server.set_engine_active(!args.standby);
