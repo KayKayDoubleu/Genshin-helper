@@ -642,7 +642,7 @@ impl<'a> LayeredWindowCtx<'a> {
     }
 
     pub fn hide(&mut self) {
-        self.wl.hide_surface();
+        self.wl.destroy_surface();
         self.sync_shared();
     }
 
