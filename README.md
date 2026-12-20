@@ -1,18 +1,17 @@
 # Genshin-helper — Linux Port (Wayland / Hyprland)
 
-Unofficial Linux port of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper), maintained in [`KayKayDoubleu/Genshin-helper`](https://github.com/KayKayDoubleu/Genshin-helper).
+Unofficial **AI-made Linux port** of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper), maintained in [`KayKayDoubleu/Genshin-helper`](https://github.com/KayKayDoubleu/Genshin-helper).
 
 Tested on **Arch Linux** with **Hyprland** (Wayland) and **Brave / Chromium** (unpacked MV3 extension).
 
 > [!NOTE]
-> This fork focuses on getting the core overlay, radar map, Mini HUD compass, browser extension sync, window switching, and hotkeys running natively on Wayland/Hyprland. Windows-only simulation and test tooling (`gh-sim`) is not ported.
+> This is an **AI-made port** focusing on getting the core overlay, radar map, Mini HUD compass, browser extension sync, window switching, and hotkeys running natively on Wayland/Hyprland. Windows-only simulation and test tooling (`gh-sim`) is not ported.
 
 ---
 
 ## Table of Contents
 
 - [Features Working on Linux](#features-working-on-linux)
-- [How It Works (Architecture)](#how-it-works-architecture)
 - [What Changed vs. Upstream](#what-changed-vs-upstream)
 - [Requirements](#requirements)
 - [Installation & Build](#installation--build)
@@ -35,34 +34,6 @@ Tested on **Arch Linux** with **Hyprland** (Wayland) and **Brave / Chromium** (u
 - **Mini HUD & Spot Card (Compass Widget)** — toggleable on/off reliably without losing the Wayland surface.
 - **Window Focus Switching** — toggles focus between the game (`Genshin Impact` / `原神`) and the browser via `hyprctl`.
 - **Global Hotkeys via FIFO** — compositor-driven keybinds writing to `/tmp/gh-hotkeys.fifo`.
-
----
-
-## How It Works (Architecture)
-
-~~~text
-+-----------------------------------+       HTTP / WS (port 8765)       +-----------------------------------+
-|  Browser (Brave / Chromium)       | <-------------------------------> |  GenshinHelper (gh-app)           |
-|  Unpacked MV3 Extension           |                                   |  sync_server.rs (gh-net)          |
-+-----------------------------------+                                   +---------+---------------+---------+
-                                                                                  |               |
-                                                                zwlr_layer_shell_v1               | hyprctl eval (Lua)
-                                                                (gh-hud)          |               | (WindowSwitcher)
-                                                                                  v               v
-                                                                        +-----------------------------------+
-                                                                        |  Hyprland / Wayland               |
-                                                                        |  - Live Radar & Mini HUD overlays |
-                                                                        |  - Game <-> Browser focus switch  |
-                                                                        +-----------------+-----------------+
-                                                                                          ^
-                                                                                          | hl.bind / bind
-                                                                                          | echo <action> >
-                                                                                          v
-                                                                        +-----------------------------------+
-                                                                        |  /tmp/gh-hotkeys.fifo             |
-                                                                        |  (read by GH_LinuxHotkeys thread) |
-                                                                        +-----------------------------------+
-~~~
 
 ---
 
@@ -352,4 +323,4 @@ Adjust the hardcoded `px + 1920` offset in `rust/crates/gh-hud/src/layered_linux
 ## Credits
 
 - Original project: [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper)
-- Linux / Wayland / Hyprland port & documentation: [`KayKayDoubleu/Genshin-helper`](https://github.com/KayKayDoubleu/Genshin-helper)
+- Linux / Wayland / Hyprland port & documentation (AI-made port): [`KayKayDoubleu/Genshin-helper`](https://github.com/KayKayDoubleu/Genshin-helper)
