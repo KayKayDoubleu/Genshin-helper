@@ -367,14 +367,6 @@ impl WaylandState {
         Ok(())
     }
 
-    fn hide_surface(&mut self) {
-        if let Some(surface) = self.surface.as_ref() {
-            surface.attach(None, 0, 0);
-            surface.commit();
-        }
-        self.visible = false;
-    }
-
     fn destroy_surface(&mut self) {
         if let Some(buf) = self.buffer.take() {
             buf.destroy();

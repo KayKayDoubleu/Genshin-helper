@@ -323,4 +323,4 @@ Adjust the hardcoded `px + 1920` offset in `rust/crates/gh-hud/src/layered_linux
 ## Credits
 
 - Original project: [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper)
-- Linux / Wayland / Hyprland port & documentation (AI-made port): [`KayKayDoubleu/Genshin-helper`](https://github.com/KayKayDoubleu/Genshin-helper)
+- Linux / Wayland / Hyprland port & documentation: [`KayKayDoubleu/Genshin-helper`](https://github.com/KayKayDoubleu/Genshin-helper)
